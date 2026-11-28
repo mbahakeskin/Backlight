@@ -55,23 +55,26 @@ enum Shortcuts {
         }
     }
 
-    /// The keys every Mac app has (copy, paste, undo, quit, hide, minimize, full screen, Settings…): left out, so the
-    /// list is the browser's own.
+    /// The keys every Mac app has (copy, paste, undo, quit, hide, minimize, Settings…): left out, so the list is the
+    /// browser's own. Full screen is in, under its two keys (glyphs).
     private static let everyApp: Set<String> = [
         "undo:", "redo:", "cut:", "copy:", "paste:", "pasteAsPlainText:", "pasteAndMatchStyle:", "selectAll:", "delete:",
         "terminate:", "hide:", "hideOtherApplications:", "unhideAllApplications:", "performMiniaturize:", "performZoom:",
-        "toggleFullScreen:", "orderFrontCharacterPalette:", "startDictation:", "showHelp:", "orderFrontStandardAboutPanel:",
+        "orderFrontCharacterPalette:", "startDictation:", "showHelp:", "orderFrontStandardAboutPanel:",
         "showSettings:",
     ]
 
     @MainActor private static func collect(_ menu: NSMenu, into rows: inout [ShortcutSection.Row]) {
         for item in menu.items where !item.isSeparatorItem && !item.isHidden {
-            if let sub = item.submenu { collect(sub, into: &rows); continue }
+            // Services are other apps' (Sticky Notes, Terminal, Keka…), with keys of their own: not the browser's.
+            if let sub = item.submenu { if sub !== NSApp.servicesMenu { collect(sub, into: &rows) }; continue }
             if let action = item.action, everyApp.contains(NSStringFromSelector(action)) { continue }
             let keys = glyphs(item)
             guard !keys.isEmpty else { continue }
             // "Zoom In (120%)": the zoom it is at is not part of its name.
             let title = item.title.replacingOccurrences(of: #" \(\d+%\)$"#, with: "", options: .regularExpression)
+            // Its name changes with the state ("Enter Full Screen", "Exit Full Screen"); the Globe key does it too.
+            if item.action == #selector(NSWindow.toggleFullScreen(_:)) { rows.append(.init(title: "Full Screen", keys: "fn F  or  \(keys)")); continue }
             rows.append(.init(title: title, keys: keys))
         }
     }
@@ -84,7 +87,8 @@ enum Shortcuts {
         let mods = item.keyEquivalentModifierMask
         if mods.contains(.control) { text += "⌃" }
         if mods.contains(.option) { text += "⌥" }
-        if mods.contains(.shift) { text += "⇧" }
+        // An uppercase key is one with Shift (Services' "Search With Google" is ⇧⌘L, shown as ⌘L before).
+        if mods.contains(.shift) || key != key.lowercased() { text += "⇧" }
         if mods.contains(.command) { text += "⌘" }
         let named: [String: String] = ["\t": "⇥", "\r": "↩", " ": "Space", "\u{1b}": "⎋", "\u{7f}": "⌫",
                                        String(UnicodeScalar(NSUpArrowFunctionKey)!): "↑", String(UnicodeScalar(NSDownArrowFunctionKey)!): "↓",

@@ -77,6 +77,7 @@ final class PageFullScreen: NSObject {
     private static func install() {
         guard !installed else { return }
         installed = true
+        installGlobeF()
         guard let controllerClass = NSClassFromString("WKFullScreenWindowController"),
               let windowClass = NSClassFromString("WebCoreFullScreenWindow") else { return }
 
@@ -147,6 +148,31 @@ final class PageFullScreen: NSObject {
                 if !taken { appKit(window, selector, sender) }
             }
             class_addMethod(windowClass, selector, imp_implementationWithBlock(wrapper), method_getTypeEncoding(inherited))
+        }
+    }
+
+    // MARK: - fn F
+
+    /// fn F (the Globe key and F) is Backlight's full screen, the window's, never the page's: macOS took the window
+    /// into full screen and the key went on to the page as an F, which YouTube takes as its own full-screen key, so
+    /// both went in and out together (reported). With a page in its own full screen in front, fn F takes it out.
+    private static func installGlobeF() {
+        _ = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let flags = event.modifierFlags.intersection([.function, .command, .control, .option, .shift])
+            guard event.keyCode == 3, flags == .function, !event.isARepeat else { return event }
+            let handled = MainActor.assumeIsolated { () -> Bool in
+                let key = NSApp.keyWindow
+                if let window = shared.fullWindow, key === window, let controller = shared.controller {
+                    Debug.log("fullscreen", "fn F: the page leaves its full screen")
+                    controller.perform(NSSelectorFromString("requestExitFullScreen"))
+                    return true
+                }
+                guard let window = key as? ShellWindow else { return false }
+                Debug.log("fullscreen", "fn F: Backlight's full screen")
+                window.toggleFullScreen(nil)
+                return true
+            }
+            return handled ? nil : event
         }
     }
 
@@ -476,9 +502,12 @@ final class PageFullScreen: NSObject {
 
     // MARK: - In place
 
-    /// On every desktop, as WebKit has it while ordering it in, and allowed on the desktop of Backlight's full screen
-    /// (macOS's, the anchor's). Leaving the desktop shown takes the page out of full screen (startWatching).
+    /// While WebKit orders it in: on every desktop, as WebKit has it then, and allowed on the desktop of Backlight's full
+    /// screen (macOS's, the anchor's).
     private static let inPlaceBehavior: NSWindow.CollectionBehavior = [.fullScreenAuxiliary, .canJoinAllSpaces, .ignoresCycle]
+    /// Once in: on the desktop it is on, only. Left on every desktop, it went along to whichever one was shown, over it
+    /// in full screen (reported). Leaving its desktop takes the page out of full screen (startWatching).
+    private static let inBehavior: NSWindow.CollectionBehavior = [.fullScreenAuxiliary, .ignoresCycle]
 
     private typealias Animate = @convention(c) (AnyObject, Selector, AnyObject, Double) -> Void
 
@@ -495,7 +524,7 @@ final class PageFullScreen: NSObject {
               controller.responds(to: NSSelectorFromString("window:startCustomAnimationToEnterFullScreenWithDuration:")) else { return false }
         self.controller = controller
         fullWindow = window
-        window.collectionBehavior = Self.inPlaceBehavior
+        window.collectionBehavior = Self.inBehavior
         window.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 2)
 
         let backdrop = self.backdrop ?? Self.makeBackdrop()

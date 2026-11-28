@@ -38,7 +38,9 @@ struct SidebarView: View {
             let shown = items.compactMap { item -> Tab? in if case .tab(let tab) = item { tab } else { nil } }
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(spacing: 0) {
+                    // Only the rows in sight are made and drawn: with hundreds of tabs, every row of a plain stack was
+                    // laid out again at each change (Search measured scrolling 640 ms → 25 ms with lazy rows).
+                    LazyVStack(spacing: 0) {
                         ForEach(items) { item in
                             switch item {
                             case .newTab(let top): newTabRow(atTop: top).id(item.id)

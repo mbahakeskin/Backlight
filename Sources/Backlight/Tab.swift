@@ -33,6 +33,10 @@ final class Tab: NSObject, Identifiable {
     /// The address another one was tried for (NetRetry.instead), and the one being tried again after it failed.
     @ObservationIgnored var triedInstead: URL?
     @ObservationIgnored var insteadTried: URL?
+    /// Its page was ended for growing past the memory ceiling (MemoryCeiling), and how big it was then.
+    @ObservationIgnored var stoppedForMemory: UInt64?
+    /// Its first load waits its turn behind other pages loading out of sight (LoadTurns).
+    @ObservationIgnored var waitingTurn: (() -> Void)?
     /// The window said its page isn't answering (webProcessDidBecomeUnresponsive).
     @ObservationIgnored var hungSaid = false
     @ObservationIgnored var retrying: (url: URL, attempt: Int)?
@@ -566,6 +570,7 @@ extension Tab: WKNavigationDelegate {
         // Another page: the frames noted were the last one's.
         frames = []
         commits += 1
+        Garbage.commits += 1
         applySiteZoom(webView)
     }
 
@@ -703,6 +708,16 @@ extension Tab: WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        // Ended for its memory (MemoryCeiling): not loaded again into the same growth; it says why, with a Try Again.
+        if let bytes = stoppedForMemory {
+            stoppedForMemory = nil
+            guard let address = webView.url ?? url else { return }
+            errorShown = address
+            let error = NSError(domain: "Backlight", code: 1, userInfo: [NSLocalizedDescriptionKey:
+                "This page used \(bytes >> 20) MB of memory, more than Backlight lets one page have, and was stopped."])
+            webView.loadSimulatedRequest(URLRequest(url: address), responseHTML: Tab.errorPage(for: address, error))
+            return
+        }
         // macOS ends a frozen page's process when it holds too much memory
         // out of sight; that view can't be woken or reloaded any more.
         if isFrozen {

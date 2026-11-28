@@ -114,6 +114,8 @@ extension View {
     /// Says where this view is, for the pointer to be matched against.
     func dragTarget(_ id: UUID, _ kind: TabDragModel.Kind, in shell: Shell) -> some View {
         onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(TabDragModel.space)) }) { shell.drag.frames[id] = ($0, kind) }
+            // The list draws only the rows in sight: one scrolled away is no place to drop on, where it last was.
+            .onDisappear { shell.drag.frames[id] = nil }
     }
 
     /// A tab that can be picked up and carried to another place in the sidebar.

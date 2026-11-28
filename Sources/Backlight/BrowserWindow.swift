@@ -804,7 +804,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     func open(_ url: URL, from tab: Tab?, select: Bool) {
         let new = Tab(privately: tab?.isPrivate ?? false, opening: url)
         insert(new, after: tab, select: select)
-        new.load(url)
+        // Opened behind: it loads in its turn (LoadTurns).
+        if select { new.load(url) } else { LoadTurns.ask(new) { [weak new] in new?.load(url) } }
     }
 
     /// A link opened in a private tab, beside the one it came from.
@@ -926,6 +927,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 
     func select(_ tab: Tab?) {
         guard let window else { return }
+        if let tab { LoadTurns.now(tab) }
         // Going to another tab puts a peek away (keeping one has let go of it first).
         closePeek()
         // Split view: the other half is the same page shown; any other tab ends it.

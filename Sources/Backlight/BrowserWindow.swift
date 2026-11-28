@@ -931,6 +931,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     func select(_ tab: Tab?) {
         guard let window else { return }
         if let tab { LoadTurns.now(tab) }
+        defer { handOff() }
         // Going to another tab puts a peek away (keeping one has let go of it first).
         closePeek()
         // Split view: the other half is the same page shown; any other tab ends it.
@@ -1166,7 +1167,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 
     /// The window's title is the page's, for the Window menu and Mission Control.
     func retitled(_ tab: Tab) {
-        if tab === shell.selected { window?.title = tab.name }
+        if tab === shell.selected { window?.title = tab.name; handOff() }
     }
 
     /// A pinned tile dropped on another: it goes before that one.
@@ -1576,6 +1577,42 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         layout(animated: true)
     }
 
+    /// Handoff: the page in front offered to the person's iPhone, iPad and other Macs, as Safari's is (it comes up in
+    /// their app switcher or Dock and opens in their browser). macOS carries it; Backlight sends nothing anywhere. Never
+    /// a private tab; only a page on the web. (Handoff needs an app signed by a developer, so it shows once Backlight is.)
+    func handOff() {
+        guard let window else { return }
+        if let tab = shell.selected, !tab.isPrivate, let url = tab.url, ["http", "https"].contains(url.scheme ?? "") {
+            let activity = window.userActivity ?? NSUserActivity(activityType: NSUserActivityTypeBrowsingWeb)
+            if activity.webpageURL != url { activity.webpageURL = url }
+            activity.title = tab.name
+            if window.userActivity !== activity { window.userActivity = activity }
+            if window.isKeyWindow { activity.becomeCurrent() }
+        } else if let activity = window.userActivity {
+            activity.invalidate()
+            window.userActivity = nil
+        }
+    }
+
+    /// Tab › Add This Site's Search: the site's OpenSearch description read, and a keyword made for it (its first word,
+    /// or the site's name), so typing it and Tab searches the site; never added by itself.
+    @objc func addSiteSearch(_ sender: Any?) {
+        guard let tab = shell.selected, let description = tab.offeredSearch, let site = tab.url?.host() else { return }
+        Task {
+            guard let (data, _) = try? await URLSession.shared.data(from: description),
+                  let found = OpenSearch.parse(data) else { return say("\(site) didn't say how to search it") }
+            let bare = site.hasPrefix("www.") ? String(site.dropFirst(4)) : site
+            let key = bare.split(separator: ".").first.map { String($0).lowercased() } ?? bare
+            Keywords.add(Keyword(key: key, name: found.name.isEmpty ? bare : found.name, template: found.template))
+            say("Type \(key) and Tab to search \(found.name.isEmpty ? bare : found.name)")
+        }
+    }
+
+    /// View › Hide Something on This Page (Curtain.swift).
+    @objc func hideSomething(_ sender: Any?) { if let tab = shell.selected { Curtain.pick(tab) } }
+    @objc func unhideEverything(_ sender: Any?) { if let tab = shell.selected { Curtain.unhideAll(tab) } }
+    @objc func editSiteStyle(_ sender: Any?) { if let tab = shell.selected { Curtain.editStyle(tab) } }
+
     @objc func closeTab(_ sender: Any?) {
         if peekView != nil { return closePeek() }
         if omnibox != nil { return dismissOmnibox() }
@@ -1728,6 +1765,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 
     @objc func reload(_ sender: Any?) {
         guard let tab = shell.selected, let web = tab.webView else { return }
+        Unbreak.reloaded(tab, in: self)
         if web.isLoading { web.stopLoading() }
         // Nothing shown yet (its first address never came): that address again.
         else if web.url == nil, let url = tab.url { tab.load(url) }
@@ -1877,6 +1915,14 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         let tab = shell.selected
         switch item.action {
         case #selector(goBack(_:)): return tab?.canGoBack ?? false
+        case #selector(addSiteSearch(_:)):
+            // Named for the site when it offers its search; not there to press when it doesn't.
+            if let site = tab?.url?.host(), tab?.offeredSearch != nil {
+                item.title = "Add \(site.hasPrefix("www.") ? String(site.dropFirst(4)) : site) Search to the Address Field"
+                return true
+            }
+            item.title = "Add This Site's Search"
+            return false
         case #selector(goForward(_:)): return tab?.canGoForward ?? false
         case #selector(findInPage(_:)), #selector(findNext(_:)), #selector(findPrevious(_:)), #selector(useSelectionForFind(_:)):
             return tab?.webView != nil

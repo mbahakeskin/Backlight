@@ -64,3 +64,105 @@ final class BlockedPopups: NSObject, WKScriptMessageHandler {
         }
     }
 }
+
+/// The web's EyeDropper, which Chrome has and WebKit doesn't: `new EyeDropper().open()` shows the Mac's own magnifier
+/// and gives the colour clicked anywhere on the screen, as colour pickers and design sites ask (yab's EyeDropper). Esc
+/// gives the page the AbortError the standard says.
+final class PageEyeDropper: NSObject, WKScriptMessageHandlerWithReply {
+    static let shared = PageEyeDropper()
+    static let name = "backlightEyeDropper"
+    private var sampler: NSColorSampler?
+
+    static let script = WKUserScript(source: """
+    (() => {
+      if (window.EyeDropper) return;
+      class EyeDropper {
+        open(options) {
+          if (options && options.signal && options.signal.aborted) return Promise.reject(new DOMException('Aborted', 'AbortError'));
+          return window.webkit.messageHandlers.\(name).postMessage('open').then((hex) => {
+            if (!hex) throw new DOMException('The user canceled the selection.', 'AbortError');
+            return { sRGBHex: hex };
+          });
+        }
+      }
+      Object.defineProperty(window, 'EyeDropper', { value: EyeDropper, writable: true, configurable: true });
+    })();
+    """, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
+        MainActor.assumeIsolated {
+            let made = NSColorSampler()
+            sampler = made
+            made.show { [weak self] colour in
+                MainActor.assumeIsolated {
+                    self?.sampler = nil
+                    guard let rgb = colour?.usingColorSpace(.sRGB) else { return replyHandler(NSNull(), nil) }
+                    let hex = String(format: "#%02x%02x%02x", Int((rgb.redComponent * 255).rounded()), Int((rgb.greenComponent * 255).rounded()), Int((rgb.blueComponent * 255).rounded()))
+                    replyHandler(hex, nil)
+                }
+            }
+        }
+    }
+}
+
+/// A page the blocker broke. Someone reloading the same site three times in twenty seconds is most likely looking at a
+/// player that won't start or a checkout that won't finish: the window asks "Page not working?" and offers uBlock's
+/// own panel, where the site can be let off. Once a visit at most; only reloads the person asked for (⌘R, the button)
+/// count, in memory only (yab's Unbreak, after DuckDuckGo's).
+@MainActor
+enum Unbreak {
+    private static var reloads: [ObjectIdentifier: (site: String, times: [Date])] = [:]
+    private static var asked: Set<String> = []
+
+    static func reloaded(_ tab: Tab, in window: BrowserWindow) {
+        guard let site = tab.url?.host(), Extensions.shared.hasBlocker, !asked.contains(site) else { return }
+        let id = ObjectIdentifier(tab)
+        let now = Date()
+        var entry: (site: String, times: [Date]) = reloads[id].flatMap { $0.site == site ? $0 : nil } ?? (site, [])
+        entry.times = entry.times.filter { now.timeIntervalSince($0) < 20 } + [now]
+        reloads[id] = entry
+        guard entry.times.count >= 3 else { return }
+        asked.insert(site)
+        reloads[id] = nil
+        window.say("Page not working? The ad blocker may have taken something it needs", actions: [
+            Toast.Action(title: "uBlock", symbol: "shield.slash", help: "Open uBlock to let this site off", label: "Open uBlock's panel") { [weak tab] in
+                guard let tab, let blocker = Extensions.shared.contexts.first(where: { $0.uniqueIdentifier == Extensions.blockerID }) else { return }
+                blocker.performAction(for: tab)
+            }
+        ], lasting: true)
+    }
+}
+
+/// Email links written in a webmail (Settings › General › Email links open in): a mailto: link clicked in a page opens
+/// that webmail's new message in a tab, the address, subject and text filled in, instead of the Mac's mail app (Search's
+/// Webmail). The Mac's app unless another is chosen.
+enum Webmail {
+    static let key = "mail.webmail"
+    enum Kind: String { case app, gmail, outlook }
+
+    static func compose(_ mailto: URL) -> URL? {
+        let kind = Kind(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .app
+        guard kind != .app, let parts = URLComponents(url: mailto, resolvingAgainstBaseURL: false) else { return nil }
+        let fields = Dictionary((parts.queryItems ?? []).map { ($0.name.lowercased(), $0.value ?? "") }, uniquingKeysWith: { a, _ in a })
+        let to = parts.path
+        switch kind {
+        case .gmail:
+            var out = URLComponents(string: "https://mail.google.com/mail/")!
+            out.queryItems = [URLQueryItem(name: "view", value: "cm"), URLQueryItem(name: "fs", value: "1"), URLQueryItem(name: "to", value: to)]
+                + ["su": fields["subject"], "body": fields["body"], "cc": fields["cc"], "bcc": fields["bcc"]].compactMap { key, value in
+                    value.map { URLQueryItem(name: key, value: $0) }
+                }
+            return out.url
+        case .outlook:
+            var out = URLComponents(string: "https://outlook.live.com/mail/0/deeplink/compose")!
+            out.queryItems = [URLQueryItem(name: "to", value: to)]
+                + ["subject": fields["subject"], "body": fields["body"], "cc": fields["cc"], "bcc": fields["bcc"]].compactMap { key, value in
+                    value.map { URLQueryItem(name: key, value: $0) }
+                }
+            return out.url
+        case .app:
+            return nil
+        }
+    }
+}

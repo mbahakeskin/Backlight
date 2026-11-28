@@ -43,6 +43,8 @@ fi
 if [ -f "icon/$NAME.icns" ]; then
   cp "icon/$NAME.icns" "$APP/Contents/Resources/$NAME.icns"
 fi
+# AppleScript, read-only: the tabs' addresses and titles (Scripting.swift).
+cp Backlight.sdef "$APP/Contents/Resources/Backlight.sdef"
 
 # Pages are told one language in Accept-Language: the first of the Mac's
 # preferred languages that the app is localized in (measured: an app whose
@@ -71,6 +73,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>27.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSAppleScriptEnabled</key><true/><key>OSAScriptingDefinition</key><string>Backlight.sdef</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticTermination</key><false/>
   <key>NSCameraUsageDescription</key><string>A web page you are visiting wants to use the camera.</string>

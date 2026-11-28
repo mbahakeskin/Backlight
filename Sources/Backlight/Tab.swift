@@ -37,6 +37,8 @@ final class Tab: NSObject, Identifiable {
     @ObservationIgnored var stoppedForMemory: UInt64?
     /// Its first load waits its turn behind other pages loading out of sight (LoadTurns).
     @ObservationIgnored var waitingTurn: (() -> Void)?
+    /// Where the page says its site's search is described (OpenSearch), for Tab › Add This Site's Search (Keywords).
+    @ObservationIgnored var offeredSearch: URL?
     /// The window said its page isn't answering (webProcessDidBecomeUnresponsive).
     @ObservationIgnored var hungSaid = false
     @ObservationIgnored var retrying: (url: URL, attempt: Int)?
@@ -764,6 +766,11 @@ extension Tab: WKNavigationDelegate {
               let app = NSWorkspace.shared.urlForApplication(toOpen: url)
         else { return }
         let scheme = url.scheme?.lowercased() ?? ""
+        // An email link in the webmail chosen in Settings › General, in a tab beside this one.
+        if clicked, scheme == "mailto", let compose = Webmail.compose(url) {
+            host?.open(compose, from: self, select: true)
+            return
+        }
         if clicked, ["mailto", "tel"].contains(scheme) {
             NSWorkspace.shared.open(url)
             return

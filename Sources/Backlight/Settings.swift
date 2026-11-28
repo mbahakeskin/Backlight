@@ -74,6 +74,7 @@ private struct GeneralSettings: View {
     @AppStorage(StatusLine.key) private var statusLine = false
     @AppStorage("fullscreen.escapeTwice") private var escapeTwice = false
     @AppStorage("wheel.glide") private var wheelGlide = true
+    @AppStorage(Webmail.key) private var webmail = Webmail.Kind.app.rawValue
 
     var body: some View {
         Form {
@@ -85,6 +86,11 @@ private struct GeneralSettings: View {
             Picker("Translate pages with", selection: $translateEngine) {
                 Text("Google (fast, online)").tag(TranslateEngine.online.rawValue)
                 Text("This Mac (slow, nothing sent)").tag(TranslateEngine.device.rawValue)
+            }
+            Picker("Email links open in", selection: $webmail) {
+                Text("The Mac's mail app").tag(Webmail.Kind.app.rawValue)
+                Text("Gmail").tag(Webmail.Kind.gmail.rawValue)
+                Text("Outlook").tag(Webmail.Kind.outlook.rawValue)
             }
             Picker("Search with", selection: $engine) {
                 ForEach(Engine.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
@@ -263,6 +269,7 @@ private struct PrivacySettings: View {
 
     var body: some View {
         Form {
+            ProxySettings()
             Section {
                 Toggle(isOn: $blocker) {
                     Text("Block ads with uBlock Origin Lite")

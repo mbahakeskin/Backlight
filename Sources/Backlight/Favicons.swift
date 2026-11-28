@@ -21,6 +21,18 @@ enum Favicons {
     private static var used: [URL] = []
     private static let limit = 512
     private nonisolated static let session = URLSession(configuration: .ephemeral)
+    /// The same, through the proxy of Settings › Privacy when there is one.
+    private static var proxied: (URLSession, String)?
+    private static func currentSession() -> URLSession {
+        guard let dictionary = Proxy.dictionary else { return session }
+        let key = "\(dictionary)"
+        if let (made, was) = proxied, was == key { return made }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.connectionProxyDictionary = dictionary
+        let made = URLSession(configuration: configuration)
+        proxied = (made, key)
+        return made
+    }
     /// The pixels kept: twice the 32 points the sidebar shows them at.
     private nonisolated static let side = 64
 
@@ -30,14 +42,18 @@ enum Favicons {
       const vector = l => /svg/.test(l.type || '') || /\\.svg(\\?|$)/.test(l.href);
       const score = l => { const s = parseInt((l.sizes && l.sizes.value || '').split('x')[0]) || 16; return Math.abs(s - 32) + (vector(l) ? 1000 : 0); };
       links.sort((a, b) => score(a) - score(b));
-      return links.map(l => l.href).filter(h => h.startsWith('http'));
+      const search = document.querySelector('link[rel="search"][type="application/opensearchdescription+xml"]');
+      return { icons: links.map(l => l.href).filter(h => h.startsWith('http')), search: search ? search.href : null };
     })()
     """
 
     static func fetch(for tab: Tab) {
         guard !tab.isFrozen, let web = tab.webView, let page = web.url, ["http", "https"].contains(page.scheme) else { return }
         web.evaluateJavaScript(find) { result, _ in
-            let found = (result as? [String])?.compactMap(URL.init(string:)) ?? []
+            let answer = result as? [String: Any]
+            // The site's own search, if it says where it is (OpenSearch): offered in Tab › Add This Site's Search.
+            tab.offeredSearch = (answer?["search"] as? String).flatMap(URL.init(string:))
+            let found = (answer?["icons"] as? [String])?.compactMap(URL.init(string:)) ?? []
             let candidates = found + [URL(string: "/favicon.ico", relativeTo: page)?.absoluteURL].compactMap { $0 }
             if let address = candidates.first(where: { cache[$0] != nil }), let known = cache[address] {
                 touch(address)
@@ -46,9 +62,10 @@ enum Favicons {
             }
             // Read here: the appearance is the main thread's to ask.
             let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let session = currentSession()
             Task {
                 for address in candidates {
-                    guard let picture = await Task.detached(priority: .utility, operation: { await prepared(from: address, dark: dark) }).value
+                    guard let picture = await Task.detached(priority: .utility, operation: { await prepared(from: address, dark: dark, session: session) }).value
                     else { continue }
                     let shown = NSImage(cgImage: picture, size: NSSize(width: 32, height: 32))
                     keep(shown, for: address)
@@ -75,7 +92,7 @@ enum Favicons {
 
     /// The icon at `address`, fetched, drawn into a bitmap, and put on a plate if it wouldn't show on the sidebar;
     /// nil when there is none, or nothing in it.
-    private nonisolated static func prepared(from address: URL, dark: Bool) async -> CGImage? {
+    private nonisolated static func prepared(from address: URL, dark: Bool, session: URLSession) async -> CGImage? {
         guard let (data, response) = try? await session.data(from: address),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let image = NSImage(data: data), image.isValid,

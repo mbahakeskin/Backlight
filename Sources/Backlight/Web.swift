@@ -30,6 +30,7 @@ enum Web {
         if privately, store == nil, privateStore == nil { privateStore = .nonPersistent() }
         config.websiteDataStore = store ?? (privately ? privateStore! : .default())
         LastingSignIns.keep(config.websiteDataStore)
+        Proxy.apply(to: config.websiteDataStore)
         // A page off screen is frozen: no script, no layout, no timers, but
         // everything it holds stays as it was (see Sleep.swift).
         config.preferences.inactiveSchedulingPolicy = .suspend
@@ -42,6 +43,9 @@ enum Web {
         config.userContentController.addUserScript(Keepsake.videoKeys)
         config.userContentController.addUserScript(MediaKeys.watch)
         config.userContentController.addUserScript(PageSmalls.imageBackdrop)
+        Curtain.attach(config.userContentController)
+        config.userContentController.addUserScript(PageEyeDropper.script)
+        config.userContentController.addScriptMessageHandler(PageEyeDropper.shared, contentWorld: .page, name: PageEyeDropper.name)
         config.userContentController.addUserScript(PageSmalls.blockedWatch)
         config.userContentController.add(BlockedPopups.shared, contentWorld: .page, name: PageSmalls.blockedName)
         Geolocation.attach(to: config)

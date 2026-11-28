@@ -236,3 +236,37 @@ enum Dropper {
         }
     }
 }
+
+/// A site's OpenSearch description, read: its name and its search address with %s for the words.
+nonisolated final class OpenSearch: NSObject, XMLParserDelegate {
+    private var name = ""
+    private var template: String?
+    private var inName = false
+
+    static func parse(_ data: Data) -> (name: String, template: String)? {
+        let reader = OpenSearch()
+        let parser = XMLParser(data: data)
+        parser.delegate = reader
+        guard parser.parse(), let template = reader.template, template.contains("{searchTerms}") else { return nil }
+        // Optional parameters ({count?} and the like) are left out; the words go where {searchTerms} is.
+        let cleaned = template.replacing(/\{[a-zA-Z:]+\?\}/, with: "").replacingOccurrences(of: "{searchTerms}", with: "%s")
+        guard let url = URL(string: cleaned.replacingOccurrences(of: "%s", with: "x")), ["http", "https"].contains(url.scheme ?? "") else { return nil }
+        return (reader.name.trimmingCharacters(in: .whitespacesAndNewlines), cleaned)
+    }
+
+    func parser(_ parser: XMLParser, didStartElement element: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String] = [:]) {
+        let local = element.split(separator: ":").last.map(String.init) ?? element
+        if local == "ShortName" { inName = true }
+        if local == "Url", template == nil, (attributes["type"] ?? "text/html") == "text/html", let value = attributes["template"] {
+            template = value
+        }
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        if inName { name += string }
+    }
+
+    func parser(_ parser: XMLParser, didEndElement element: String, namespaceURI: String?, qualifiedName: String?) {
+        if (element.split(separator: ":").last.map(String.init) ?? element) == "ShortName" { inName = false }
+    }
+}

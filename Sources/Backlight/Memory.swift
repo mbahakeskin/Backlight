@@ -159,7 +159,14 @@ enum MemoryCeiling {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     for (pid, bytes) in over {
-                        for page in looked where page.pid == pid { if let tab = page.tab.value { stop(tab, bytes: bytes) } }
+                        for page in looked where page.pid == pid {
+                            guard let tab = page.tab.value else { continue }
+                            // A video playing or the page in front gets twice the room: YouTube in full screen was
+                            // measured at a 1.7 GB peak, and a page someone is watching is not a runaway one.
+                            let watched = tab.isPlayingAudio || (tab.host as? BrowserWindow)?.shell.selected === tab
+                            if watched, bytes < ceiling * 2 { continue }
+                            stop(tab, bytes: bytes)
+                        }
                     }
                     schedule()
                 }

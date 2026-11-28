@@ -188,6 +188,7 @@ private struct TabSettings: View {
     @AppStorage(SiteDevelop.youTubeKey) private var youTubeChrome = false
     @AppStorage(SiteDevelop.youTubeTruthKey) private var youTubeScriptSafari = true
     @AppStorage("links.background") private var linksBehind = true
+    @AppStorage(Little.key) private var little = false
 
     private let freezeChoices: [(String, Double)] = [("Right away", 0), ("30 seconds", 30), ("1 minute", 60), ("5 minutes", 300), ("15 minutes", 900), ("1 hour", 3600)]
     private let unloadChoices: [(String, Double)] = [("1 hour", 1), ("2 hours", 2), ("6 hours", 6), ("12 hours", 12), ("1 day", 24), ("Never", 0)]
@@ -214,6 +215,10 @@ private struct TabSettings: View {
                 Toggle(isOn: $freeze) {
                     Text("Freeze tabs off screen")
                     Text("Stops them completely instead of slowing them.")
+                }
+                Toggle(isOn: $little) {
+                    Text("Open links from other apps in a small window")
+                    Text("A link from Mail, Slack or Notes opens on its own, to read and close; Open in Backlight moves it to your window.")
                 }
                 Toggle(isOn: $linksBehind) {
                     Text("Open ⌘-clicked links behind")

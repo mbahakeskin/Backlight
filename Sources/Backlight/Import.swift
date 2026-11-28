@@ -501,6 +501,8 @@ final class ImportModel {
     var history = true
     /// The sign-ins (cookies), off unless asked: macOS asks for the other browser's key first.
     var cookies = false
+    /// The tabs it has open, brought as tabs here (unloaded until opened).
+    var tabs = false
     var hasArc = FileManager.default.fileExists(atPath: Importer.arcFile.path)
     var status = ""
     var working = false
@@ -514,7 +516,7 @@ final class ImportModel {
 
     func run() {
         guard let source = current else { return }
-        let wantBookmarks = bookmarks, wantHistory = history, wantCookies = cookies
+        let wantBookmarks = bookmarks, wantHistory = history, wantCookies = cookies, wantTabs = tabs
         // Into the profile that is shown now, whatever is shown when it is done.
         let profile = Profiles.active
         working = true
@@ -529,6 +531,23 @@ final class ImportModel {
                 var parts: [String] = []
                 if wantBookmarks { parts.append("\(marks) bookmarks") }
                 if wantHistory { parts.append("\(visits) pages of history") }
+                if wantTabs {
+                    let brought = await Task.detached { Result { try Importer.openTabs(source) } }.value
+                    switch brought {
+                    case .success(let found):
+                        let window = Windows.front ?? Windows.open(empty: true)
+                        for item in found {
+                            let tab = Tab(privately: false)
+                            tab.restore(url: item.url, title: item.title, state: nil)
+                            tab.pinned = item.pinned
+                            window.insert(tab, after: nil, select: false)
+                        }
+                        Session.touch()
+                        parts.append("\(found.count) open tabs")
+                    case .failure(let error):
+                        parts.append("no open tabs (\(error.localizedDescription))")
+                    }
+                }
                 if wantCookies, case .chromium = source.kind {
                     let brought = await Task.detached { Result { try Importer.chromiumCookies(source) } }.value
                     switch brought {
@@ -664,6 +683,12 @@ struct ImportSettings: View {
                     }
                     Toggle("Bookmarks", isOn: $model.bookmarks)
                     Toggle("History", isOn: $model.history)
+                    if model.current?.kind != .safari {
+                        Toggle(isOn: $model.tabs) {
+                            Text("Open tabs")
+                            Text("The tabs it has open now, as tabs here that load when you open them.")
+                        }
+                    }
                     if let source = model.current, case .chromium = source.kind {
                         Toggle(isOn: $model.cookies) {
                             Text("Sign-ins")
@@ -671,7 +696,7 @@ struct ImportSettings: View {
                         }
                     }
                     HStack {
-                        Button("Import") { model.run() }.disabled(model.working || (!model.bookmarks && !model.history && !model.cookies))
+                        Button("Import") { model.run() }.disabled(model.working || (!model.bookmarks && !model.history && !model.cookies && !model.tabs))
                         if model.working { ProgressView().controlSize(.small) }
                     }
                 }

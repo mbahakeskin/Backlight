@@ -431,7 +431,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             let handled = MainActor.assumeIsolated { () -> Bool in
                 guard let self, event.window === self.window else { return false }
                 if tab {
-                    self.step(back ? -1 : 1)
+                    // The tabs as pictures, the last used first (TabSwitcher.swift).
+                    if back { self.switcherPrevious(nil) } else { self.switcherNext(nil) }
                     return true
                 }
                 // While a pill with buttons shows, Tab goes to it first; on
@@ -1576,6 +1577,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         shell.editingAddress = true
         layout(animated: true)
     }
+
+    /// A small window for a link from another app (Little.swift).
+    var isLittle = false
 
     /// Handoff: the page in front offered to the person's iPhone, iPad and other Macs, as Safari's is (it comes up in
     /// their app switcher or Dock and opens in their browser). macOS carries it; Backlight sends nothing anywhere. Never

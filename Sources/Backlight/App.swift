@@ -109,6 +109,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func open(_ urls: [URL]) {
         Headless.reveal()
         if !Session.restored { Session.restore() }
+        // A link from another app in a small window of its own (Settings › Tabs), the browser's window left where it is.
+        if Little.on, urls.allSatisfy({ ["http", "https"].contains($0.scheme?.lowercased() ?? "") }) {
+            urls.forEach(Little.open)
+            return
+        }
         // A window on the desktop shown first; else the front one, wherever it is, and the person is taken there.
         let here = NSApp.orderedWindows.lazy.compactMap { $0.windowController as? BrowserWindow }.first { $0.window?.isOnActiveSpace == true }
         let window = here ?? Windows.front ?? Windows.open(empty: true)

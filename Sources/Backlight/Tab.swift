@@ -618,6 +618,7 @@ extension Tab: WKNavigationDelegate {
         if let shown = errorShown, webView.url == shown { errorShown = nil; return }
         retrying = nil
         if !isPrivate, let url = webView.url { profile.history.record(url, title: webView.title ?? "") }
+        PageWords.loaded(self, webView)
         Favicons.fetch(for: self)
     }
 

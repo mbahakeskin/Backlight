@@ -276,6 +276,7 @@ private struct PrivacySettings: View {
     var body: some View {
         Form {
             ProxySettings()
+            PageWordsSettings()
             Section {
                 Toggle(isOn: $blocker) {
                     Text("Block ads with uBlock Origin Lite")

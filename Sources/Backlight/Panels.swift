@@ -139,6 +139,7 @@ struct PanelView: View {
         case .history:
             let visits = History.shared.listing(for: query)
             if visits.isEmpty { empty("No history") }
+            if !query.isEmpty, PageWords.on { PageWordsSection(query: query, window: window) }
             ForEach(Array(days(visits).enumerated()), id: \.offset) { _, day in
                 Text(day.title)
                     .font(.system(size: 11, weight: .semibold))
@@ -485,5 +486,39 @@ struct AboutCard: View {
         }
         .padding(.vertical, 28)
         .frame(maxWidth: .infinity)
+    }
+}
+
+/// Under the history's title matches, faintly: pages that said the words searched (PageWords).
+struct PageWordsSection: View {
+    let query: String
+    let window: BrowserWindow
+    private var _found = State<[PageWords.Found]>(initialValue: [])
+    private var found: [PageWords.Found] {
+        get { _found.wrappedValue }
+        nonmutating set { _found.wrappedValue = newValue }
+    }
+
+    var body: some View {
+        Group {
+            if !found.isEmpty {
+                Text("In the pages' words")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 12)
+                ForEach(found) { page in
+                    PanelRow(title: page.title.isEmpty ? page.url.absoluteString : page.title, url: page.url, detail: page.snippet) {
+                        window.openFromPanel(page.url)
+                    } remove: {}
+                    .opacity(0.8)
+                }
+            }
+        }
+        .task(id: query) {
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            found = await PageWords.search(query)
+        }
     }
 }

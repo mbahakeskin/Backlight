@@ -2403,6 +2403,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     /// (windowDidChangeOcclusionState) keeps a change made away from carrying it to the desktop shown.
     private var restingLevel: NSWindow.Level {
         guard anchor != nil, edgeToEdge, !edgesAuto, let window else { return .normal }
+        // A page's own full screen has the keyboard meanwhile, in its own window over this one (PageFullScreen.swift):
+        // lowered for it, the row beside the notch went black at once as the video began to grow (recorded).
+        if PageFullScreen.active { return .statusBar }
         return window.isKeyWindow || (NSApp.isActive && NSApp.keyWindow == nil) ? .statusBar : .normal
     }
 

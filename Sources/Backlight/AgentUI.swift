@@ -147,6 +147,10 @@ struct AgentSettings: View {
     @AppStorage(AgentAccess.enabledKey) private var enabled = false
     @AppStorage(AgentAccess.bypassKey) private var bypass = false
     @AppStorage(AgentAccess.profileKey) private var agentProfile = "choose"
+    @AppStorage(Weighty.Kind.pay.key) private var confirmPay = true
+    @AppStorage(Weighty.Kind.delete.key) private var confirmDelete = true
+    @AppStorage(Weighty.Kind.send.key) private var confirmSend = false
+    @AppStorage("agent.passwordFill") private var passwordFill = false
     // `@State` is a macro in the macOS 27 SDK whose plugin ships only with
     // Xcode, so the State it would expand to is stored by hand.
     private var _status = State(initialValue: "")
@@ -347,6 +351,26 @@ struct AgentSettings: View {
                     Text("Asking")
                 } footer: {
                     Text("Off, Backlight asks before an agent reads a site and again before it clicks or types there.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
+                Section {
+                    Toggle(isOn: $passwordFill) {
+                        Text("Sign in with my password manager")
+                        Text("An agent may ask Bitwarden (or another manager extension) to fill a sign-in form: it sees the accounts' names, never a password. Asked each time.")
+                    }
+                } header: {
+                    Text("Signing in")
+                }
+
+                Section {
+                    Toggle("Paying or buying", isOn: $confirmPay)
+                    Toggle("Deleting", isOn: $confirmDelete)
+                    Toggle("Sending, posting or publishing", isOn: $confirmSend)
+                } header: {
+                    Text("Ask me before it presses")
+                } footer: {
+                    Text("A button or link named so (\"Pay\", \"Place order\", \"Delete\", \"Send\", \"Gönder\"…) is asked about first, once, or always on that site. Found by its words, so it is one more safeguard, not a promise. Not asked with Bypass permissions on.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
 

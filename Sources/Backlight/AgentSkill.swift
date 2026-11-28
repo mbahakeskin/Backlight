@@ -48,6 +48,16 @@ enum AgentSkill {
     - Developer tools, the clipboard, history and the like are off until they turn them on in Backlight's Settings › Agents; the tool says so.
     - `help` gives the whole description of any tool.
 
+    ## Watching a page over time
+
+    When the person wants to hear when something changes ("tell me when it drops under 5000 TL", "when it is back in stock", "when the grades are posted"), no model has to run for each look. Set it up once, so that every look is a plain program:
+
+    - Find what to read with the tools first (`open`, `find`, `read_pages` with `extract`): a bit of JavaScript that returns the number or the words to compare.
+    - Write one script in `~/Library/Application Support/Backlight/Watches/<short-name>/check.sh`. It starts the Backlight program with `--mcp` (the same command this connection uses), writes three lines of JSON-RPC to it (`initialize`, `notifications/initialized`, then a `tools/call` of `read_pages` with the address and the `extract`), reads the answer, compares, and when the condition holds shows `osascript -e 'display notification "…" with title "Backlight"'` and removes its own job (below). Backlight opens hidden for it if it isn't running and reads the page in a tab of its own that it closes.
+    - Run it with launchd, not a loop: `~/Library/LaunchAgents/com.mbahakeskin.backlight.watch.<short-name>.plist` with `StartInterval` (1800 for every half hour; never under 600), then `launchctl bootstrap gui/$(id -u)` it.
+    - Tell the person what is watched, how often, and how to stop it: `launchctl bootout gui/$(id -u)/com.mbahakeskin.backlight.watch.<short-name>`, then remove the plist and the folder. `ls ~/Library/LaunchAgents/com.mbahakeskin.backlight.watch.*` lists them all.
+    - The site is asked about as any other: reading must be allowed for it, or the script gets a refusal; say so rather than working around it.
+
     ## Tidy up
 
     - Tabs you `open` stay open; `close` them when done. `read_pages` closes its own.

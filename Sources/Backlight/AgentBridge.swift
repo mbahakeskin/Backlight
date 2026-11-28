@@ -223,7 +223,8 @@ nonisolated enum AgentLink {
         guard launching else { return false }
         let launcher = Process()
         launcher.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        launcher.arguments = ["-g", appPath]
+        // Woken this way it shows no window and no Dock icon until a person asks for it (Headless).
+        launcher.arguments = ["-g", appPath, "--args", "--woken-by-agent"]
         guard (try? launcher.run()) != nil else { return false }
         for _ in 0..<40 {
             usleep(500_000)

@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             let used = ["session.json", "history.json", "bookmarks.json"].contains { FileManager.default.fileExists(atPath: Store.folder.appendingPathComponent($0).path) }
             UserDefaults.standard.set(!used, forKey: "layout.sidebarOnly")
         }
+        Headless.start()
         Debug.start()
         LocationAccess.start()
         WebNotifications.start()
@@ -61,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if Windows.all.isEmpty, waiting.isEmpty { Windows.open() }
         if !waiting.isEmpty { open(waiting) }
         waiting = []
+        if Headless.on { return Headless.hideWindows() }
         NSApp.activate()
         Updater.shared.announceIfUpdated()
     }
@@ -86,6 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if Headless.on { Headless.reveal(); return true }
         if ready, !hasVisibleWindows { Windows.open() }
         return true
     }
@@ -98,6 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func open(_ urls: [URL]) {
+        Headless.reveal()
         if !Session.restored { Session.restore() }
         // A window on the desktop shown first; else the front one, wherever it is, and the person is taken there.
         let here = NSApp.orderedWindows.lazy.compactMap { $0.windowController as? BrowserWindow }.first { $0.window?.isOnActiveSpace == true }

@@ -107,6 +107,8 @@ enum AgentTools {
             "offset": ["type": "integer", "description": "Where to start, to read on through a long page."],
             "selector": ["type": "string", "description": "Only the text of what matches this CSS selector."],
             "main": ["type": "boolean", "description": "Only the page's main area (main, article…), without the menu and footer."],
+            "outline": ["type": "boolean", "description": "Not the text but its sections: each heading with a §name, its size in words and its first words, a few hundred characters for a long page. Then read one with `section`."],
+            "section": ["type": "string", "description": "Only this section's text (a §name from `outline`, with or without the §)."],
             "structured": ["type": "boolean", "description": "Not the text but what the page says it sells: name, brand, price, stock, rating and address of each product it declares (JSON-LD, microdata, meta tags). A page that declares none gives none: it is not guessed from how the page looks."],
             "limit": ["type": "integer", "description": "With structured: how many products, 40 unless said, 200 at most."],
         ], reads: true),
@@ -194,6 +196,9 @@ enum AgentTools {
             "submit": ["type": "boolean", "description": "Press Return after. True unless said."],
             "observe": observe, "expect": expect,
         ], required: ["query"]),
+        tool("sign_in", "Signs in on the tab's page with the person's password manager (an extension such as Bitwarden), which fills the form itself: you never see the password. Without `account` it lists the accounts it has for the site (names, never passwords); with one, it fills that one. Off unless the person turns it on in Settings › Agents; the person is asked each time unless nothing is asked. The manager must be unlocked (the person does that, Touch ID say).", [
+            "account": ["type": "string", "description": "The account as listed (its name, or its number in the list). Left out: the list."],
+        ]),
         tool("read_pages", "Reads many pages in one call: each address is loaded in a tab of its own, in the background and a few at a time (pictures, video and fonts are not loaded), its text is taken and the tab is closed. For gathering from a list of pages, or following links. The person is asked, unless nothing is asked, for each site once.", [
             "urls": ["type": "array", "items": ["type": "string"], "description": "Addresses, http, https or a file on this Mac; 25 at most."],
             "max_chars": ["type": "integer", "description": "How much of each page's text, 6000 unless said, 30000 at most."],
@@ -345,6 +350,7 @@ enum AgentTools {
 
     static func run(_ name: String, _ arguments: [String: Any], for client: String) async -> Reply {
         let started = Date()
+        Headless.touch()
         // The agent's pointer is drawn once the calls are over (see AgentCursor).
         AgentCursor.callBegan()
         defer { AgentCursor.callEnded() }
@@ -452,6 +458,7 @@ enum AgentTools {
             case "fill_form": return try await call.fillForm()
             case "search": return try await call.search()
             case "read_pages": return try await call.readPages()
+            case "sign_in": return try await call.signIn()
             case "help": return AgentTools.help(arguments)
             case "upload": return try await call.upload()
             case "dialog": return try await call.dialog()
@@ -1003,6 +1010,22 @@ private struct Call {
             chosen = window.shell.profile
         }
         try await access.permit(.read, site: AgentAccess.site(AgentAccess.site(url)!, in: chosen), for: client, over: window.window)
+        // The same page already open in a tab of the agent's own, in that profile and not the one shown: that tab,
+        // loaded again, rather than one more copy left open (yab's AgentTabReuse). The person's tabs never are.
+        if !flag("front"), let reused = Self.reusable(for: url, in: chosen) {
+            access.hold(reused)
+            AgentTools.lastOpened = reused.id
+            reused.load(url)
+            var listing = "", languageNote = ""
+            if let web = reused.webView {
+                await reused.settled()
+                await rest(web, idle: 120, atMost: 1500)
+                languageNote = await languageLine(reused, web)
+                if string("observe") != "none" { listing = await changes(web, listing: 15) }
+            }
+            access.hold(reused)
+            return .text("Opened tab [\(AgentTools.number(of: reused))] again (it already had this page): \(reused.name) — \(reused.url?.absoluteString ?? url.absoluteString)" + languageNote + listing)
+        }
         let tab = Tab(privately: false, opening: url)
         if chosen !== window.shell.profile {
             if flag("front") {
@@ -1033,6 +1056,24 @@ private struct Call {
         // A load can take longer than the agent is allowed to be quiet: still at work.
         access.hold(tab)
         return .text("Opened tab [\(AgentTools.number(of: tab))]: \(tab.name) — \(tab.url?.absoluteString ?? url.absoluteString)" + languageNote + listing)
+    }
+
+    /// A tab an agent opened and has let go that shows `url` already (its tracking parameters and fragment aside), in
+    /// `profile`, not the one shown in its window.
+    static func reusable(for url: URL, in profile: Profile) -> Tab? {
+        func key(_ address: URL?) -> String? {
+            guard let address else { return nil }
+            var parts = URLComponents(url: LinkCleaner.clean(address).0, resolvingAgainstBaseURL: false)
+            parts?.fragment = nil
+            return parts?.url?.absoluteString
+        }
+        guard let wanted = key(url) else { return nil }
+        for window in Windows.all {
+            // Not one an agent is working in now: another agent (a subagent) may be at it.
+            for tab in window.shell.allTabs where tab.agentOpened && !tab.isPrivate && tab !== window.shell.selected
+                && tab.profile === profile && !AgentAccess.shared.holds(tab) && key(tab.url) == wanted { return tab }
+        }
+        return nil
     }
 
     func close() async throws -> Reply {
@@ -1122,6 +1163,10 @@ private struct Call {
         let (_, web) = try await page(.read)
         if flag("structured") {
             let text = try await script("return __agent.structured(limit);", ["limit": min(max(integer("limit") ?? 40, 1), 200)], in: web)
+            return .text(text as? String ?? "")
+        }
+        if flag("outline") || string("section") != nil {
+            let text = try await script(Call.outlineScript, ["wanted": string("section") ?? NSNull(), "max": min(max(integer("max_chars") ?? 20000, 500), 200_000), "main": flag("main")], in: web)
             return .text(text as? String ?? "")
         }
         var options: [String: Any] = ["main": flag("main")]
@@ -1446,6 +1491,7 @@ private struct Call {
         let place = try await place(in: tab, web)
         if place.file { throw Refusal(message: "That is a file field; give it files with `upload`.") }
         let count = min(max(integer("count") ?? 1, 1), 3)
+        if string("button") != "right" { try await Weighty.confirm(place.what, in: tab, client: client) }
         let marked = await mark(web)
         let right = string("button") == "right", keys = modifiers(string("modifiers"))
         try stillOn(tab, site)
@@ -3137,4 +3183,216 @@ enum ClipboardGuard {
         if board.changeCount == hidden { return true }
         return board.types?.contains { privateTypes.contains($0.rawValue) } ?? false
     }
+}
+
+/// Presses that are hard to take back, asked about first (Settings › Agents › Ask me before it presses): paying or
+/// buying and deleting on by default, sending off. Told apart by the words of what is pressed, in English and Turkish,
+/// so it is one more safeguard and not a promise; the per-site "click and type" is still the gate. With Bypass
+/// permissions on nothing is asked (yab asks the same three before an agent sends, pays or deletes).
+@MainActor
+enum Weighty {
+    enum Kind: String, CaseIterable {
+        case pay, delete, send
+        var key: String { "agent.confirm.\(rawValue)" }
+        var on: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? (self != .send) }
+        var verb: String {
+            switch self {
+            case .pay: "pay or buy"
+            case .delete: "delete something"
+            case .send: "send or post"
+            }
+        }
+        /// Whole words or phrases, lowercased.
+        var words: [String] {
+            switch self {
+            case .pay: ["pay", "pay now", "buy", "buy now", "purchase", "checkout", "check out", "place order", "place your order",
+                        "complete order", "complete purchase", "confirm order", "confirm payment", "subscribe", "donate",
+                        "öde", "ödeme yap", "ödemeyi tamamla", "satın al", "hemen al", "siparişi tamamla", "sipariş ver",
+                        "siparişi onayla", "abone ol"]
+            case .delete: ["delete", "delete account", "remove", "erase", "destroy", "permanently delete", "empty trash",
+                           "sil", "kalıcı olarak sil", "hesabı sil", "hesabı kapat", "kaldır", "çöpü boşalt"]
+            case .send: ["send", "send now", "post", "publish", "submit", "reply", "tweet", "share", "transfer",
+                         "gönder", "yayınla", "paylaş", "yanıtla", "cevapla", "ilet", "transfer et"]
+            }
+        }
+    }
+
+    private static let allowedKey = "agent.confirm.allowed"
+
+    /// What `what` (a control as `place` names it) would do, if it is one of the kinds that are on.
+    static func kind(of what: String) -> Kind? {
+        let text = what.lowercased()
+        // The control's own words: what follows its role, in quotes.
+        let words = text.split(whereSeparator: { "\"“”".contains($0) }).dropFirst().first.map(String.init) ?? text
+        let tokens = words.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+        let joined = " " + tokens.joined(separator: " ") + " "
+        for kind in Kind.allCases where kind.on {
+            if kind.words.contains(where: { joined.contains(" \($0) ") }) { return kind }
+        }
+        return nil
+    }
+
+    static func confirm(_ what: String, in tab: Tab, client: String) async throws {
+        guard !AgentAccess.bypass, let kind = kind(of: what) else { return }
+        let site = AgentAccess.site(tab.url) ?? "this page"
+        let remembered = "\(site)|\(kind.rawValue)"
+        if (UserDefaults.standard.stringArray(forKey: allowedKey) ?? []).contains(remembered) { return }
+        guard let web = tab.webView, web.window != nil || (tab.host as? BrowserWindow)?.window != nil else {
+            throw AgentAccess.Refusal(message: "Pressing \(what) would \(kind.verb), which the person wants to be asked about, and no Backlight window is open to ask in. Ask them to do it.")
+        }
+        let alert = NSAlert()
+        alert.messageText = "\(client.isEmpty ? "The agent" : client) wants to \(kind.verb) on \(site)"
+        alert.informativeText = "It is about to press \(what.replacingOccurrences(of: #"^\[\d+\]\s*"#, with: "", options: .regularExpression))."
+        alert.addButton(withTitle: "Don't Allow")
+        alert.addButton(withTitle: "Allow Once")
+        alert.addButton(withTitle: "Always on This Site")
+        let answer: NSApplication.ModalResponse = await withCheckedContinuation { done in
+            if let window = (tab.host as? BrowserWindow)?.window {
+                window.makeKeyAndOrderFront(nil)
+                alert.beginSheetModal(for: window) { done.resume(returning: $0) }
+            } else {
+                done.resume(returning: alert.runModal())
+            }
+        }
+        switch answer {
+        case .alertSecondButtonReturn: return
+        case .alertThirdButtonReturn:
+            UserDefaults.standard.set((UserDefaults.standard.stringArray(forKey: allowedKey) ?? []) + [remembered], forKey: allowedKey)
+        default:
+            throw AgentAccess.Refusal(message: "The person said no to pressing \(what) (\(kind.verb)). Don't look for another way; tell them.")
+        }
+    }
+}
+
+// MARK: - signing in with the person's password manager
+
+extension Call {
+    /// The password manager's own fill, asked for on the agent's behalf (`sign_in`). The manager is an extension
+    /// (Bitwarden) that puts its accounts for the page in its right-click menu ("Autofill login › …"); WebKit hands
+    /// those to Backlight as menu items for the tab, so their names can be listed, and pressing one has the extension
+    /// fill the page's form itself. The values go from the manager into the page; the agent sees neither (password
+    /// fields are kept from it anyway). Off unless the person turns it on; the person is asked before each fill unless
+    /// nothing is asked.
+    func signIn() async throws -> Reply {
+        guard UserDefaults.standard.bool(forKey: Call.signInKey) else {
+            throw Refusal(message: "Signing in with the password manager is off. The person can turn it on in Backlight's Settings › Agents › Sign in with my password manager; until then ask them to sign in.")
+        }
+        let (tab, web) = try await page(.act)
+        // The tab as the extensions' active one, so the manager's menu is for its page.
+        let previous = (tab.host as? BrowserWindow)?.shell.selected
+        if previous !== tab { Extensions.shared.activated(tab, previous: previous) }
+        defer { if previous !== tab, let previous { Extensions.shared.activated(previous, previous: tab) } }
+        try? await Task.sleep(for: .milliseconds(400))
+        let found = Call.accounts(for: tab)
+        guard let manager = found.manager else {
+            throw Refusal(message: "No password manager extension offers accounts here (Bitwarden, say, installed and signed in). Ask the person to sign in.")
+        }
+        guard !found.items.isEmpty else {
+            return .text("\(manager) has no account for this site, or is locked. Ask the person to unlock it (Touch ID) or to sign in themselves.")
+        }
+        let names = found.items.map(\.title)
+        guard let wanted = string("account"), !wanted.isEmpty else {
+            return .text("\(manager) has \(names.count) account\(names.count == 1 ? "" : "s") for this site:\n" + names.enumerated().map { "  \($0.offset + 1). \($0.element)" }.joined(separator: "\n") + "\nCall sign_in again with `account` (its name or number).")
+        }
+        let item = Int(wanted).flatMap { $0 >= 1 && $0 <= found.items.count ? found.items[$0 - 1] : nil }
+            ?? found.items.first { $0.title == wanted } ?? found.items.first { $0.title.localizedCaseInsensitiveContains(wanted) }
+        guard let item else { throw Refusal(message: "No account called \"\(wanted)\"; they are: \(names.joined(separator: ", ")).") }
+        if !AgentAccess.bypass {
+            let alert = NSAlert()
+            alert.messageText = "Let \(client.isEmpty ? "the agent" : client) sign in to \(AgentAccess.site(tab.url) ?? "this site")?"
+            alert.informativeText = "\(manager) will fill the form with \"\(item.title)\". The agent won't see the password."
+            alert.addButton(withTitle: "Don't Allow")
+            alert.addButton(withTitle: "Sign In")
+            let answer: NSApplication.ModalResponse = await withCheckedContinuation { done in
+                if let window = (tab.host as? BrowserWindow)?.window {
+                    window.makeKeyAndOrderFront(nil)
+                    alert.beginSheetModal(for: window) { done.resume(returning: $0) }
+                } else {
+                    done.resume(returning: alert.runModal())
+                }
+            }
+            guard answer == .alertSecondButtonReturn else { throw Refusal(message: "The person said no to signing in. Don't look for another way.") }
+        }
+        let marked = await mark(web)
+        if let action = item.action { NSApp.sendAction(action, to: item.target, from: item) }
+        try? await Task.sleep(for: .milliseconds(600))
+        return .text("\(manager) filled the form with \"\(item.title)\" (the values stay hidden from you). Submit it as the page wants (its button, or Enter)." + (await after(tab, web, observing: marked)))
+    }
+
+    static let signInKey = "agent.passwordFill"
+
+    /// The accounts a password manager extension offers for the tab's page: the items under its menu whose title
+    /// speaks of filling ("Autofill login", "Auto-fill"), separators and its own commands left out.
+    static func accounts(for tab: Tab) -> (manager: String?, items: [NSMenuItem]) {
+        for context in Extensions.shared.contexts {
+            let name = context.webExtension.displayName ?? ""
+            func walk(_ items: [NSMenuItem]) -> [NSMenuItem]? {
+                for item in items {
+                    let title = item.title.lowercased()
+                    if let sub = item.submenu?.items {
+                        if title.contains("fill"), !title.contains("card"), !title.contains("identit") {
+                            return sub.filter { !$0.isSeparatorItem && $0.isEnabled && !$0.title.isEmpty && !$0.title.lowercased().contains("add ") }
+                        }
+                        if let deeper = walk(sub) { return deeper }
+                    }
+                }
+                return nil
+            }
+            if let items = walk(context.menuItems(for: tab)) { return (name, items) }
+        }
+        return (nil, [])
+    }
+}
+
+extension Call {
+    /// `read_text` with `outline` or `section`: the page as its headings, each a §name (from its words), its size and
+    /// first words, so a long page costs a few hundred characters to look over and only the part wanted is read
+    /// (Search's outline_page and read_section). Given `wanted`, that section's text alone.
+    static let outlineScript = """
+    const root = (main && (document.querySelector('main, [role=main], article'))) || document.body;
+    const heads = [...root.querySelectorAll('h1, h2, h3, h4, h5, h6')].filter(h => h.offsetParent !== null || h.getClientRects().length);
+    const used = {};
+    const slug = (text) => {
+      let s = text.toLowerCase().normalize('NFKD').replace(/[\\u0300-\\u036f]/g, '').match(/[\\p{L}\\p{N}]+/gu);
+      s = (s || ['section']).slice(0, 5).join('-');
+      used[s] = (used[s] || 0) + 1;
+      return used[s] > 1 ? s + '-' + used[s] : s;
+    };
+    const words = (t) => (t.match(/\\S+/g) || []).length;
+    const clean = (t) => t.replace(/\\s+/g, ' ').trim();
+    const sections = heads.map((h, i) => {
+      const level = +h.tagName[1];
+      let end = null;
+      for (let j = i + 1; j < heads.length; j++) { if (+heads[j].tagName[1] <= level) { end = heads[j]; break; } }
+      const next = heads[i + 1] || null;
+      const own = document.createRange();
+      own.setStartAfter(h);
+      if (next) own.setEndBefore(next); else own.setEnd(root, root.childNodes.length);
+      const whole = document.createRange();
+      whole.setStartAfter(h);
+      if (end) whole.setEndBefore(end); else whole.setEnd(root, root.childNodes.length);
+      return { h, level, name: slug(clean(h.innerText || h.textContent)), title: clean(h.innerText || h.textContent), own: clean(own.toString()), whole };
+    });
+    if (wanted) {
+      const name = String(wanted).replace(/^§/, '');
+      const hit = sections.find(s => s.name === name) || sections.find(s => s.name.startsWith(name)) || sections.find(s => s.title.toLowerCase().includes(name.toLowerCase()));
+      if (!hit) return 'No section §' + name + '. The sections: ' + sections.slice(0, 40).map(s => '§' + s.name).join(' ');
+      const text = clean(hit.whole.toString());
+      return '§' + hit.name + ' (' + hit.title + ')\\n' + text.slice(0, max) + (text.length > max ? '\\n… cut at ' + max + ' characters.' : '');
+    }
+    const lines = ['Page: ' + document.title + ' — ' + location.href];
+    const before = document.createRange();
+    before.setStart(root, 0);
+    if (heads[0]) before.setEndBefore(heads[0]); else before.setEnd(root, root.childNodes.length);
+    const lead = clean(before.toString());
+    if (lead) lines.push('(before the first heading, ' + words(lead) + ' words): ' + lead.split(' ').slice(0, 14).join(' ') + '…');
+    if (!sections.length) lines.push('No headings: read_text gives it whole (' + words(clean(root.innerText || '')) + ' words).');
+    for (const s of sections.slice(0, 120)) {
+      const size = words(clean(s.whole.toString()));
+      const first = s.own.split(' ').slice(0, 10).join(' ');
+      lines.push('  '.repeat(Math.max(0, s.level - 1)) + '§' + s.name + ' "' + s.title.slice(0, 80) + '" ' + size + ' words' + (first ? ': ' + first + '…' : ''));
+    }
+    if (sections.length > 120) lines.push('… and ' + (sections.length - 120) + ' more sections.');
+    return lines.join('\\n');
+    """
 }

@@ -311,10 +311,24 @@ final class AgentAccess {
     }
 
     /// The tab's page kept going, in its window, for the agent to work in; and shown so.
+    /// How many of the agents' pages are kept awake at once: a quarter of the Mac's memory in GB, between 6 and 16.
+    /// Every `open` is a tab of its own, held awake off screen until it has been quiet for two minutes, and an agent
+    /// opening one page after another (three subagents, say) left dozens awake: in yab 138 tabs and 13.8 GB in four
+    /// minutes. Past the count, the one untouched longest that no call is working in is let go to rest as any tab
+    /// does; it comes back where it was the next time a call reaches it (yab's AgentPagesAwake).
+    static let awakeAtMost = min(16, max(6, Int(ProcessInfo.processInfo.physicalMemory >> 30) / 4))
+    @ObservationIgnored private var touched: [UUID: Date] = [:]
+
     func hold(_ tab: Tab) {
         tab.lastSeen = Date()
+        touched[tab.id] = Date()
         (tab.host as? BrowserWindow)?.keepRunning(tab)
         let first = held.insert(tab.id).inserted
+        if first, held.count > AgentAccess.awakeAtMost,
+           let oldest = held.filter({ $0 != tab.id && (calls[$0] ?? 0) == 0 }).min(by: { (touched[$0] ?? .distantPast) < (touched[$1] ?? .distantPast) }) {
+            Debug.log("agent", "more than \(AgentAccess.awakeAtMost) of the agent's pages awake: the one untouched longest goes to rest")
+            release(oldest)
+        }
         if first { AgentPage.watch(tab, true) }
         showing(.working, tab.id)
         if first { Windows.all.forEach { $0.agentChanged() } }
@@ -362,6 +376,7 @@ final class AgentAccess {
     /// first. Stopped by the person, or switched off, it is gone at once.
     private func release(_ id: UUID, announce: Bool = false) {
         held.remove(id)
+        touched[id] = nil
         cancelDue(id)
         calls[id] = nil
         if announce, presence[id] == .working {
@@ -726,5 +741,54 @@ nonisolated final class AgentListener: @unchecked Sendable {
     func close() {
         Darwin.close(fd)
         unlink(path)
+    }
+}
+
+/// Backlight woken by an agent while it wasn't running (`--mcp` opened it): it comes up with no window on screen and
+/// no Dock icon, the agent working in its tabs off screen as always, so a script watching a page or an agent in a
+/// terminal doesn't throw a browser window in front of the person. It becomes the browser anyone would see once a
+/// person asks for it (opening it again, a link), and, left alone with no agent call for half an hour, it quits
+/// (yab's Headless). Started by the person, Backlight is as ever.
+@MainActor
+enum Headless {
+    static let flag = "--woken-by-agent"
+    private(set) static var on = CommandLine.arguments.contains(flag)
+    private static var lastCall = Date()
+    private static var timer: Timer?
+
+    /// At launch, before windows: no Dock icon.
+    static func start() {
+        guard on else { return }
+        NSApp.setActivationPolicy(.accessory)
+        timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { _ in
+            MainActor.assumeIsolated { idleQuit() }
+        }
+        timer?.tolerance = 60
+    }
+
+    /// The windows the session brought back, put out of sight.
+    static func hideWindows() {
+        guard on else { return }
+        for window in Windows.all { window.window?.orderOut(nil) }
+    }
+
+    static func touch() { lastCall = Date() }
+
+    /// A person wants the browser: the Dock icon, the windows, the app in front.
+    static func reveal() {
+        guard on else { return }
+        on = false
+        timer?.invalidate()
+        timer = nil
+        NSApp.setActivationPolicy(.regular)
+        if Windows.all.isEmpty { Windows.open() }
+        for window in Windows.all { window.window?.makeKeyAndOrderFront(nil) }
+        NSApp.activate()
+    }
+
+    private static func idleQuit() {
+        guard on, Date().timeIntervalSince(lastCall) > 30 * 60, AgentAccess.shared.held.isEmpty else { return }
+        Debug.log("agent", "woken by an agent and unused for half an hour: quitting")
+        NSApp.terminate(nil)
     }
 }

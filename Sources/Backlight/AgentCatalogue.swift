@@ -27,6 +27,7 @@ extension AgentTools {
         "fill": "Set a field by ref, label or selector: text, choice, or true false.",
         "fill_form": "Fill many fields [{ref or label, value}] in one call, then submit (Enter, or click submit_ref or submit_label).",
         "search": "Search the site: finds its search field, types the query, Enter.",
+        "sign_in": "Sign in with the person's password manager: list its accounts for the site, or fill one (you never see the password). Off unless turned on.",
         "read_pages": "Read up to 25 addresses in one call: each page's text, links optional. extract: JavaScript run on each page, and only what it returns comes back.",
         "upload": "Give files (full paths) to a file field ref. The person is asked.",
         "dialog": "Answer the page's alert, confirm or prompt.",

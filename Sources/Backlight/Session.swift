@@ -16,6 +16,8 @@ enum Session {
         /// WKWebView.interactionState: the tab's back-forward list.
         var state: Data?
         var scroll: [Double]?
+        /// The boxes and frames that were scrolled (Keepsake.collect).
+        var inner: String?
         /// The favicon as a small PNG, so the sidebar has it before the page loads.
         var icon: Data?
         /// When it was last on screen, for archiving.
@@ -133,6 +135,7 @@ enum Session {
             pinned: tab.pinned,
             state: tab.historyState,
             scroll: tab.scrolled.map { [$0.x, $0.y] },
+            inner: tab.innerScroll,
             icon: iconPNG(of: tab),
             seen: tab.lastSeen,
             group: tab.group.map { SavedGroup(id: $0.id.uuidString, name: $0.name, color: $0.color, collapsed: $0.collapsed) }
@@ -185,11 +188,9 @@ enum Session {
         }
         History.shared.flushAll()
         for tab in showing {
-            tab.webView?.evaluateJavaScript("[scrollX, scrollY]") { result, _ in
+            tab.webView?.evaluateJavaScript(Keepsake.collect, in: nil, in: .defaultClient) { result in
                 MainActor.assumeIsolated {
-                    if let point = result as? [Double], point.count == 2 {
-                        tab.scrolled = CGPoint(x: point[0], y: point[1])
-                    }
+                    if case .success(let value) = result, let state = value as? [String: Any] { tab.noteKeepsake(state) }
                     left -= 1
                     if left == 0 { finish() }
                 }
@@ -304,6 +305,7 @@ extension Tab {
         restore(url: saved.url, title: saved.title, state: saved.state)
         pinned = saved.pinned
         if let scroll = saved.scroll, scroll.count == 2 { scrolled = CGPoint(x: scroll[0], y: scroll[1]) }
+        innerScroll = saved.inner
         // A blank one (saved before blank icons were told apart) is let go: the letter shows until the page's own comes.
         icon = saved.icon.flatMap(NSImage.init(data:)).flatMap { Favicons.isBlank($0) ? nil : $0 }
         // The PNG it came from is the one the session keeps: not made again.

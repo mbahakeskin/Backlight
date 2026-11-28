@@ -71,12 +71,16 @@ extension Tab {
         if let image {
             menu.addItem(.separator())
             menu.addItem(action("Open Image in New Tab") { [weak self] in self?.host?.open(image, from: self, select: true) })
-            if let copy = kept("CopyImage") { menu.addItem(copy) }
+            // Backlight's own Copy Image and Save Image: WebKit's do nothing on some sites. Its Download Image never
+            // reaches this app's downloads (it isn't a navigation), and its Copy Image writes a promise that a paste,
+            // unlike a drag, doesn't always keep: an empty box where the picture should be (Search, ImageMenu.swift).
+            _ = kept("CopyImage")
+            _ = kept("DownloadImage")
+            menu.addItem(action("Copy Image") { [weak self] in self?.copyImage(image) })
             menu.addItem(action("Copy Image Address") { Tab.copy(image.absoluteString) })
-            if let download = kept("DownloadImage") {
-                download.title = "Save Image to Downloads"
-                menu.addItem(download)
-            }
+            menu.addItem(action("Save Image to Downloads") {
+                webView.startDownload(using: URLRequest(url: image)) { download in Downloads.shared.adopt(download) }
+            })
         }
         if link == nil, image == nil {
             let window = host as? BrowserWindow
@@ -191,6 +195,33 @@ extension Tab {
                 guard let self, let text = (result as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                       !text.isEmpty, let url = Address.resolve(text) else { return }
                 self.host?.open(url, from: self, select: true)
+            }
+        }
+    }
+
+    /// The picture itself on the clipboard, fetched with the page's cookies (an image behind a sign-in too).
+    private func copyImage(_ address: URL) {
+        guard let web = webView else { return }
+        if address.scheme == "data", let data = try? Data(contentsOf: address), let picture = NSImage(data: data) {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.writeObjects([picture])
+            return
+        }
+        let store = web.configuration.websiteDataStore
+        let referrer = url
+        store.httpCookieStore.getAllCookies { cookies in
+            var request = URLRequest(url: address)
+            let fitting = cookies.filter { cookie in
+                guard let host = address.host() else { return false }
+                let domain = cookie.domain.hasPrefix(".") ? String(cookie.domain.dropFirst()) : cookie.domain
+                return host == domain || host.hasSuffix("." + domain)
+            }
+            for (key, value) in HTTPCookie.requestHeaderFields(with: fitting) { request.setValue(value, forHTTPHeaderField: key) }
+            if let referrer { request.setValue(referrer.absoluteString, forHTTPHeaderField: "Referer") }
+            Task {
+                guard let (data, _) = try? await URLSession.shared.data(for: request), let picture = NSImage(data: data) else { return }
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.writeObjects([picture])
             }
         }
     }

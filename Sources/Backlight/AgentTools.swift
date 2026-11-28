@@ -1097,8 +1097,14 @@ private struct Call {
         default:
             let url = try address(to)
             try await access.permit(.read, site: AgentAccess.site(url)!, for: client, over: window)
-            // Leaving a page it was not let into is the person's to do.
-            if tab.url != nil, AgentAccess.site(tab.url) != nil, !access.holds(tab) { try await access.permit(.read, in: tab, for: client) }
+            // Leaving a page it was not let into is the person's to do; and an extension's page (a password manager's
+            // vault in a tab, say) or anything else it may not read is never the agent's to take elsewhere.
+            if tab.url != nil, !access.holds(tab) {
+                guard AgentAccess.site(tab.url) != nil else {
+                    throw Refusal(message: "That tab shows \(tab.url?.scheme ?? "a page") the agent isn't let into; it can't be taken elsewhere either.")
+                }
+                try await access.permit(.read, in: tab, for: client)
+            }
             access.hold(tab)
             tab.load(url)
         }
@@ -2185,6 +2191,9 @@ private struct Call {
         let board = NSPasteboard.general
         switch string("action") ?? "read" {
         case "read":
+            if ClipboardGuard.isPrivate(board) {
+                return .text("The clipboard holds something private (a password, say, copied from a password manager): Backlight keeps it from the agent.")
+            }
             guard var text = board.string(forType: .string), !text.isEmpty else { return .text("The clipboard holds no text.") }
             if text.count > 20000 { text = String(text.prefix(20000)) + "\n… cut at 20000 characters." }
             return .text(text)
@@ -3084,5 +3093,48 @@ enum AgentRecorder {
             CGImageDestinationAddImage(destination, frame.image, properties)
         }
         return CGImageDestinationFinalize(destination) ? file : nil
+    }
+}
+
+/// What is on the clipboard that the agent is not given (`clipboard` read).
+///
+/// A password manager copying a password marks it private (`org.nspasteboard.ConcealedType`, the convention 1Password,
+/// Apple's Passwords, KeePassXC and Bitwarden's app follow, for clipboard histories to leave it out), or for the moment
+/// (`TransientType`): the agent is told it is there and given nothing. An extension's page can't mark what it copies
+/// (the web's clipboard has no such type), so whatever the clipboard took while an extension's popup or pop-out was
+/// open counts as private too, until something else is copied.
+@MainActor
+enum ClipboardGuard {
+    private static var hidden: Int?
+    private static var starts: [ObjectIdentifier: Int] = [:]
+    private static let privateTypes: Set<String> = ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType"]
+
+    static func began(_ owner: AnyObject) { starts[ObjectIdentifier(owner)] = NSPasteboard.general.changeCount }
+
+    /// An extension's popover: counted from now until it closes.
+    private static var closings: [ObjectIdentifier: NSObjectProtocol] = [:]
+    static func watch(_ popover: NSPopover) {
+        let id = ObjectIdentifier(popover)
+        guard closings[id] == nil else { return }
+        began(popover)
+        closings[id] = NotificationCenter.default.addObserver(forName: NSPopover.didCloseNotification, object: popover, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                if let token = closings.removeValue(forKey: id) { NotificationCenter.default.removeObserver(token) }
+                guard let start = starts.removeValue(forKey: id) else { return }
+                let now = NSPasteboard.general.changeCount
+                if now != start { hidden = now }
+            }
+        }
+    }
+
+    static func ended(_ owner: AnyObject) {
+        guard let start = starts.removeValue(forKey: ObjectIdentifier(owner)) else { return }
+        let now = NSPasteboard.general.changeCount
+        if now != start { hidden = now }
+    }
+
+    static func isPrivate(_ board: NSPasteboard) -> Bool {
+        if board.changeCount == hidden { return true }
+        return board.types?.contains { privateTypes.contains($0.rawValue) } ?? false
     }
 }

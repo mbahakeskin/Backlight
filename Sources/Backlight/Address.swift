@@ -46,6 +46,8 @@ enum Address {
             || host == "0.0.0.0"
             || host.hasPrefix("192.168.")
             || host.hasPrefix("10.")
+            || NetRetry.isLocal(host.lowercased())
+            || NetRetry.isAddress(host)
         return URL(string: (local ? "http://" : "https://") + text)
     }
 
@@ -67,7 +69,7 @@ enum Address {
 
     /// The address as a person reads it: no scheme, no "www.".
     static func pretty(_ url: URL) -> String {
-        guard let host = url.host() else { return url.absoluteString }
+        guard let host = url.host().map(IDN.readable) else { return url.absoluteString }
         let bare = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
         // The port is part of where it is: two servers on one machine differ by it.
         let place = url.port.map { "\(bare):\($0)" } ?? bare

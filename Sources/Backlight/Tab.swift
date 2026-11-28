@@ -27,6 +27,15 @@ final class Tab: NSObject, Identifiable {
     /// The address last loaded again after an answer with no address (see decidePolicyFor response), so that it is tried
     /// once only.
     @ObservationIgnored var emptyAnswerRetried: URL?
+    /// Closing it by hand asked its page first (BrowserWindow.closeAsking): waiting on the page, or its question up.
+    enum LeaveAsk { case waiting, asking }
+    @ObservationIgnored var leaveAsked: LeaveAsk?
+    /// The address another one was tried for (NetRetry.instead), and the one being tried again after it failed.
+    @ObservationIgnored var triedInstead: URL?
+    @ObservationIgnored var insteadTried: URL?
+    /// The window said its page isn't answering (webProcessDidBecomeUnresponsive).
+    @ObservationIgnored var hungSaid = false
+    @ObservationIgnored var retrying: (url: URL, attempt: Int)?
 
     private(set) var title = ""
     private(set) var url: URL?
@@ -88,7 +97,15 @@ final class Tab: NSObject, Identifiable {
     /// saved state doesn't carry it for the page being shown, so an unloaded
     /// tab scrolls back here itself once it has loaded.
     @ObservationIgnored var scrolled: CGPoint?
-    @ObservationIgnored private var scrollBack: CGPoint?
+    @ObservationIgnored var scrollBack: CGPoint?
+    /// The boxes and frames that were scrolled when it was last on screen, as Keepsake.collect wrote them (kept in the
+    /// session), and the same waiting to be put back once it has loaded again.
+    @ObservationIgnored var innerScroll: String?
+    @ObservationIgnored var innerBack: String?
+    /// Its page's session storage when it was last on screen (in memory only), and the script giving it back to the
+    /// next view, until that view's page has loaded (Keepsake.swift).
+    @ObservationIgnored var sessionKept: (origin: String, items: String)?
+    @ObservationIgnored var sessionScript: (WKUserScript, WKUserContentController)?
 
     @ObservationIgnored private(set) var webView: WKWebView?
     @ObservationIgnored private var configuration: WKWebViewConfiguration?
@@ -265,11 +282,13 @@ final class Tab: NSObject, Identifiable {
         watch(web)
         watchAudio(web)
         if let savedState {
+            armKeepsake(web)
             web.interactionState = savedState
             self.savedState = nil
             scrollBack = scrolled
         } else if isUnloaded, let url {
             // Restored without its history: the page it was on, at least.
+            armKeepsake(web)
             web.load(URLRequest(url: url))
             scrollBack = scrolled
         }
@@ -297,6 +316,7 @@ final class Tab: NSObject, Identifiable {
                     guard let self else { return }
                     self.title = web.title ?? ""
                     self.host?.retitled(self)
+                    Tab.nameFullScreen(web)
                     Extensions.shared.changed(self, .title)
                     if !self.isPrivate, let url = web.url { self.profile.history.retitle(url, self.title) }
                 }
@@ -315,8 +335,11 @@ final class Tab: NSObject, Identifiable {
                     Extensions.shared.changed(self, .URL)
                 }
             },
-            web.observe(\.fullscreenState) { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.fullscreenChanged = Date() }
+            web.observe(\.fullscreenState) { [weak self] web, _ in
+                MainActor.assumeIsolated {
+                    self?.fullscreenChanged = Date()
+                    Tab.nameFullScreen(web)
+                }
             },
             web.observe(\.isLoading) { [weak self] web, _ in
                 MainActor.assumeIsolated {
@@ -325,6 +348,12 @@ final class Tab: NSObject, Identifiable {
                     if web.isLoading { self.loadBegun.wake() } else { self.loadEnded.wake() }
                     Extensions.shared.changed(self, .loading)
                 }
+            },
+            web.observe(\.cameraCaptureState) { [weak self] web, _ in
+                MainActor.assumeIsolated { self?.captureChanged(web) }
+            },
+            web.observe(\.microphoneCaptureState) { [weak self] web, _ in
+                MainActor.assumeIsolated { self?.captureChanged(web) }
             },
             web.observe(\.estimatedProgress) { [weak self] web, _ in
                 MainActor.assumeIsolated { self?.progress = web.estimatedProgress }
@@ -441,6 +470,12 @@ extension Tab: WKNavigationDelegate {
             return
         }
         let scheme = url.scheme?.lowercased() ?? ""
+        // The error page's "Visit Anyway…" for a certificate the Mac doesn't trust (Trust.offer).
+        if scheme == Trust.visitScheme {
+            decisionHandler(.cancel, preferences)
+            if let shown = webView.url { Trust.offer(shown, in: self, web: webView) }
+            return
+        }
         // An extension's own pages: its inline menu in a page's frame, its
         // popup popped out into a tab. WebKit's extension engine decides what
         // a page may load from it; a private tab has no extensions.
@@ -506,6 +541,12 @@ extension Tab: WKNavigationDelegate {
         decisionHandler(response.canShowMIMEType && !attachment ? .allow : .download)
     }
 
+    /// A server asking who you are, or whether its certificate will do (Trust.swift).
+    func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
+                 completionHandler: @escaping @MainActor (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        Trust.answer(challenge, in: self, web: webView) { disposition, credential in completionHandler(disposition, credential) }
+    }
+
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
         Downloads.shared.adopt(download)
     }
@@ -541,17 +582,9 @@ extension Tab: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         // A frozen page still reports a load that finished as it froze; no
         // script may reach it until it is woken (see Freeze).
-        if !isFrozen, let spot = scrollBack {
-            scrollBack = nil
-            // Twice: once now, once after late images and fonts have moved things.
-            let script = "window.scrollTo(\(spot.x), \(spot.y))"
-            webView.evaluateJavaScript(script) { _, _ in }
-            // The tab may have been left, and frozen, by then (see Freeze).
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-                guard let self, self.webView === webView, !self.isFrozen else { return }
-                webView.evaluateJavaScript(script) { _, _ in }
-            }
-        }
+        // Where it was, the window's scroll and its boxes' and frames' (Keepsake.swift); put back from within the page,
+        // again while it is still growing.
+        if !isFrozen { finishKeepsake(webView) }
         host?.painted(self)
         // Dark pages: once it has all come in, for a page that drew its look late.
         Dusk.shared.look(self)
@@ -559,8 +592,44 @@ extension Tab: WKNavigationDelegate {
         if (host as? BrowserWindow)?.shell.selected === self { probeReader() }
         // Not Backlight's own page saying it couldn't be opened.
         if let shown = errorShown, webView.url == shown { errorShown = nil; return }
+        retrying = nil
         if !isPrivate, let url = webView.url { profile.history.record(url, title: webView.title ?? "") }
         Favicons.fetch(for: self)
+    }
+
+    /// An extension recording (Loom, a screen recorder): macOS shows only its own dot in the menu bar, which names no
+    /// extension and has no Stop. Its page here says so in the window, for as long as it records, with a Stop that
+    /// ends the camera and the microphone (after Search's RecordingIndicator). A site's own page is left to the
+    /// speaker and camera marks every page has.
+    func captureChanged(_ web: WKWebView) {
+        guard let url = web.url, url.scheme == Extensions.scheme, let window = Windows.front else { return }
+        let camera = web.cameraCaptureState == .active, microphone = web.microphoneCaptureState == .active
+        let said = window.shell.toast?.text.hasPrefix("● ") == true
+        guard camera || microphone else {
+            if said { window.dismissToast() }
+            return
+        }
+        let name = Extensions.shared.controller.extensionContext(for: url)?.webExtension.displayName ?? "An extension"
+        let what = camera && microphone ? "your camera and microphone" : camera ? "your camera" : "your microphone"
+        window.say("● \(name) is recording \(what)", actions: [
+            Toast.Action(title: "Stop", symbol: "stop.fill", help: "Stop the recording", label: "Stop the recording") { [weak web] in
+                web?.setCameraCaptureState(.none, completionHandler: nil)
+                web?.setMicrophoneCaptureState(.none, completionHandler: nil)
+            }
+        ], lasting: true)
+    }
+
+    /// A video in full screen, shared from Meet, Zoom or Discord: WebKit lends the page to a full-screen window of its
+    /// own with no title, and a screen-share picker lists windows by name, so it offered only the browser's window,
+    /// which shows WebKit's placeholder. That window takes the page's title now, kept as it changes, and stays out of
+    /// the Window menu (after Search, FullScreenTitle.swift). A browser window is never renamed.
+    static func nameFullScreen(_ web: WKWebView) {
+        guard web.fullscreenState == .inFullscreen, let window = web.window,
+              !Windows.all.contains(where: { $0.window === window }) else { return }
+        window.isExcludedFromWindowsMenu = true
+        let title = web.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let wanted = title.isEmpty ? (web.url?.host() ?? "Backlight") : title
+        if window.title != wanted { window.title = wanted }
     }
 
     /// WebKit's `_WKRenderingProgressEventFirstVisuallyNonEmptyLayout`.
@@ -596,9 +665,12 @@ extension Tab: WKNavigationDelegate {
         // taking the address, by a new address before this one came.
         let stopped = (error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled)
             || (error.domain == "WebKitErrorDomain" && [102, 204].contains(error.code))
-        guard !stopped, let failing, ["http", "https"].contains(failing.scheme?.lowercased() ?? "") else { return }
+        guard !stopped, var failing, ["http", "https"].contains(failing.scheme?.lowercased() ?? "") else { return }
+        failing = NetRetry.asked(self, failing: failing)
+        if NetRetry.instead(self, webView, failing: failing, error) { return }
         errorShown = failing
         webView.loadSimulatedRequest(URLRequest(url: failing), responseHTML: Tab.errorPage(for: failing, error))
+        NetRetry.later(self, failing: failing, error)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
@@ -625,6 +697,7 @@ extension Tab: WKNavigationDelegate {
         <h1>Can't open \(host)</h1>
         <p>\(escape(error.localizedDescription))</p>
         <button onclick="location.reload()">Try Again</button>
+        \(Trust.isCertificate(error) ? "<p style=\"margin-top:20px\"><a href=\"\(Trust.visitScheme):\" style=\"color:GrayText\">Show the certificate and visit anyway…</a></p>" : "")
         </main></body></html>
         """
     }
@@ -733,6 +806,40 @@ final class PageView: WKWebView {
     override func mouseDown(with event: NSEvent) {
         trace("mouseDown", event)
         super.mouseDown(with: event)
+    }
+
+    // Quiet about keys its page didn't use. WebKit sends such a key back, the same event, a second time, where nothing
+    // takes it and macOS plays its "can't do that" sound: typing into editors that put the text in themselves (X's
+    // reply box, anything built on Draft.js) beeped at every key, and so did a game's arrows (yab, QuietWebView.swift).
+    // Safari keeps those quiet. Arrows, Home, End and the page keys are offered as key equivalents first, where WebKit
+    // takes them for the page, so they are noted there too. ⌘ and ⌃ are left to beep when nothing has them.
+    private var handed: [NSEvent] = []
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let taken = super.performKeyEquivalent(with: event)
+        if taken, event.type == .keyDown, window?.firstResponder === self, event.modifierFlags.isDisjoint(with: [.command, .control]) {
+            hand(event)
+        }
+        return taken
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if let index = handed.firstIndex(where: { PageView.same($0, event) }) {
+            handed.remove(at: index)
+            return
+        }
+        hand(event)
+        super.keyDown(with: event)
+    }
+
+    private func hand(_ event: NSEvent) {
+        handed.append(event)
+        if handed.count > 16 { handed.removeFirst() }
+    }
+
+    /// The same key press: the event WebKit sends back is the one it was given, and no two presses share a timestamp.
+    private static func same(_ one: NSEvent, _ other: NSEvent) -> Bool {
+        one === other || (one.timestamp == other.timestamp && one.keyCode == other.keyCode && one.type == other.type)
     }
 
     override func mouseUp(with event: NSEvent) {

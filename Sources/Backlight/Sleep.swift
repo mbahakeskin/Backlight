@@ -87,6 +87,29 @@ enum Sleep {
         }
         source.resume()
         pressure = source
+        // Nothing plays by itself when the Mac wakes: WebKit stops every page's media as the Mac goes to sleep and plays
+        // again on waking whatever it stopped, so a video left playing in a tab out of sight sounded at the lock screen
+        // as the lid opened (yab, SleepHush.swift). Paused here first, it waits where it was for its play button; paused
+        // again on waking, for a pause that only reached the page after WebKit's own wake. A locked screen or a display
+        // asleep with the Mac awake goes on playing, as music should.
+        let center = NSWorkspace.shared.notificationCenter
+        for (name, waking) in [(NSWorkspace.willSleepNotification, false), (NSWorkspace.didWakeNotification, true)] {
+            center.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { hush(waking: waking) }
+            }
+        }
+    }
+
+    /// Every page that is making sound, paused (see start).
+    private static var hushed: [ObjectIdentifier] = []
+    static func hush(waking: Bool) {
+        let tabs = Windows.all.flatMap { $0.shell.allTabs }
+        if !waking { hushed = tabs.filter { $0.isPlayingAudio }.map(ObjectIdentifier.init) }
+        for tab in tabs where hushed.contains(ObjectIdentifier(tab)) && !tab.isFrozen {
+            tab.webView?.pauseAllMediaPlayback(completionHandler: nil)
+        }
+        if waking { hushed = [] }
+        Debug.log("sleep", waking ? "awake: media paused again" : "going to sleep: \(hushed.count) playing tab(s) paused")
     }
 
     /// Tabs unseen for longer than Archive.after go to the archive; pinned
@@ -190,7 +213,6 @@ enum Sleep {
     """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient)
 
     /// Where the page is scrolled to, and whether it holds anything typed and not sent.
-    static let leaving = "({ typed: typeof typedAndNotSent === 'function' && typedAndNotSent(), x: scrollX, y: scrollY })"
 }
 
 /// WebKit's own page suspension. WKWebView has it only as private methods,
@@ -318,6 +340,8 @@ enum Freeze {
                 guard !answered else { return }
                 answered = true
                 if !worked, tab.webView === web { tab.lostWhileFrozen() }
+                // A page that couldn't be reached, frozen before its next try: tried now (NetRetry).
+                else if worked, tab.retrying != nil { NetRetry.again(tab) }
             }
         }
         web.perform(resume, with: done)
@@ -376,13 +400,10 @@ extension Tab {
     func leavingScreen(done: @escaping () -> Void) {
         lastSeen = Date()
         guard let web = webView else { return done() }
-        web.evaluateJavaScript(Sleep.leaving, in: nil, in: .defaultClient) { [weak self] result in
+        web.evaluateJavaScript(Keepsake.collect, in: nil, in: .defaultClient) { [weak self] result in
             MainActor.assumeIsolated {
                 guard let self, case .success(let value) = result, let state = value as? [String: Any] else { return }
-                self.hasTypedInput = (state["typed"] as? Bool) ?? false
-                if let x = state["x"] as? Double, let y = state["y"] as? Double {
-                    self.scrolled = CGPoint(x: x, y: y)
-                }
+                self.noteKeepsake(state)
             }
         }
         // Kept as a small JPEG: a full-size bitmap per tab would cost more

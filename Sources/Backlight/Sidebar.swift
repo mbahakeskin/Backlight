@@ -331,7 +331,7 @@ struct TabMenu: View {
         }
         .disabled(tab.isPrivate || tab.url?.host() == nil)
         Divider()
-        Button("Close Tab") { window.close(tab) }
+        Button("Close Tab") { window.closeAsking(tab) }
     }
 }
 
@@ -386,7 +386,7 @@ struct TabRow: View {
             if tab.isPlayingAudio || tab.muteSaid == true { SpeakerButton(tab: tab, size: 11) }
             AgentMark(tab: tab, size: 10)
             if hovering {
-                Button { window.close(tab) } label: {
+                Button { window.closeAsking(tab) } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 9, weight: .bold))
                         .frame(width: 18, height: 18)

@@ -160,7 +160,10 @@ final class Dusk {
         // colours: for comparing the two, set by hand.
         let mode = UserDefaults.standard.string(forKey: "dusk.mode") ?? "colours"
         let known: Bool? = light ? false : seen[host]
-        let config: [String: Any] = ["on": true, "host": host, "mode": mode,
+        // Not the filter on Google's editors (Docs, Sheets, Slides): the document is drawn in a canvas and the slides
+        // in pictures the filter keeps, so it turned only the bars around them over (after Search 1.0.21). There a page
+        // the colours can't do is left as the site made it.
+        let config: [String: Any] = ["on": true, "host": host, "mode": mode, "filter": host != "docs.google.com",
                                      "choice": (chosen ?? sites[host]).map { $0 as Any } ?? NSNull(),
                                      "known": known.map { $0 as Any } ?? NSNull()]
         guard let data = try? JSONSerialization.data(withJSONObject: config),
@@ -387,7 +390,10 @@ final class Dusk {
         // frame, so the page is never seen white while they are made. Both
         // change here, in one go, so no frame falls between them.
         var painted = shown && !!paint && paint.ready();
-        filtering = shown && !painted;
+        // Where the filter isn't wanted (config.filter), a page the colours can't do, or gave up on, is left alone; one
+        // they are still making stays as it is until they are ready.
+        if (shown && !paint && config.filter === false) shown = false;
+        filtering = shown && !painted && config.filter !== false;
         // The filter's sheet only while it shows: a page it doesn't darken
         // has none of ours in it.
         if (filtering) attach();
@@ -593,6 +599,12 @@ final class Dusk {
         writes.forEach(function (w) { if (!w[0].hasAttribute(w[1])) w[0].setAttribute(w[1], w[2]); });
       };
       var look = function (el) {
+        // An SVG drawing a picture (a slide's thumbnail, a chart with a photo in it) is one too, under the filter:
+        // marked, so it is turned back whole. An icon, with no picture in it, turns with the page (after Search 1.0.21).
+        if (el.tagName === 'svg' && filtering && !el.hasAttribute(KEEP)) {
+          if (el.querySelector('image')) picture(el, true);
+          return NodeFilter.FILTER_REJECT;
+        }
         if (skip[el.tagName] || el.hasAttribute(filtering ? KEEP : OVER)) return NodeFilter.FILTER_REJECT;
         if (tags[el.tagName]) {
           picture(el, false);

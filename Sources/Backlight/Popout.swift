@@ -51,6 +51,7 @@ extension BrowserWindow {
         tab.popout = popout
         tab.makeWebView().isHidden = false
         shell.popout = popout
+        ClipboardGuard.began(popout)
         Extensions.shared.controller.didOpenWindow(popout)
         Extensions.shared.opened(tab)
         if let url = urls.first { tab.load(url) }
@@ -67,6 +68,7 @@ extension BrowserWindow {
     func endPopout() {
         guard let popout = shell.popout else { return }
         shell.popout = nil
+        ClipboardGuard.ended(popout)
         Extensions.shared.closed(popout.tab, windowClosing: true)
         Extensions.shared.controller.didCloseWindow(popout)
         popout.tab.popout = nil

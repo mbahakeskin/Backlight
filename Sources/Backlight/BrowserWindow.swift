@@ -1277,6 +1277,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     /// An extension's popup, under its button (beside it, in the sidebar);
     /// the bar it is in stays out while it is open.
     func present(_ popover: NSPopover, for context: WKWebExtensionContext) {
+        // What it copies is private to the agent (ClipboardGuard), counted from now until it closes.
+        ClipboardGuard.watch(popover)
         if shell.sidebarOnly {
             window?.makeKeyAndOrderFront(nil)
             return presentFromMenu(popover)
@@ -1366,7 +1368,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         }
     }
 
-    func say(_ message: String, actions: [Toast.Action] = []) {
+    /// `lasting`: up until it is put away or answered (a page that isn't answering, an extension recording).
+    func say(_ message: String, actions: [Toast.Action] = [], lasting: Bool = false) {
         if toastView?.window?.firstResponder === toastView { giveBackKeyboard() }
         shell.toastFocus = nil
         toastHovering = false
@@ -1379,7 +1382,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             toastView = host
             layout(animated: false)
         }
-        if actions.isEmpty {
+        if lasting {
+            toastTimer.fireDate = .distantFuture
+        } else if actions.isEmpty {
             toastTimer.fireDate = Date(timeIntervalSinceNow: 1.4)
         } else {
             // Room to reach for it.
@@ -1569,7 +1574,24 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     @objc func closeTab(_ sender: Any?) {
         if peekView != nil { return closePeek() }
         if omnibox != nil { return dismissOmnibox() }
-        if let tab = shell.selected { close(tab) } else { window?.performClose(nil) }
+        if let tab = shell.selected { closeAsking(tab) } else { window?.performClose(nil) }
+    }
+
+    /// The hand's way of closing a tab (⌘W, its cross, Close Tab): its page is asked first whether it may go, as a
+    /// link away from it would ask (beforeunload). WebKit's `_tryClose` answers at once for a page with nothing to
+    /// say; one that has a handler is asked, and says it may go with `webViewDidClose` (Tab.leaveAsked), or the
+    /// person's Stay keeps it. A page that neither asks nor answers in a second and a half is closed.
+    func closeAsking(_ tab: Tab) {
+        let tryClose = NSSelectorFromString("_tryClose")
+        guard let web = tab.webView, !tab.isFrozen, !tab.isUnloaded, web.responds(to: tryClose) else { return close(tab) }
+        typealias Try = @convention(c) (AnyObject, Selector) -> Bool
+        if unsafeBitCast(web.method(for: tryClose), to: Try.self)(web, tryClose) { return close(tab) }
+        tab.leaveAsked = .waiting
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self, weak tab] in
+            guard let self, let tab, tab.leaveAsked == .waiting else { return }
+            tab.leaveAsked = nil
+            self.close(tab)
+        }
     }
 
     /// ⇧⌘C: the address, without what only tracks (LinkCleaner) unless Settings › Privacy says not to.

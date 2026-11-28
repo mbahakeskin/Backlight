@@ -71,7 +71,8 @@ enum DiskUse {
     }
 
     static func clearCache(_ done: @escaping @MainActor () -> Void) {
-        WKWebsiteDataStore.default().removeData(ofTypes: [WKWebsiteDataTypeDiskCache], modifiedSince: .distantPast) {
+        // The service workers' Cache Storage too: without it, a site's worker went on serving its old version (Search 1.0.16).
+        WKWebsiteDataStore.default().removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeFetchCache], modifiedSince: .distantPast) {
             MainActor.assumeIsolated { done() }
         }
     }

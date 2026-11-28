@@ -29,6 +29,7 @@ enum Web {
         let config = WKWebViewConfiguration()
         if privately, store == nil, privateStore == nil { privateStore = .nonPersistent() }
         config.websiteDataStore = store ?? (privately ? privateStore! : .default())
+        LastingSignIns.keep(config.websiteDataStore)
         // A page off screen is frozen: no script, no layout, no timers, but
         // everything it holds stays as it was (see Sleep.swift).
         config.preferences.inactiveSchedulingPolicy = .suspend
@@ -37,6 +38,7 @@ enum Web {
         PiP.allow(in: config)
         config.allowsAirPlayForMediaPlayback = true
         config.userContentController.addUserScript(Sleep.typingWatch)
+        config.userContentController.addUserScript(Keepsake.manualScroll)
         Geolocation.attach(to: config)
         WebNotifications.attach(to: config)
         LinkPreview.attach(to: config)
@@ -202,6 +204,67 @@ extension Tab: WKUIDelegate {
         }
     }
 
+    /// A site framed in another asking for its own cookies there (document.requestStorageAccess, after a click in the
+    /// frame): Teams' SharePoint tab, a comment box or a sign-in set into another site's page. WebKit passes the
+    /// question on only through this private method; unanswered, the page's request never settled. Asked as Safari asks;
+    /// WebKit keeps a yes for that pair of sites itself. An agent working with nothing asked is told no.
+    @objc(_webView:requestStorageAccessPanelForDomain:underCurrentDomain:completionHandler:)
+    func requestStorageAccess(_ webView: WKWebView, domain: String, under current: String, completionHandler: @escaping (Bool) -> Void) {
+        guard !agentUnasked, !domain.isEmpty, !current.isEmpty, domain != current else { return completionHandler(false) }
+        let alert = NSAlert()
+        alert.messageText = "Let \(domain) use its cookies on \(current)?"
+        alert.informativeText = "\(domain) is part of this page and wants what it keeps on this Mac, such as your sign-in there. It could then know you were on \(current)."
+        alert.addButton(withTitle: "Don't Allow")
+        alert.addButton(withTitle: "Allow")
+        Dialogs.show(alert, over: webView) { answer in completionHandler(answer == .alertSecondButtonReturn) }
+    }
+
+    /// The page in front stopped answering, stuck in its own script (yab's Deaf: X's player went round a loop it never
+    /// left). Said in the window with a Reload that starts the page again in a fresh process: an ordinary reload asks
+    /// the stuck process first. Tabs out of sight are frozen, so this is only ever the page you see.
+    @objc(_webViewWebProcessDidBecomeUnresponsive:)
+    func webProcessDidBecomeUnresponsive(_ webView: WKWebView) {
+        guard let window = host as? BrowserWindow, window.shell.selected === self, !isWorkedIn else { return }
+        Debug.log("tab", "\(name): its page stopped answering")
+        hungSaid = true
+        window.say("\(name) isn't answering", actions: [
+            Toast.Action(title: "Reload", symbol: "arrow.clockwise", help: "Start the page again in a fresh process", label: "Reload the page") { [weak self, weak webView] in
+                guard let self, let webView, self.webView === webView else { return }
+                self.hungSaid = false
+                let kill = NSSelectorFromString("_killWebContentProcessAndResetState")
+                if webView.responds(to: kill) { webView.perform(kill) } else { webView.reload() }
+            }
+        ], lasting: true)
+    }
+
+    @objc(_webViewWebProcessDidBecomeResponsive:)
+    func webProcessDidBecomeResponsive(_ webView: WKWebView) {
+        guard hungSaid, let window = host as? BrowserWindow else { return }
+        hungSaid = false
+        if window.shell.toast?.text.hasSuffix("isn't answering") == true { window.dismissToast() }
+    }
+
+    /// "Leave this page?": the page's beforeunload asked, before a link, a typed address, a reload or a close by hand
+    /// takes it away (WebKit asks only a delegate that answers this private method; without one it answered Leave, and
+    /// what was typed went without a word). WebKit lets a page ask only once someone has used it.
+    @objc(_webView:runBeforeUnloadConfirmPanelWithMessage:initiatedByFrame:completionHandler:)
+    func runBeforeUnloadConfirmPanel(_ webView: WKWebView, message: String, initiatedByFrame frame: WKFrameInfo,
+                                     completionHandler: @escaping (Bool) -> Void) {
+        if agentUnasked { return completionHandler(true) }
+        if leaveAsked != nil { leaveAsked = .asking }
+        let alert = NSAlert()
+        alert.messageText = "Leave this page?"
+        alert.informativeText = "\(frame.securityOrigin.host.isEmpty ? "This page" : frame.securityOrigin.host) may not have saved what you changed."
+        // Stay is the default: Return keeps what was typed.
+        alert.addButton(withTitle: "Stay")
+        alert.addButton(withTitle: "Leave")
+        Dialogs.show(alert, over: webView) { [weak self] answer in
+            let leave = answer == .alertSecondButtonReturn
+            if !leave { self?.leaveAsked = nil }
+            completionHandler(leave)
+        }
+    }
+
     /// window.open and target=_blank: a new tab beside this one, built from
     /// the configuration WebKit hands over so the two pages can talk.
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
@@ -220,8 +283,44 @@ extension Tab: WKUIDelegate {
     /// redirects (Sign in with Apple) left exactly that, so the site's thank-you page closed the person's own tab,
     /// signed in to nothing (after Search, 1.0.x).
     func webViewDidClose(_ webView: WKWebView) {
+        // Closed by hand and its page said it may go (BrowserWindow.closeAsking).
+        if leaveAsked != nil {
+            leaveAsked = nil
+            host?.close(self)
+            return
+        }
         // An extension's own page (its pop-out, a tab it opened) closes itself as in Chrome.
         guard openedByPage || url?.scheme == Extensions.scheme else { return }
         host?.close(self)
+    }
+}
+
+/// A sign-in lasts as long as the site says it does.
+///
+/// WebKit's tracking prevention, on in every app made with it, cut sign-ins short: a cookie a page's own script
+/// writes lived 7 days at most, and so did one a site sets from a server of its under another name (YouTube's sign-in
+/// comes from accounts.youtube.com, in a frame) and what a site keeps in its storage after 7 days without a visit.
+/// YouTube and Reddit signed out every week (yab's register, LastingSignIns.swift there). Tracking prevention is one
+/// switch, and third-party cookie blocking is part of it: so with it off, cookies follow Safari's old rule "Allow from
+/// websites I visit": a frame or a request from another site may set one only for a site you have opened yourself.
+/// The ad networks you never open set nothing, and uBlock blocks the rest. A private tab's store keeps WebKit's rules.
+enum LastingSignIns {
+    private static let tracking = NSSelectorFromString("_setResourceLoadStatisticsEnabled:")
+    private static let policy = NSSelectorFromString("_setCookieAcceptPolicy:completionHandler:")
+    private static let done = NSHashTable<WKWebsiteDataStore>.weakObjects()
+
+    static func keep(_ store: WKWebsiteDataStore) {
+        guard store.isPersistent, !done.contains(store) else { return }
+        done.add(store)
+        if store.responds(to: tracking) {
+            typealias SetBool = @convention(c) (AnyObject, Selector, Bool) -> Void
+            unsafeBitCast(store.method(for: tracking), to: SetBool.self)(store, tracking, false)
+        }
+        let cookies = store.httpCookieStore
+        guard cookies.responds(to: policy) else { return }
+        // WebKit calls the handler without checking it: it must be a block, and it escapes.
+        typealias SetPolicy = @convention(c) (AnyObject, Selector, UInt, @escaping @convention(block) () -> Void) -> Void
+        unsafeBitCast(cookies.method(for: policy), to: SetPolicy.self)(
+            cookies, policy, HTTPCookie.AcceptPolicy.onlyFromMainDocumentDomain.rawValue, {})
     }
 }

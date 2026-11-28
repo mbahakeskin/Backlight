@@ -333,46 +333,144 @@ final class PageFullScreen: NSObject {
         return cover
     }
 
-    /// Waits until the page's layout has stood still for five frames, a heuristic: nothing tells when a page is done
-    /// re-laying itself out. 0.8 s at most, by a timer too, since frames don't come while the window is covered.
+    /// Waits until the page's layout has stood still for 15 frames, a heuristic (nothing tells when a page is done
+    /// re-laying itself out: YouTube did it again 0.35 s after a change of size, after five still frames), and a
+    /// playing video has shown a frame. 1.2 s at most, by a timer too, since frames don't come while the window is
+    /// covered.
     private static let settleScript = """
     return await new Promise((resolve) => {
       const start = performance.now();
-      let quiet = 0, changes = 0, over = false;
+      let quiet = 0, changes = 0, over = false, framed = true;
       const watch = new ResizeObserver(() => { quiet = 0; changes++; });
       const done = () => {
         if (over) return;
         over = true; watch.disconnect();
-        resolve(JSON.stringify({ waited: Math.round(performance.now() - start), changes }));
+        resolve(JSON.stringify({ waited: Math.round(performance.now() - start), changes, framed }));
       };
       watch.observe(document.documentElement);
-      for (const v of document.querySelectorAll('video')) watch.observe(v);
-      setTimeout(done, 800);
-      const tick = () => { if (over) return; if (++quiet >= 5) done(); else requestAnimationFrame(tick); };
+      for (const v of document.querySelectorAll('video')) {
+        watch.observe(v);
+        if (!v.paused && v.requestVideoFrameCallback && v.getBoundingClientRect().width > 0) {
+          framed = false;
+          v.requestVideoFrameCallback(() => { framed = true; });
+        }
+      }
+      setTimeout(done, 1200);
+      const tick = () => { if (over) return; if (++quiet >= 15 && framed) done(); else requestAnimationFrame(tick); };
       requestAnimationFrame(tick);
     });
     """
 
-    private func uncoverWhenSettled(_ cover: NSView, _ controller: AnyObject) {
+    /// `then` once the page has settled (settleScript), or at once without a page.
+    private static func whenSettled(_ web: WKWebView?, then: @escaping (String) -> Void) {
+        guard let web else { then("no page"); return }
         let started = Date()
-        let remove = {
-            CATransaction.begin()
-            CATransaction.setCompletionBlock { MainActor.assumeIsolated { cover.removeFromSuperview(); self.forget() } }
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = 1
-            fade.toValue = 0
-            fade.duration = 0.18
-            cover.layer?.add(fade, forKey: "fade")
-            cover.layer?.opacity = 0
-            CATransaction.commit()
-        }
-        returning = nil
-        guard let object = controller as? NSObject, let web = Self.webView(of: object) else { remove(); return }
-        web.callAsyncJavaScript(Self.settleScript, arguments: [:], in: nil, in: Self.world) { result in
+        web.callAsyncJavaScript(settleScript, arguments: [:], in: nil, in: world) { result in
             MainActor.assumeIsolated {
-                Debug.log("fullscreen", "page settled: \((try? result.get()) as? String ?? "\(result)") in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
-                remove()
+                then("\((try? result.get()) as? String ?? "\(result)") in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
             }
+        }
+    }
+
+    /// Fades a cover away, then takes it out.
+    private static func fadeAway(_ cover: NSView, then: @escaping () -> Void = {}) {
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { MainActor.assumeIsolated { cover.removeFromSuperview(); then() } }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        fade.duration = 0.18
+        cover.layer?.add(fade, forKey: "fade")
+        cover.layer?.opacity = 0
+        CATransaction.commit()
+    }
+
+    private func uncoverWhenSettled(_ cover: NSView, _ controller: AnyObject) {
+        returning = nil
+        let web = (controller as? NSObject).flatMap(Self.webView(of:))
+        Self.whenSettled(web) { said in
+            Debug.log("fullscreen", "page settled: \(said)")
+            Self.fadeAway(cover) { self.forget() }
+        }
+    }
+
+    // MARK: - Backlight's own full screen
+
+    /// A video's frame and where it is in its window.
+    struct Still {
+        let image: CGImage
+        let rect: NSRect
+    }
+
+    /// The largest video in sight in `web` and its frame now, or nil; `then` within a fifth of a second (a watchdog
+    /// for a page that doesn't answer).
+    static func videoFrame(in web: WKWebView?, then: @escaping (Still?) -> Void) {
+        var done = false
+        let finish = { (still: Still?) in
+            guard !done else { return }
+            done = true
+            then(still)
+        }
+        guard let web, web.window != nil else { finish(nil); return }
+        web.evaluateJavaScript(measureScript, in: nil, in: world) { result in
+            MainActor.assumeIsolated {
+                guard case .success(let value) = result, let text = value as? String,
+                      let n = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+                      let x = n["x"] as? Double, let y = n["y"] as? Double, let w = n["w"] as? Double, let h = n["h"] as? Double,
+                      let iw = n["iw"] as? Double, let ih = n["ih"] as? Double, iw > 0,
+                      let url = n["still"] as? String, let comma = url.firstIndex(of: ","),
+                      let data = Data(base64Encoded: String(url[url.index(after: comma)...])),
+                      let image = NSImage(data: data)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { finish(nil); return }
+                let bounds = web.bounds, scale = bounds.width / iw
+                let top = max(0, bounds.height - ih * scale)
+                let inView = NSRect(x: x * scale, y: web.isFlipped ? top + y * scale : bounds.height - top - (y + h) * scale,
+                                    width: w * scale, height: h * scale)
+                finish(Still(image: image, rect: web.convert(inView, to: nil)))
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { MainActor.assumeIsolated { finish(nil) } }
+    }
+
+    /// A picture of `window` with the video's frame drawn where the video is: a picture of the window has the video's
+    /// box empty (a blurred grey on YouTube), which grew to the screen and back with Backlight's full screen (recorded).
+    static func picture(_ picture: CGImage?, with still: Still?, of window: NSWindow) -> CGImage? {
+        guard let picture, let still, window.frame.width > 0 else { return picture }
+        let scale = CGFloat(picture.width) / window.frame.width
+        guard let context = CGContext(data: nil, width: picture.width, height: picture.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: picture.colorSpace ?? CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return picture }
+        context.interpolationQuality = .high
+        context.draw(picture, in: CGRect(x: 0, y: 0, width: picture.width, height: picture.height))
+        let rect = still.rect
+        context.draw(still.image, in: CGRect(x: rect.minX * scale, y: rect.minY * scale, width: rect.width * scale, height: rect.height * scale))
+        return context.makeImage() ?? picture
+    }
+
+    /// `picture` over the whole of `window` (or over `rect` of it, in the window's coordinates) until its page has settled at the window's new size, then faded away. The
+    /// window shown at its new size had the page as it was laid out for the old one for a few frames (black beside it)
+    /// and a playing video's box empty for a quarter of a second, then the page laid out again (recorded).
+    static func hold(_ picture: CGImage?, over window: NSWindow, in rect: NSRect? = nil, page web: WKWebView?) {
+        guard let picture, let content = window.contentView else { return }
+        let cover = NSView(frame: content.bounds)
+        cover.wantsLayer = true
+        cover.autoresizingMask = [.width, .height]
+        if let rect {
+            // Where the anchor stood (below the row beside the notch), black around it, as macOS showed it.
+            cover.layer?.backgroundColor = NSColor.black.cgColor
+            let shown = CALayer()
+            shown.frame = content.convert(rect, from: nil)
+            shown.contents = picture
+            shown.contentsGravity = .resize
+            cover.layer?.addSublayer(shown)
+        } else {
+            cover.layer?.contents = picture
+            cover.layer?.contentsGravity = .resize
+        }
+        content.addSubview(cover)
+        whenSettled(web) { said in
+            Debug.log("edges", "page settled under the cover: \(said)")
+            fadeAway(cover)
         }
     }
 
@@ -559,7 +657,20 @@ final class PageFullScreen: NSObject {
                 controller.perform(NSSelectorFromString("requestExitFullScreen"))
             }
         }
+        // The browser's window was made key again while the page was in full screen over it, once in a few times on the
+        // desktop of Backlight's full screen (recorded; by macOS, nothing of Backlight's asked), and the page's keys went
+        // to it (f didn't take the video out). The keyboard goes back to the page.
+        let rekey: @Sendable (Notification) -> Void = { _ in
+            MainActor.assumeIsolated {
+                let shared = PageFullScreen.shared
+                guard let window = shared.fullWindow, shared.controller != nil, let other = NSApp.keyWindow as? ShellWindow,
+                      other !== window, window.isVisible, window.isOnActiveSpace else { return }
+                Debug.log("fullscreen", "the browser's window took the keyboard: back to the page")
+                window.makeKey()
+            }
+        }
         observers = [
+            NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main, using: rekey),
             NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main, using: leave),
             NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: leave),
         ]

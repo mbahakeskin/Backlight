@@ -58,6 +58,9 @@ final class SpaceAnchor: NSObject, NSWindowDelegate {
         window.contentView?.layer?.contentsGravity = .resize
     }
 
+    /// Where it is on the screen: in full screen, the screen less the row beside the notch (above).
+    var frame: NSRect { window.frame }
+
     /// What it shows while macOS animates it into and out of full screen: the browser's window as it was, so it is the
     /// page that grows to the screen and shrinks back, as in macOS's own full screen (a black window grew first and
     /// the page followed, and the other way round; reported). Black again with none.

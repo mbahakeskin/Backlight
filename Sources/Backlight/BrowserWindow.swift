@@ -2061,7 +2061,20 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         NSApp.presentationOptions = options.union(.fullScreen)
     }
 
+    /// A playing video's frame is asked of the page first (a fifth of a second at most), for the pictures the anchor
+    /// shows while macOS animates it (PageFullScreen.picture): a picture of the window has the video's box empty.
+    private var toggling = false
     func toggleEdgeToEdge() {
+        guard !toggling else { return }
+        toggling = true
+        PageFullScreen.videoFrame(in: shell.selected?.webView) { [weak self] still in
+            guard let self else { return }
+            self.toggling = false
+            self.toggleEdgeToEdge(still: still)
+        }
+    }
+
+    private func toggleEdgeToEdge(still: PageFullScreen.Still?) {
         guard let window = window as? ShellWindow else { return }
         if window.edgeToEdge {
             window.edgeToEdge = false
@@ -2081,8 +2094,16 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             self.anchor = nil
             hideRowCover()
             rowCover.remove()
+            // Only what the anchor covers: in full screen it stands below the row beside the notch, and the whole window
+            // squeezed into it jumped as it was shown (recorded).
+            var shown = PageFullScreen.picture(picture(of: window), with: still, of: window)
+            if let whole = shown, window.frame.width > 0 {
+                let scale = CGFloat(whole.width) / window.frame.width, part = anchor.frame, frame = window.frame
+                shown = whole.cropping(to: CGRect(x: (part.minX - frame.minX) * scale, y: (frame.maxY - part.maxY) * scale,
+                                                  width: part.width * scale, height: part.height * scale).integral) ?? whole
+            }
             if anchor.isInFullScreen {
-                anchor.show(picture(of: window))
+                anchor.show(shown)
                 window.alphaValue = 0
             }
             window.collectionBehavior = (behaviorBeforeAnchor ?? [.fullScreenPrimary]).union(.moveToActiveSpace)
@@ -2094,6 +2115,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                 self.behaviorBeforeAnchor = nil
                 if let frame { window.setFrame(frame, display: true, animate: false) }
                 self.layout(animated: false)
+                // What the anchor showed as it came out, until the page has settled at the window's size again.
+                PageFullScreen.hold(shown, over: window, page: self.shell.selected?.webView)
                 Debug.log("edges", "left its own desktop: \(NSStringFromRect(window.frame))")
             }
         } else {
@@ -2101,7 +2124,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             let anchor = SpaceAnchor(over: window.frame)
             self.anchor = anchor
             // The anchor, showing this window, is what macOS animates into full screen; this window waits unseen.
-            anchor.show(picture(of: window))
+            let shown = PageFullScreen.picture(picture(of: window), with: still, of: window)
+            anchor.show(shown)
             window.alphaValue = 0
             // ⌃⌘F or the menu while the anchor is the key window: the browser's request.
             anchor.onAsked = { [weak self] in self?.window?.toggleFullScreen(nil) }
@@ -2131,6 +2155,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                 self.settleLevel()
                 window.alphaValue = 1
                 anchor.show(nil)
+                // What the anchor showed, grown to the screen, where it showed it, until the page has settled at its new size.
+                PageFullScreen.hold(shown, over: window, in: window.convertFromScreen(anchor.frame), page: self.shell.selected?.webView)
                 // The strip over the menu bar's row in place, clear, for the Dock (RowCover.prepare); a picture taken
                 // now too, so the first one taken then is not the first ever.
                 let row = screen.safeAreaInsets.top > 0 ? screen.safeAreaInsets.top : (NSApp.mainMenu?.menuBarHeight ?? 24)
@@ -2207,6 +2233,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         }
         followOcclusionWithEdges()
         guard let window, let tab = shell.selected else { return }
+        // Out of sight by Backlight's own doing, not the person's: the window waiting unseen while the anchor is animated
+        // into full screen or out (toggleEdgeToEdge), or covered by its page's own full screen (PageFullScreen.swift).
+        // The video went into Picture in Picture and back as full screen was entered (recorded).
+        if !window.occlusionState.contains(.visible), window.alphaValue == 0 || PageFullScreen.active { return }
         if window.occlusionState.contains(.visible) {
             if window.isOnActiveSpace { bringBackOnceSeen(tab) }
         } else if !window.isOnActiveSpace {
@@ -2225,7 +2255,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     private func watchForMove(_ tab: Tab, tries: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak tab] in
             guard let self, let window = self.window, let tab, tab === self.shell.selected,
-                  !window.occlusionState.contains(.visible) else { return }
+                  !window.occlusionState.contains(.visible), window.alphaValue > 0, !PageFullScreen.active else { return }
             if !window.isOnActiveSpace { return PiP.follow(tab, slide: Spaces.direction(from: window)) }
             if tries > 1 { return self.watchForMove(tab, tries: tries - 1) }
             PiP.follow(tab)
@@ -2240,7 +2270,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         guard let window, let tab = shell.selected else { return }
         if window.isOnActiveSpace {
             if window.occlusionState.contains(.visible) { bringBackOnceSeen(tab) }
-        } else {
+        } else if window.alphaValue > 0, !PageFullScreen.active {
+            // Not while it waits unseen for the anchor's desktop (see windowDidChangeOcclusionState).
             PiP.follow(tab, slide: Spaces.direction(from: window))
         }
     }

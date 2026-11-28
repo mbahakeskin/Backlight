@@ -55,9 +55,19 @@ enum Shortcuts {
         }
     }
 
+    /// The keys every Mac app has (copy, paste, undo, quit, hide, minimize, full screen, Settings…): left out, so the
+    /// list is the browser's own.
+    private static let everyApp: Set<String> = [
+        "undo:", "redo:", "cut:", "copy:", "paste:", "pasteAsPlainText:", "pasteAndMatchStyle:", "selectAll:", "delete:",
+        "terminate:", "hide:", "hideOtherApplications:", "unhideAllApplications:", "performMiniaturize:", "performZoom:",
+        "toggleFullScreen:", "orderFrontCharacterPalette:", "startDictation:", "showHelp:", "orderFrontStandardAboutPanel:",
+        "showSettings:",
+    ]
+
     @MainActor private static func collect(_ menu: NSMenu, into rows: inout [ShortcutSection.Row]) {
         for item in menu.items where !item.isSeparatorItem && !item.isHidden {
             if let sub = item.submenu { collect(sub, into: &rows); continue }
+            if let action = item.action, everyApp.contains(NSStringFromSelector(action)) { continue }
             let keys = glyphs(item)
             guard !keys.isEmpty else { continue }
             // "Zoom In (120%)": the zoom it is at is not part of its name.

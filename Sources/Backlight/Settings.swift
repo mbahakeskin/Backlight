@@ -71,6 +71,9 @@ private struct GeneralSettings: View {
     @AppStorage("translate.engine") private var translateEngine = TranslateEngine.online.rawValue
     @AppStorage(Develop.developKey) private var develop = false
     @AppStorage(Develop.debugKey) private var debugMenu = false
+    @AppStorage(StatusLine.key) private var statusLine = false
+    @AppStorage("fullscreen.escapeTwice") private var escapeTwice = false
+    @AppStorage("wheel.glide") private var wheelGlide = true
 
     var body: some View {
         Form {
@@ -96,6 +99,14 @@ private struct GeneralSettings: View {
                 Text("WebKit caps animations at 60 frames a second. Off, they are capped again and the battery lasts longer.")
             }
             .onChange(of: highRefresh) { _, _ in Features.forEachPage { Features.applyRefresh(to: $0) } }
+            Toggle(isOn: $wheelGlide) {
+                Text("Smooth scrolling with a mouse wheel")
+                Text("Each notch glides over a few frames, as in Chrome. A trackpad is smooth already.")
+            }
+            Toggle(isOn: $statusLine) {
+                Text("Show where links go")
+                Text("At the bottom left of the page while the pointer is on a link.")
+            }
             if Dusk.available {
                 Toggle(isOn: $dusk) {
                     Text("Darken light pages")
@@ -117,6 +128,10 @@ private struct GeneralSettings: View {
                 Toggle(isOn: $notch) {
                     Text("Full screen uses the space beside the notch")
                     Text("The page goes to the top of the screen. Off, full screen is a desktop of its own.")
+                }
+                Toggle(isOn: $escapeTwice) {
+                    Text("Press Esc twice to leave a video's full screen")
+                    Text("The first Esc stays with the page, for its own menus; a second within a moment leaves.")
                 }
             }
             Section {
@@ -160,10 +175,11 @@ private struct TabSettings: View {
     @AppStorage("sleep.freezeAfter") private var freezeAfter = 0.0
     @AppStorage(SiteDevelop.youTubeKey) private var youTubeChrome = false
     @AppStorage(SiteDevelop.youTubeTruthKey) private var youTubeScriptSafari = true
+    @AppStorage("links.background") private var linksBehind = true
 
     private let freezeChoices: [(String, Double)] = [("Right away", 0), ("30 seconds", 30), ("1 minute", 60), ("5 minutes", 300), ("15 minutes", 900), ("1 hour", 3600)]
     private let unloadChoices: [(String, Double)] = [("1 hour", 1), ("2 hours", 2), ("6 hours", 6), ("12 hours", 12), ("1 day", 24), ("Never", 0)]
-    private let archiveChoices: [(String, Double)] = [("6 hours", 6), ("12 hours", 12), ("1 day", 24), ("3 days", 72), ("1 week", 168), ("Never", 0)]
+    private let archiveChoices: [(String, Double)] = [("6 hours", 6), ("12 hours", 12), ("1 day", 24), ("3 days", 72), ("1 week", 168), ("1 month", 720), ("Never", 0)]
 
     var body: some View {
         Form {
@@ -186,6 +202,10 @@ private struct TabSettings: View {
                 Toggle(isOn: $freeze) {
                     Text("Freeze tabs off screen")
                     Text("Stops them completely instead of slowing them.")
+                }
+                Toggle(isOn: $linksBehind) {
+                    Text("Open ⌘-clicked links behind")
+                    Text("The new tab waits beside the one you are reading; with ⇧ as well it comes to the front. Off, the other way round.")
                 }
             }
             Section("Sites kept awake") {

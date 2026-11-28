@@ -171,6 +171,28 @@ enum Keepsake {
     })();
     """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient)
 
+    /// Space and the arrow keys on a video with the browser's own controls, as in Chrome and Firefox: once such a video
+    /// has been clicked, Space plays or pauses it and ← → go five seconds back or on. WebKit's controls take Space only in
+    /// full screen; in the page the keys did nothing, in Safari too. Players a site draws itself (YouTube's) handle
+    /// their own keys and are left alone: only a <video> or <audio> showing the browser's controls, holding the focus,
+    /// and a key the page left unused, with no ⌘, ⌃ or ⌥ (Search, VideoKeys.swift).
+    static let videoKeys = WKUserScript(source: #"""
+    (() => {
+      addEventListener('keydown', (e) => {
+        if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+        const media = e.target;
+        if (!(media instanceof HTMLMediaElement) || !media.controls) return;
+        if (document.fullscreenElement || media.webkitDisplayingFullscreen) return;
+        if (e.key === ' ' && !e.shiftKey) {
+          if (media.paused || media.ended) media.play().catch(() => {}); else media.pause();
+        } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.shiftKey && isFinite(media.duration)) {
+          media.currentTime = Math.max(0, Math.min(media.duration, media.currentTime + (e.key === 'ArrowRight' ? 5 : -5)));
+        } else return;
+        e.preventDefault();
+      });
+    })();
+    """#, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient)
+
     static func remove(_ script: WKUserScript, from controller: WKUserContentController) {
         let remove = NSSelectorFromString("_removeUserScript:")
         if controller.responds(to: remove) { _ = controller.perform(remove, with: script) }

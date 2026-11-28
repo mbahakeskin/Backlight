@@ -11,7 +11,12 @@ enum Main {
         // field, ⌘L), it walks the key-view chain, which inside a hosting view is SwiftUI's whole focus graph (170 samples
         // over 8 focuses with 300 tabs in Search, 0 without; after Search fe22040). Backlight keeps no passwords in its
         // own fields, and pages' fields are WebKit's, not AppKit's. Registered before AppKit first reads it.
-        UserDefaults.standard.register(defaults: ["NSAutoFillHeuristicsEnabled": false])
+        // Text replacement in pages follows the Mac's setting ("omw" → "On my way!"); smart quotes and dashes start off,
+        // wrong in every code field. Registered, never written: a choice in Edit › Substitutions wins (WebKit writes it).
+        UserDefaults.standard.register(defaults: ["NSAutoFillHeuristicsEnabled": false,
+                                                  "WebAutomaticTextReplacementEnabled": NSSpellChecker.isAutomaticTextReplacementEnabled,
+                                                  "WebAutomaticQuoteSubstitutionEnabled": false,
+                                                  "WebAutomaticDashSubstitutionEnabled": false])
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate

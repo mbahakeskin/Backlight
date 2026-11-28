@@ -95,6 +95,7 @@ extension Tab {
     fileprivate func audioChanged(_ playing: Bool) {
         Debug.log("mute", "audio \(playing ? "on" : "off") in \(title)")
         audioQuiet?.cancel()
+        MediaKeys.heard(self, playing: playing)
         if playing {
             if !isPlayingAudio { isPlayingAudio = true }
         } else if isPlayingAudio {

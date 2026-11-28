@@ -39,6 +39,11 @@ enum Web {
         config.allowsAirPlayForMediaPlayback = true
         config.userContentController.addUserScript(Sleep.typingWatch)
         config.userContentController.addUserScript(Keepsake.manualScroll)
+        config.userContentController.addUserScript(Keepsake.videoKeys)
+        config.userContentController.addUserScript(MediaKeys.watch)
+        config.userContentController.addUserScript(PageSmalls.imageBackdrop)
+        config.userContentController.addUserScript(PageSmalls.blockedWatch)
+        config.userContentController.add(BlockedPopups.shared, contentWorld: .page, name: PageSmalls.blockedName)
         Geolocation.attach(to: config)
         WebNotifications.attach(to: config)
         LinkPreview.attach(to: config)
@@ -219,6 +224,14 @@ extension Tab: WKUIDelegate {
         Dialogs.show(alert, over: webView) { answer in completionHandler(answer == .alertSecondButtonReturn) }
     }
 
+    /// The pointer over a link: where it goes, at the page's bottom left (Settings › General), as Safari and Chrome say.
+    @objc(_webView:mouseDidMoveOverElement:withFlags:userInfo:)
+    func mouseDidMoveOver(_ webView: WKWebView, _ element: NSObject?, _ flags: UInt, _ userInfo: NSObject?) {
+        guard StatusLine.on, let window = host as? BrowserWindow, window.shell.selected === self else { return }
+        let link = element?.value(forKey: "absoluteLinkURL") as? URL
+        window.statusLine.show(link.map { Address.prettyFull($0) }, in: window.pageArea)
+    }
+
     /// The page in front stopped answering, stuck in its own script (yab's Deaf: X's player went round a loop it never
     /// left). Said in the window with a Reload that starts the page again in a fresh process: an ordinary reload asks
     /// the stuck process first. Tabs out of sight are frozen, so this is only ever the page you see.
@@ -271,7 +284,9 @@ extension Tab: WKUIDelegate {
         guard let host else { return nil }
         let tab = Tab(configuration: configuration)
         tab.openedByPage = true
-        let foreground = !(action.modifierFlags.contains(.command) && !action.modifierFlags.contains(.shift))
+        // ⌘ asks for it behind (or in front, as Settings › Tabs says); a plain click on a link that opens a window comes forward.
+        let behind = UserDefaults.standard.object(forKey: "links.background") as? Bool ?? true
+        let foreground = action.modifierFlags.contains(.command) ? (action.modifierFlags.contains(.shift) == behind) : true
         host.insert(tab, after: self, select: foreground)
         Sleep.noteScriptWindow(tab, opener: self)
         return tab.webView

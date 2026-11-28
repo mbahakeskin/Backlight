@@ -77,6 +77,16 @@ enum Address {
         return path.isEmpty || path == "/" ? place : place + path
     }
 
+    /// The whole address as a person reads it: the host readable (IDN), the path and query kept, no "https://".
+    static func prettyFull(_ url: URL) -> String {
+        guard let host = url.host() else { return url.absoluteString }
+        var text = IDN.readable(host)
+        if let port = url.port { text += ":\(port)" }
+        text += url.path(percentEncoded: false)
+        if let query = url.query(percentEncoded: false) { text += "?" + query }
+        return url.scheme == "http" ? "http://" + text : text
+    }
+
     /// The site alone: its host, without "www.".
     static func site(_ url: URL) -> String {
         guard let host = url.host() else { return url.absoluteString }

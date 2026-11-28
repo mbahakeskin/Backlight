@@ -73,6 +73,8 @@ struct OmniboxView: View {
         /// A keyword nearly typed: Enter or Tab puts its chip in the field.
         case keywordHint(Keyword)
         case command(Command)
+        /// What the field worked out (Calculator): Return copies the answer.
+        case answer(question: String, result: String)
     }
 
     private var suggestions: [Suggestion] {
@@ -90,6 +92,7 @@ struct OmniboxView: View {
         let exact = plain ? nil : Keywords.exact(typed)
         if let exact { list.append(.keyword(exact.keyword, words: exact.words)) }
         list.append(.typed(typed))
+        if let worked = Calculator.answer(typed) { list.append(.answer(question: worked.question, result: worked.answer)) }
 
         // The tabs already open come before keywords and commands: asked for
         // by name, the one wanted is a tab to switch to.
@@ -98,8 +101,12 @@ struct OmniboxView: View {
         let editing = shell.asking == .address ? shell.selected : nil
         let open = Windows.all.flatMap { $0.shell.tabs }.filter { $0 !== editing && $0.isPrivate == privately }
         var tabs = 0
+        // Only tabs where every word typed is found whole (in the title or the address): found letter by letter,
+        // "ne" brought up tabs that only had an n and an e somewhere.
+        let wholeWords = typed.split(separator: " ").count * Fuzzy.whole
         for tab in Fuzzy.ranked(open, typed, title: \.title, url: \.url) {
-            guard let url = tab.url, seen.insert(url).inserted else { continue }
+            guard let url = tab.url, (Fuzzy.score(typed, title: tab.title, url: url) ?? 0) >= wholeWords,
+                  seen.insert(url).inserted else { continue }
             list.append(.tab(tab))
             tabs += 1
             if tabs >= 3 { break }
@@ -107,17 +114,26 @@ struct OmniboxView: View {
         if exact == nil, !plain, !typed.contains(" ") {
             for keyword in Keywords.similar(typed) { list.append(.keywordHint(keyword)) }
         }
-        if typed.count >= 2 {
-            for command in Commands.matching(typed, in: commands, limit: 3) { list.append(.command(command)) }
+        // Then where you have been (bookmarks first), then the menu's commands: in that order, and the commands only
+        // once the places for what is typed are in, so that rows never move down under the pointer or the arrow keys
+        // as the places arrive a moment after the rest. A private tab's field doesn't search what ordinary browsing kept.
+        if !privately {
+            for mark in Bookmarks.shared.search(typed).prefix(3) where seen.insert(mark.url).inserted {
+                list.append(.page(mark.url, mark.title, symbol: "star"))
+            }
+            for visit in History.shared.suggestions(for: typed) where seen.insert(visit.url).inserted {
+                list.append(.page(visit.url, visit.title, symbol: "clock"))
+                if list.count >= 10 { break }
+            }
         }
-        // A private tab's field doesn't search what ordinary browsing kept.
-        guard !privately else { return list }
-        for mark in Bookmarks.shared.search(typed).prefix(3) where seen.insert(mark.url).inserted {
-            list.append(.page(mark.url, mark.title, symbol: "star"))
-        }
-        for visit in History.shared.suggestions(for: typed) where seen.insert(visit.url).inserted {
-            list.append(.page(visit.url, visit.title, symbol: "clock"))
-            if list.count >= 12 { break }
+        if typed.count >= 2, privately || History.shared.answered(typed) {
+            // Only a command a word of whose name begins with what is typed: letters spread over a menu's name are chance.
+            let start = typed.lowercased()
+            let fitting = Commands.matching(typed, in: commands, limit: 12).filter { command in
+                (command.title + " " + command.path).lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+                    .contains { $0.hasPrefix(start.split(separator: " ").first.map(String.init) ?? start) }
+            }
+            for command in fitting.prefix(3) { list.append(.command(command)) }
         }
         return list
     }
@@ -291,6 +307,7 @@ struct OmniboxView: View {
         case .keywordHint(let keyword):
             ("arrow.right.to.line", keyword.name, "Tab to search")
         case .command(let command): ("command", command.title, command.shortcut.isEmpty ? command.path : command.shortcut)
+        case .answer(_, let result): ("equal", result, "Copy")
         }
         return HStack(spacing: 10) {
             Image(systemName: symbol).frame(width: 18).foregroundStyle(tint ?? .secondary)
@@ -318,6 +335,11 @@ struct OmniboxView: View {
         case .keywordHint(let keyword):
             put(keyword, typed: text.trimmingCharacters(in: .whitespacesAndNewlines))
             text = ""
+        case .answer(_, let result):
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(result, forType: .string)
+            window.dismissOmnibox()
+            window.say("Copied \(result)")
         case .command(let command):
             window.dismissOmnibox()
             // After the field is gone, so the page has the keyboard again.

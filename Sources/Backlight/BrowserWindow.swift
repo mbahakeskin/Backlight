@@ -90,6 +90,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 
     let root = RootView()
     private let page = NSView()
+    /// The view the pages are shown in, for what is drawn over its corner (StatusLine).
+    var pageArea: NSView { page }
+    let statusLine = StatusLine()
     /// The window's ground: the desktop, blurred, where no page is.
     private let glass = NSVisualEffectView()
     /// The view the tabs' pages are in, for Split.swift.

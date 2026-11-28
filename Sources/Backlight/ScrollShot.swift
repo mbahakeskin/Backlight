@@ -812,11 +812,11 @@ final class ScrollShot {
     }
 
     private func scrolled(_ event: NSEvent) {
-        guard phase == .capturing else { return web.scrollWheel(with: event) }
+        guard phase == .capturing else { return web.scrollUnglided(event) }
         // The page is being taken back over a gap: the wheel waits (what it says now would only undo it).
         if closing != nil { return }
         let precise = event.hasPreciseScrollingDeltas
-        guard event.scrollingDeltaY != 0 else { return web.scrollWheel(with: event) }
+        guard event.scrollingDeltaY != 0 else { return web.scrollUnglided(event) }
         // What the page is given, and how far that goes, in points: a trackpad's is a distance and is cut as it is; a
         // mouse wheel's is a number of whole lines (the page goes 40 points to a line, and takes no part of one), at
         // least one, and so many that none is more than a part of the chosen part's height.
@@ -824,13 +824,13 @@ final class ScrollShot {
         let given: CGFloat
         if precise {
             given = event.scrollingDeltaY * min(slowed, cap / abs(event.scrollingDeltaY * 1))
-            web.scrollWheel(with: shortened(event, to: given / event.scrollingDeltaY, lines: nil))
+            web.scrollUnglided(shortened(event, to: given / event.scrollingDeltaY, lines: nil))
         } else {
             let wanted = abs(event.scrollingDeltaY) * slowed
             let lines = max(1, min(wanted.rounded(), (cap / 40).rounded(.down)))
             given = (event.scrollingDeltaY < 0 ? -lines : lines) * 40
             impreciseCount += 1
-            web.scrollWheel(with: shortened(event, to: 1, lines: event.scrollingDeltaY < 0 ? -lines : lines))
+            web.scrollUnglided(shortened(event, to: 1, lines: event.scrollingDeltaY < 0 ? -lines : lines))
         }
         moved(by: given)
     }

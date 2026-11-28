@@ -96,6 +96,17 @@ enum Menus {
         sub.addItem(item("Use Selection for Find", #selector(BrowserWindow.useSelectionForFind(_:)), "e"))
         find.submenu = sub
         menu.addItem(find)
+        // The Mac's text substitutions in pages, as Safari has them: WebKit's own actions, sent to the page that has
+        // the keyboard, which ticks them and keeps the choice for every page (Search's Substitutions).
+        let substitutions = item("Substitutions", nil)
+        let kinds = NSMenu(title: "Substitutions")
+        kinds.addItem(item("Show Substitutions", #selector(NSTextView.orderFrontSubstitutionsPanel(_:)), ""))
+        kinds.addItem(.separator())
+        kinds.addItem(item("Text Replacement", NSSelectorFromString("toggleAutomaticTextReplacement:")))
+        kinds.addItem(item("Smart Quotes", NSSelectorFromString("toggleAutomaticQuoteSubstitution:")))
+        kinds.addItem(item("Smart Dashes", NSSelectorFromString("toggleAutomaticDashSubstitution:")))
+        substitutions.submenu = kinds
+        menu.addItem(substitutions)
         menu.addItem(.separator())
         menu.addItem(item("Emoji & Symbols", #selector(NSApplication.orderFrontCharacterPalette(_:)), " ", [.command, .control]))
         return menu

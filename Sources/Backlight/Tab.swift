@@ -244,6 +244,16 @@ final class Tab: NSObject, Identifiable {
         AgentAccess.bypass && AgentAccess.shared.holds(self)
     }
 
+    /// What its page says is waiting, read off the front of its title as WhatsApp, Messenger, X and Discord put it there
+    /// ("(3) WhatsApp", "(12+) …"): shown on a pinned tab, which shows no title (Search's UnreadBadge).
+    var unread: String? {
+        guard title.hasPrefix("("), let close = title.firstIndex(of: ")") else { return nil }
+        let inside = title[title.index(after: title.startIndex)..<close]
+        guard !inside.isEmpty, inside.count <= 5, inside.allSatisfy({ $0.isNumber || $0 == "+" }), inside.first?.isNumber == true,
+              inside != "0" else { return nil }
+        return String(inside)
+    }
+
     /// What the sidebar and the top bar call it.
     var name: String {
         if !title.isEmpty { return title }
@@ -504,11 +514,12 @@ extension Tab: WKNavigationDelegate {
         if action.targetFrame?.isMainFrame ?? true, ["http", "https"].contains(scheme), let host = url.host() {
             SiteDevelop.shared.prepare(self, for: host)
         }
-        // ⌘-click opens beside this tab and stays here; ⇧⌘-click goes with it.
+        // ⌘-click opens beside this tab and stays here; ⇧⌘-click goes with it (Settings › Tabs turns it the other way).
         if action.navigationType == .linkActivated, ["http", "https"].contains(scheme),
            action.modifierFlags.contains(.command) {
             decisionHandler(.cancel, preferences)
-            host?.open(url, from: self, select: action.modifierFlags.contains(.shift))
+            let behind = UserDefaults.standard.object(forKey: "links.background") as? Bool ?? true
+            host?.open(url, from: self, select: action.modifierFlags.contains(.shift) == behind)
             return
         }
         // A move within the page (an anchor) isn't a load.
@@ -538,6 +549,12 @@ extension Tab: WKNavigationDelegate {
                 Debug.log("tab", "\(name): an answer with no address; loading \(address.host() ?? "it") again")
                 webView.load(URLRequest(url: address))
             }
+            return
+        }
+        // A file on this Mac that reads as text: shown, not saved (PageSmalls.text).
+        if response.isForMainFrame, !response.canShowMIMEType, let file = response.response.url, let data = PageSmalls.text(at: file) {
+            decisionHandler(.cancel)
+            webView.load(data, mimeType: "text/plain", characterEncodingName: "utf-8", baseURL: file)
             return
         }
         let attachment = (response.response as? HTTPURLResponse)?
@@ -838,7 +855,38 @@ final class PageView: WKWebView {
         return taken
     }
 
+    /// A mouse wheel's notches, glided (WheelGlide.swift).
+    private lazy var glider = WheelGlide(self)
+
+    override func scrollWheel(with event: NSEvent) {
+        if glider.take(event) { return }
+        super.scrollWheel(with: event)
+    }
+
+    /// A step of a glided notch, to the page.
+    func glide(_ event: NSEvent) { super.scrollWheel(with: event) }
+
+    override func removeFromSuperview() {
+        glider.stop()
+        super.removeFromSuperview()
+    }
+
+    /// When Escape was last pressed in the page's full screen (Settings › General › Press Esc twice to leave full screen).
+    private var lastEscape: TimeInterval?
+
     override func keyDown(with event: NSEvent) {
+        // WebKit leaves a page's full screen at the first Escape, before the page's own listeners, so a video went at a
+        // touch of the key meant for something else. With the setting on, the first one is kept from it and a second
+        // within a second and a half leaves (Search's FullScreenEscape).
+        if event.keyCode == 53, fullscreenState == .inFullscreen, UserDefaults.standard.bool(forKey: "fullscreen.escapeTwice"),
+           event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]) {
+            if let last = lastEscape, event.timestamp - last < 1.5 {
+                lastEscape = nil
+            } else {
+                lastEscape = event.timestamp
+                return
+            }
+        }
         if let index = handed.firstIndex(where: { PageView.same($0, event) }) {
             handed.remove(at: index)
             return

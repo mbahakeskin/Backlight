@@ -262,6 +262,9 @@ struct PinnedTile: View {
                 if tab.isPlayingAudio || tab.muteSaid == true { SpeakerButton(tab: tab, size: 12).padding(2) }
             }
             .overlay(alignment: .topTrailing) { AgentMark(tab: tab, size: 8).padding(4) }
+            .overlay(alignment: .topLeading) {
+                if let count = tab.unread { UnreadBadge(count: count).padding(3) }
+            }
             .opacity(tab.isUnloaded ? 0.55 : 1)
             .dropMarks(zone, tile: true, corner: 10)
             .opacity(window.shell.drag.dragging == tab.id ? 0.25 : 1)
@@ -428,5 +431,19 @@ struct TabRow: View {
         .onTapGesture { window.select(tab) }
         .onHover { hovering = $0 }
         .contextMenu { TabMenu(tab: tab, selected: selected, window: window) }
+    }
+}
+
+/// A pinned tab's count of what waits on its page (Tab.unread).
+struct UnreadBadge: View {
+    let count: String
+
+    var body: some View {
+        Text(count)
+            .font(.system(size: 9, weight: .semibold).monospacedDigit())
+            .foregroundStyle(.white)
+            .padding(.horizontal, 4)
+            .frame(minWidth: 14, minHeight: 14)
+            .background(Capsule().fill(Color.red.opacity(0.85)))
     }
 }

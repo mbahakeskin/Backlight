@@ -246,6 +246,12 @@ final class History {
     /// search has finished, else the one before it, while the search (a pass
     /// over a long list, off the main thread, narrowing the last one's) runs
     /// and the field is redrawn with its result.
+    /// Whether the places for `typed` are in (the search for it is over), so what comes after them can be shown without
+    /// being pushed down by them a moment later.
+    func answered(_ typed: String) -> Bool {
+        answer.query == typed.trimmingCharacters(in: .whitespaces).lowercased()
+    }
+
     func suggestions(for typed: String, limit: Int = 6) -> [Visit] {
         let query = typed.trimmingCharacters(in: .whitespaces).lowercased()
         guard query.count >= 1 else { return [] }

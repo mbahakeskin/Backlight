@@ -2049,6 +2049,13 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     /// macOS's own full screen, the options keep its full-screen part (macOS takes hidden and auto-hiding there,
     /// with it: measured, 1034 and 1029), and none at all is left to macOS as it leaves.
     private func setOptions(_ options: NSApplication.PresentationOptions) {
+        // A page's own full screen has the menu bar and the Dock meanwhile: its window becoming key, and covering
+        // this one, had these options taken off and put back again as it went in and came out, and the menu bar
+        // flickered over the video for a second (recorded). They are put right once it is over (pageLeftFullScreen).
+        if PageFullScreen.active {
+            Debug.log("fullscreen", "menu bar left to the page's full screen (wanted \(options.rawValue))")
+            return
+        }
         guard let anchor else { NSApp.presentationOptions = options; return }
         guard anchor.isInFullScreen, !options.isEmpty else { return }
         NSApp.presentationOptions = options.union(.fullScreen)
@@ -2306,6 +2313,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             resetMenuBar()
             setOptions([])
         }
+    }
+
+    /// A page's own full screen is over: the menu bar and the Dock as this window's full screen wants them.
+    func pageLeftFullScreen() {
+        guard edgeToEdge, let window, window.isKeyWindow || NSApp.keyWindow == nil else { return }
+        syncEdgeOptions()
     }
 
     /// The window going out of sight (a swipe to another desktop has taken it

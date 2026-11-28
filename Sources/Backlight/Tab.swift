@@ -297,6 +297,7 @@ final class Tab: NSObject, Identifiable {
         }
         watch(web)
         watchAudio(web)
+        PageFullScreen.attach(web)
         if let savedState {
             armKeepsake(web)
             web.interactionState = savedState

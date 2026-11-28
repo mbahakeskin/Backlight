@@ -75,6 +75,7 @@ private struct GeneralSettings: View {
     @AppStorage("fullscreen.escapeTwice") private var escapeTwice = false
     @AppStorage("wheel.glide") private var wheelGlide = true
     @AppStorage(Webmail.key) private var webmail = Webmail.Kind.app.rawValue
+    @AppStorage(HotKey.key) private var hotKey = false
 
     var body: some View {
         Form {
@@ -105,6 +106,11 @@ private struct GeneralSettings: View {
                 Text("WebKit caps animations at 60 frames a second. Off, they are capped again and the battery lasts longer.")
             }
             .onChange(of: highRefresh) { _, _ in Features.forEachPage { Features.applyRefresh(to: $0) } }
+            Toggle(isOn: $hotKey) {
+                Text("⌥Space opens a new tab from any app")
+                Text("Backlight comes forward with the address field, wherever you are.")
+            }
+            .onChange(of: hotKey) { _, _ in HotKey.apply() }
             Toggle(isOn: $wheelGlide) {
                 Text("Smooth scrolling with a mouse wheel")
                 Text("Each notch glides over a few frames, as in Chrome. A trackpad is smooth already.")

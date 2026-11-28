@@ -1888,6 +1888,19 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         PiP.toggle(tab)
     }
 
+    /// ⌃Tab and ⌃⇧Tab: the tabs as pictures, the last used first (TabSwitcher.swift).
+    @objc func switcherNext(_ sender: Any?) { switcher.step(1, tabs: recentTabs) }
+    @objc func switcherPrevious(_ sender: Any?) { switcher.step(-1, tabs: recentTabs) }
+    private lazy var switcher = TabSwitcher(window: self)
+    /// The tabs of the profile shown, the one in front first and then the ones last left.
+    private var recentTabs: [Tab] {
+        shell.tabs.sorted { a, b in
+            if a === shell.selected { return true }
+            if b === shell.selected { return false }
+            return a.lastSeen > b.lastSeen
+        }
+    }
+
     @objc func nextTab(_ sender: Any?) { step(1) }
     @objc func previousTab(_ sender: Any?) { step(-1) }
 

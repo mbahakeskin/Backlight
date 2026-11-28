@@ -181,8 +181,10 @@ enum Menus {
         menu.addItem(item("Mute Tab", #selector(BrowserWindow.toggleMuteTab(_:))))
         menu.addItem(item("Mute This Site", #selector(BrowserWindow.toggleMuteSite(_:))))
         menu.addItem(.separator())
-        menu.addItem(item("Next Tab", #selector(BrowserWindow.nextTab(_:)), "\t", .control))
-        menu.addItem(item("Previous Tab", #selector(BrowserWindow.previousTab(_:)), "\t", [.control, .shift]))
+        menu.addItem(item("Switch to Last Tab", #selector(BrowserWindow.switcherNext(_:)), "\t", .control))
+        menu.addItem(item("Switch Back", #selector(BrowserWindow.switcherPrevious(_:)), "\t", [.control, .shift]))
+        menu.addItem(item("Next Tab", #selector(BrowserWindow.nextTab(_:)), "]", [.command, .shift]))
+        menu.addItem(item("Previous Tab", #selector(BrowserWindow.previousTab(_:)), "[", [.command, .shift]))
         menu.addItem(.separator())
         menu.addItem(item("Show Archived Tabs", #selector(BrowserWindow.showArchive(_:)), "a", [.command, .option]))
         return menu

@@ -329,6 +329,8 @@ enum Reader {
     }
 
     static func article(_ web: WKWebView, force: Bool = false) async -> Article? {
+        // The site's own markdown copy of the page, when it publishes one (Markdown.swift).
+        if let written = await Markdown.article(web) { return written }
         guard let found = await read(web, probe: false, force: force) else {
             Debug.log("reader", "the page gave no article")
             return nil

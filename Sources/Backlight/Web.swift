@@ -236,6 +236,21 @@ extension Tab: WKUIDelegate {
         window.statusLine.show(link.map { Address.prettyFull($0) }, in: window.pageArea)
     }
 
+    /// A page asking for the pointer (element.requestPointerLock), as browser games and 3D viewers do to turn the mouse
+    /// into a camera. WebKit grants it on the Mac only through this private method; unanswered, every request was
+    /// refused. Yes for the tab in front, never an agent's; the window says how to get the pointer back (Esc, which
+    /// WebKit takes for the page itself) (after Search's PointerLock).
+    @objc(_webViewDidRequestPointerLock:completionHandler:)
+    func requestPointerLock(_ webView: WKWebView, completionHandler: @escaping (Bool) -> Void) {
+        guard !agentUnasked, !isWorkedIn, let window = host as? BrowserWindow, window.shell.selected === self, webView.window?.isKeyWindow == true
+        else { return completionHandler(false) }
+        completionHandler(true)
+        window.say("Press Esc to show your pointer")
+    }
+
+    @objc(_webViewDidLosePointerLock:)
+    func lostPointerLock(_ webView: WKWebView) {}
+
     /// The page in front stopped answering, stuck in its own script (yab's Deaf: X's player went round a loop it never
     /// left). Said in the window with a Reload that starts the page again in a fresh process: an ordinary reload asks
     /// the stuck process first. Tabs out of sight are frozen, so this is only ever the page you see.

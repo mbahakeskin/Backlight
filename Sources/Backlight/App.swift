@@ -48,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         Trim.start()
         MemoryCeiling.start()
         Watchdog.start()
+        HotKey.apply()
         DiskUse.start()
         Profiles.shared.removePendingStores()
         AgentAccess.migrateSettings()

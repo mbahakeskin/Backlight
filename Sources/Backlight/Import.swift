@@ -260,6 +260,115 @@ enum Importer {
         return (lines.joined(separator: "\n") + "\n", lines.count - 1)
     }
 
+    /// The sign-ins: a Chromium browser's cookies, decrypted on this Mac with its key from the Keychain (macOS asks the
+    /// person first), expired ones left out. Read from a copy; the other browser is never written to. Since Chrome's
+    /// cookie database version 24 each value starts with 32 bytes of the site's hash, taken off.
+    nonisolated static func chromiumCookies(_ source: ImportSource) throws -> [HTTPCookie] {
+        guard case .chromium(let vendor) = source.kind else { throw Failure(message: "Sign-ins can only be brought from Chrome and the browsers built on it.") }
+        let file = [source.folder.appendingPathComponent("Network/Cookies"), source.folder.appendingPathComponent("Cookies")]
+            .first { FileManager.default.fileExists(atPath: $0.path) }
+        guard let file else { throw Failure(message: "\(source.name) has no cookies here.") }
+        let key = try chromiumKey(vendor)
+        let version = (try? SQLite.rows(of: file, "SELECT value FROM meta WHERE key = 'version'"))?.first?.first
+            .flatMap { ($0 as? String).flatMap(Int.init) ?? ($0 as? Int64).map(Int.init) } ?? 0
+        let rows = try SQLite.rows(of: file, "SELECT host_key, name, value, encrypted_value, path, expires_utc, is_secure, is_httponly, samesite FROM cookies")
+        let now = Date()
+        var cookies: [HTTPCookie] = []
+        for row in rows {
+            guard let host = row[0] as? String, let name = row[1] as? String else { continue }
+            var value = row[2] as? String ?? ""
+            if value.isEmpty, let blob = row[3] as? Data, let bytes = decryptBytes(blob, key: key) {
+                let plain = version >= 24 && bytes.count >= 32 ? bytes.dropFirst(32) : bytes[...]
+                guard let text = String(data: Data(plain), encoding: .utf8) else { continue }
+                value = text
+            }
+            guard !value.isEmpty else { continue }
+            var properties: [HTTPCookiePropertyKey: Any] = [.domain: host, .path: row[4] as? String ?? "/", .name: name, .value: value]
+            if let micro = row[5] as? Int64, micro > 0 {
+                let expires = Date(timeIntervalSince1970: Double(micro) / 1_000_000 - 11_644_473_600)
+                guard expires > now else { continue }
+                properties[.expires] = expires
+            }
+            if (row[6] as? Int64) == 1 { properties[.secure] = "TRUE" }
+            if (row[7] as? Int64) == 1 { properties[HTTPCookiePropertyKey("HttpOnly")] = "TRUE" }
+            switch row[8] as? Int64 {
+            case 1: properties[.sameSitePolicy] = HTTPCookieStringPolicy.sameSiteLax
+            case 2: properties[.sameSitePolicy] = HTTPCookieStringPolicy.sameSiteStrict
+            default: break
+            }
+            if let cookie = HTTPCookie(properties: properties) { cookies.append(cookie) }
+        }
+        return cookies
+    }
+
+    private nonisolated static func decryptBytes(_ blob: Data, key: [UInt8]) -> [UInt8]? {
+        guard blob.count > 3, blob.prefix(3) == Data("v10".utf8) else { return nil }
+        let payload = [UInt8](blob.dropFirst(3))
+        let iv = [UInt8](repeating: 0x20, count: kCCBlockSizeAES128)
+        var out = [UInt8](repeating: 0, count: payload.count + kCCBlockSizeAES128)
+        var written = 0
+        let status = CCCrypt(CCOperation(kCCDecrypt), CCAlgorithm(kCCAlgorithmAES), CCOptions(kCCOptionPKCS7Padding),
+                             key, key.count, iv, payload, payload.count, &out, out.count, &written)
+        return status == kCCSuccess ? Array(out.prefix(written)) : nil
+    }
+
+    // MARK: Arc's sidebar
+
+    struct ArcItem: Sendable { var title: String; var url: URL; var folder: String? }
+    struct ArcSpace: Sendable { var name: String; var pinned: [ArcItem]; var open: [ArcItem] }
+
+    nonisolated static var arcFile: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Arc/StorableSidebar.json")
+    }
+
+    /// Arc's sidebar, read from the plain JSON it keeps beside its profiles (no key, nothing signed in): its favourites,
+    /// and each space's pinned tabs (their folders kept by name) and open tabs (after Search's ImportArc).
+    nonisolated static func arcSidebar() throws -> (favorites: [ArcItem], spaces: [ArcSpace]) {
+        guard let size = (try? FileManager.default.attributesOfItem(atPath: arcFile.path))?[.size] as? NSNumber, size.intValue <= 32 << 20,
+              let data = try? Data(contentsOf: arcFile),
+              let top = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let containers = (top["sidebar"] as? [String: Any])?["containers"] as? [Any],
+              let main = containers.compactMap({ $0 as? [String: Any] }).first(where: { $0["spaces"] != nil })
+        else { throw Failure(message: "Arc's sidebar isn't on this Mac.") }
+        var items: [String: [String: Any]] = [:]
+        for case let item as [String: Any] in (main["items"] as? [Any]) ?? [] { if let id = item["id"] as? String { items[id] = item } }
+        var taken = Set<String>()
+        func named(_ text: String?) -> String? { text.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } }
+        func under(_ id: String, folder: String?, depth: Int) -> [ArcItem] {
+            guard depth < 32, let children = items[id]?["childrenIds"] as? [Any] else { return [] }
+            return children.flatMap { child -> [ArcItem] in
+                guard let childID = child as? String, taken.insert(childID).inserted, let item = items[childID],
+                      let data = item["data"] as? [String: Any] else { return [] }
+                if let tab = data["tab"] as? [String: Any] {
+                    guard let url = (tab["savedURL"] as? String).flatMap(URL.init(string:)), ["http", "https"].contains(url.scheme ?? "") else { return [] }
+                    return [ArcItem(title: named(item["title"] as? String) ?? named(tab["savedTitle"] as? String) ?? url.host() ?? url.absoluteString, url: url, folder: folder)]
+                }
+                if data["list"] != nil { return under(childID, folder: named(item["title"] as? String) ?? "Folder", depth: depth + 1) }
+                return []
+            }
+        }
+        func container(_ label: String, in list: [Any]?) -> String? {
+            guard let list else { return nil }
+            for (index, entry) in list.enumerated() where index + 1 < list.count {
+                if (entry as? String) == label || (entry as? [String: Any])?[label] != nil, let id = list[index + 1] as? String { return id }
+            }
+            return nil
+        }
+        var spaces: [ArcSpace] = []
+        for case let space as [String: Any] in (main["spaces"] as? [Any]) ?? [] {
+            let ids = (space["newContainerIDs"] as? [Any]) ?? (space["containerIDs"] as? [Any])
+            spaces.append(ArcSpace(name: named(space["title"] as? String) ?? "Space",
+                                   pinned: container("pinned", in: ids).map { under($0, folder: nil, depth: 0) } ?? [],
+                                   open: container("unpinned", in: ids).map { under($0, folder: nil, depth: 0) } ?? []))
+        }
+        var favorites: [ArcItem] = []
+        let tops = (main["topAppsContainerIDs"] as? [Any]) ?? []
+        for (index, entry) in tops.enumerated() where !(entry is String) && index + 1 < tops.count {
+            if let id = tops[index + 1] as? String { favorites += under(id, folder: nil, depth: 0) }
+        }
+        return (favorites, spaces)
+    }
+
     private nonisolated static func quote(_ field: String) -> String {
         field.contains(where: { ",\"\n\r".contains($0) }) ? "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : field
     }
@@ -390,6 +499,9 @@ final class ImportModel {
     var chosen = ""
     var bookmarks = true
     var history = true
+    /// The sign-ins (cookies), off unless asked: macOS asks for the other browser's key first.
+    var cookies = false
+    var hasArc = FileManager.default.fileExists(atPath: Importer.arcFile.path)
     var status = ""
     var working = false
 
@@ -402,7 +514,7 @@ final class ImportModel {
 
     func run() {
         guard let source = current else { return }
-        let wantBookmarks = bookmarks, wantHistory = history
+        let wantBookmarks = bookmarks, wantHistory = history, wantCookies = cookies
         // Into the profile that is shown now, whatever is shown when it is done.
         let profile = Profiles.active
         working = true
@@ -417,6 +529,21 @@ final class ImportModel {
                 var parts: [String] = []
                 if wantBookmarks { parts.append("\(marks) bookmarks") }
                 if wantHistory { parts.append("\(visits) pages of history") }
+                if wantCookies, case .chromium = source.kind {
+                    let brought = await Task.detached { Result { try Importer.chromiumCookies(source) } }.value
+                    switch brought {
+                    case .success(let found):
+                        // Into WebKit's store a few hundred at a time, so the window never waits on thousands.
+                        let store = profile.dataStore ?? .default()
+                        for (index, cookie) in found.enumerated() {
+                            await store.httpCookieStore.setCookie(cookie)
+                            if index % 200 == 199 { await Task.yield() }
+                        }
+                        parts.append("\(found.count) sign-in cookies")
+                    case .failure(let error):
+                        parts.append("no sign-ins (\(error.localizedDescription))")
+                    }
+                }
                 status = "Added \(parts.joined(separator: " and ")) from \(source.name)\(Profiles.shared.list.count > 1 ? " to the profile \"\(profile.name)\"" : "")."
             case .failure(let error):
                 status = error.localizedDescription
@@ -440,6 +567,45 @@ final class ImportModel {
         case .alertSecondButtonReturn:
             NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
         default: break
+        }
+    }
+
+    /// Arc's sidebar into the front window: favourites as pinned tabs, each space a group (its folders groups of their
+    /// own), every tab unloaded until opened.
+    func importArc() {
+        working = true
+        status = ""
+        Task {
+            let outcome = await Task.detached { Result { try Importer.arcSidebar() } }.value
+            working = false
+            switch outcome {
+            case .failure(let error): status = error.localizedDescription
+            case .success(let arc):
+                let window = Windows.front ?? Windows.open(empty: true)
+                var count = 0
+                @MainActor func add(_ item: Importer.ArcItem, pinned: Bool, group: TabGroup?) {
+                    let tab = Tab(privately: false)
+                    tab.restore(url: item.url, title: item.title, state: nil)
+                    tab.pinned = pinned
+                    tab.group = group
+                    window.insert(tab, after: nil, select: false)
+                    count += 1
+                }
+                for item in arc.favorites { add(item, pinned: true, group: nil) }
+                for (index, space) in arc.spaces.enumerated() {
+                    var groups: [String: TabGroup] = [:]
+                    @MainActor func group(_ folder: String?) -> TabGroup {
+                        let name = folder.map { "\(space.name) › \($0)" } ?? space.name
+                        if let made = groups[name] { return made }
+                        let made = TabGroup(name: name, color: index % 8, collapsed: true)
+                        groups[name] = made
+                        return made
+                    }
+                    for item in space.pinned + space.open { add(item, pinned: false, group: group(item.folder)) }
+                }
+                Session.touch()
+                status = "Brought \(count) tabs from Arc: \(arc.favorites.count) favourites pinned, \(arc.spaces.count) spaces as groups."
+            }
         }
     }
 
@@ -498,8 +664,14 @@ struct ImportSettings: View {
                     }
                     Toggle("Bookmarks", isOn: $model.bookmarks)
                     Toggle("History", isOn: $model.history)
+                    if let source = model.current, case .chromium = source.kind {
+                        Toggle(isOn: $model.cookies) {
+                            Text("Sign-ins")
+                            Text("Its cookies, so the sites you are signed in to there stay signed in here. macOS asks for \(source.name)'s key first; nothing leaves this Mac.")
+                        }
+                    }
                     HStack {
-                        Button("Import") { model.run() }.disabled(model.working || (!model.bookmarks && !model.history))
+                        Button("Import") { model.run() }.disabled(model.working || (!model.bookmarks && !model.history && !model.cookies))
                         if model.working { ProgressView().controlSize(.small) }
                     }
                 }
@@ -508,6 +680,16 @@ struct ImportSettings: View {
             } footer: {
                 Text("From Chrome, Brave, Edge, Arc, Vivaldi, Opera, Chromium, Safari or Firefox. Nothing changes in the other browser.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            if model.hasArc {
+                Section {
+                    Button("Bring Arc's Sidebar") { model.importArc() }.disabled(model.working)
+                } header: {
+                    Text("Arc's spaces and pins")
+                } footer: {
+                    Text("Favourites become pinned tabs; each space's pinned and open tabs come as a group named for it (a folder as a group of its own). They load when you open them.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             if let source = model.current, case .chromium = source.kind {
                 Section {

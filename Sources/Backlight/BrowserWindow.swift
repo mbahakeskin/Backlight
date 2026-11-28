@@ -2013,8 +2013,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 
     /// Which full screen ⌃⌘F, the green light and the menu bring.
     private func fullScreenRequested() -> Bool {
-        // On its way into its own desktop (SpaceAnchor.swift): a second press waits for that.
-        if anchor != nil, !edgeToEdge { return true }
+        // On its way in or out (toggleEdgeToEdge): a second press waits for that.
+        if inTransit { return true }
         if edgeToEdge { toggleEdgeToEdge(); return true }
         guard BrowserWindow.coversNotch, let screen = window?.screen, screen.safeAreaInsets.top > 0,
               window?.styleMask.contains(.fullScreen) == false else { return false }
@@ -2061,109 +2061,167 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         NSApp.presentationOptions = options.union(.fullScreen)
     }
 
-    /// A playing video's frame is asked of the page first (a fifth of a second at most), for the pictures the anchor
-    /// shows while macOS animates it (PageFullScreen.picture): a picture of the window has the video's box empty.
-    private var toggling = false
+    /// Backlight's full screen in and out, the window itself moving: going in, it grows over the whole screen where it
+    /// is, laid out at every size on the way (as when the person drags its corner), then moves to a desktop of its own
+    /// (SpaceAnchor.swift) behind its own back, standing on every desktop meanwhile so it stays in front while macOS goes
+    /// there; coming out, it shrinks back while macOS goes back to the desktop it came from behind it. A picture of the
+    /// window grown and shrunk by macOS stood in for it before: a still video, a picture stretched from the window to the
+    /// screen, a page re-laid out at the end, and a picture coming from the screen's corner (reported).
     func toggleEdgeToEdge() {
-        guard !toggling else { return }
-        toggling = true
-        PageFullScreen.videoFrame(in: shell.selected?.webView) { [weak self] still in
-            guard let self else { return }
-            self.toggling = false
-            self.toggleEdgeToEdge(still: still)
+        guard let window = window as? ShellWindow, !inTransit else { return }
+        if window.edgeToEdge { leaveEdges(window) } else { growToEdges(window) }
+    }
+
+    /// What waits for the window to stand on the anchor's desktop (windowDidChangeOcclusionState).
+    private var onKept: (() -> Void)?
+    private var frameWait: FrameWait?
+
+    /// Between the window's two frames; a press of fn F then waits for it (fullScreenRequested).
+    private var inTransit = false
+    private var frameAnimation: FrameAnimation?
+
+    private func growToEdges(_ window: ShellWindow) {
+        guard let screen = window.screen ?? NSScreen.main else { return }
+        inTransit = true
+        windowedFrame = window.frame
+        behaviorBeforeAnchor = window.collectionBehavior
+        // Over the menu bar from the start, growing over it: put up only once in full screen, the menu bar stood over
+        // the page for half a second (reported).
+        window.edgeToEdge = true
+        shell.fullScreen = true
+        resetMenuBar()
+        setOptions(BrowserWindow.hiddenOptions)
+        window.isMovable = false
+        window.level = .statusBar
+        settleToggle()
+        Debug.log("edges", "growing to the screen from \(NSStringFromRect(window.frame))")
+        let scaled = ScaledContent(root)
+        frameAnimation = FrameAnimation(window, to: screen.frame, each: { scaled.follow() }) { [weak self, weak window] in
+            guard let self, let window else { return }
+            self.frameAnimation = nil
+            // Its own desktop at once; the page goes on drawing itself at the screen's size meanwhile, shown scaled until
+            // it has (ScaledContent.end).
+            scaled.end()
+            self.moveToOwnDesktop(window, screen: screen)
         }
     }
 
-    private func toggleEdgeToEdge(still: PageFullScreen.Still?) {
-        guard let window = window as? ShellWindow else { return }
-        if window.edgeToEdge {
-            window.edgeToEdge = false
-            shell.fullScreen = false
-            resetMenuBar()
-            setOptions([])
-            window.isMovable = true
-            let frame = windowedFrame
-            windowedFrame = nil
-            settleToggle()
-            guard let anchor else {
-                if let frame { window.setFrame(frame, display: true, animate: true) }
-                return
-            }
-            // Back to the desktop it came from as the anchor's goes, then its frame there. The anchor, showing this
-            // window, is what macOS animates out of full screen; this window waits unseen.
-            self.anchor = nil
-            hideRowCover()
-            rowCover.remove()
-            // Only what the anchor covers: in full screen it stands below the row beside the notch, and the whole window
-            // squeezed into it jumped as it was shown (recorded).
-            var shown = PageFullScreen.picture(picture(of: window), with: still, of: window)
-            if let whole = shown, window.frame.width > 0 {
-                let scale = CGFloat(whole.width) / window.frame.width, part = anchor.frame, frame = window.frame
-                shown = whole.cropping(to: CGRect(x: (part.minX - frame.minX) * scale, y: (frame.maxY - part.maxY) * scale,
-                                                  width: part.width * scale, height: part.height * scale).integral) ?? whole
-            }
-            if anchor.isInFullScreen {
-                anchor.show(shown)
-                window.alphaValue = 0
-            }
-            window.collectionBehavior = (behaviorBeforeAnchor ?? [.fullScreenPrimary]).union(.moveToActiveSpace)
-            letGo(anchor) { [weak self, weak window] in
-                guard let self, let window else { return }
-                window.alphaValue = 1
-                window.makeKeyAndOrderFront(nil)
+    private func moveToOwnDesktop(_ window: ShellWindow, screen: NSScreen) {
+        let anchor = SpaceAnchor(over: screen.frame)
+        self.anchor = anchor
+        // fn F or the menu while the anchor is the key window: the browser's request.
+        anchor.onAsked = { [weak self] in self?.window?.toggleFullScreen(nil) }
+        // Out of full screen by some other way (Mission Control): the window comes out with it.
+        anchor.onLeftByItself = { [weak self, weak anchor] in
+            guard let self, let anchor, self.anchor === anchor else { return }
+            if self.edgeToEdge { self.toggleEdgeToEdge() } else { self.anchor = nil }
+        }
+        // The page live in the anchor while macOS makes its desktop and goes there: macOS shows only the anchor then
+        // (the window, on every desktop or not, was left out of the slide and showed after it; recorded).
+        let screenFrame = window.frame
+        window.contentView = NSView()
+        anchor.host(root, at: screenFrame)
+        anchor.enter { [weak self, weak window, weak anchor] in
+            guard let self, let window, let anchor, self.anchor === anchor else { return }
+            self.inTransit = false
+            guard anchor.isInFullScreen else {
+                // macOS wouldn't: Backlight's own full screen on this desktop, as before.
+                self.anchor = nil
+                self.letGo(anchor)
                 window.collectionBehavior = self.behaviorBeforeAnchor ?? [.fullScreenPrimary]
                 self.behaviorBeforeAnchor = nil
-                if let frame { window.setFrame(frame, display: true, animate: false) }
-                self.layout(animated: false)
-                // What the anchor showed as it came out, until the page has settled at the window's size again.
-                PageFullScreen.hold(shown, over: window, page: self.shell.selected?.webView)
-                Debug.log("edges", "left its own desktop: \(NSStringFromRect(window.frame))")
-            }
-        } else {
-            windowedFrame = window.frame
-            let anchor = SpaceAnchor(over: window.frame)
-            self.anchor = anchor
-            // The anchor, showing this window, is what macOS animates into full screen; this window waits unseen.
-            let shown = PageFullScreen.picture(picture(of: window), with: still, of: window)
-            anchor.show(shown)
-            window.alphaValue = 0
-            // ⌃⌘F or the menu while the anchor is the key window: the browser's request.
-            anchor.onAsked = { [weak self] in self?.window?.toggleFullScreen(nil) }
-            // Out of full screen by some other way (Mission Control): the window comes out with it.
-            anchor.onLeftByItself = { [weak self, weak anchor] in
-                guard let self, let anchor, self.anchor === anchor else { return }
-                if self.edgeToEdge { self.toggleEdgeToEdge() } else { self.anchor = nil }
-            }
-            anchor.enter { [weak self, weak window, weak anchor] in
-                guard let self, let window, let anchor, self.anchor === anchor else { return }
-                guard anchor.isInFullScreen, let screen = window.screen ?? NSScreen.main else {
-                    // macOS wouldn't: Backlight's own full screen on this desktop, as before.
-                    self.anchor = nil
-                    self.letGo(anchor)
-                    window.alphaValue = 1
-                    self.enterEdges(window, on: window.screen ?? NSScreen.main)
-                    return
-                }
-                self.behaviorBeforeAnchor = window.collectionBehavior
-                // Onto the desktop shown, the anchor's, as it comes to the front; then kept there: with
-                // `moveToActiveSpace` left on, the window followed to whatever desktop was shown when it next came
-                // to the front (a permission dialog took macOS to the first desktop, and the window went with it).
-                window.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
-                self.joiningAnchor = true
-                self.enterEdges(window, on: screen)
-                window.makeKeyAndOrderFront(nil)
                 self.settleLevel()
-                window.alphaValue = 1
-                anchor.show(nil)
-                // What the anchor showed, grown to the screen, where it showed it, until the page has settled at its new size.
-                PageFullScreen.hold(shown, over: window, in: window.convertFromScreen(anchor.frame), page: self.shell.selected?.webView)
-                // The strip over the menu bar's row in place, clear, for the Dock (RowCover.prepare); a picture taken
-                // now too, so the first one taken then is not the first ever.
-                let row = screen.safeAreaInsets.top > 0 ? screen.safeAreaInsets.top : (NSApp.mainMenu?.menuBarHeight ?? 24)
-                self.rowCover.prepare(on: screen, row: (row + 2).rounded(.up))
-                _ = self.rowImage(of: window, row: 1)
-                Debug.log("edges", "on its own desktop: \(NSStringFromRect(window.frame)), on the desktop shown \(window.isOnActiveSpace)")
-                self.rejoinAnchorIfApart("joined while another desktop was shown")
+                Debug.log("edges", "full screen on this desktop: macOS didn't make one")
+                return
+            }
+            // Onto the desktop shown, the anchor's, as it comes to the front; then kept there: with
+            // `moveToActiveSpace` left on, the window followed to whatever desktop was shown when it next came
+            // to the front (a permission dialog took macOS to the first desktop, and the window went with it).
+            window.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
+            self.joiningAnchor = true
+            self.setOptions(BrowserWindow.hiddenOptions)
+            // The content back in the window once the window stands on the anchor's desktop (unseen): moved back as it
+            // was ordered in, the page faded up from black over a quarter of a second (recorded).
+            self.onKept = { [weak self, weak window] in
+                guard let self, let window else { return }
+                self.root.removeFromSuperview()
+                self.root.autoresizingMask = [.width, .height]
+                window.contentView = self.root
+                Debug.log("edges", "content back in the window")
+            }
+            window.makeKeyAndOrderFront(nil)
+            // Once the screen has drawn it there twice.
+            self.frameWait = FrameWait(window, frames: 2) { [weak self] in
+                self?.frameWait = nil
+                let kept = self?.onKept
+                self?.onKept = nil
+                kept?()
+            }
+            self.settleLevel()
+            // The strip over the menu bar's row in place, clear, for the Dock (RowCover.prepare); a picture taken
+            // now too, so the first one taken then is not the first ever.
+            let row = screen.safeAreaInsets.top > 0 ? screen.safeAreaInsets.top : (NSApp.mainMenu?.menuBarHeight ?? 24)
+            self.rowCover.prepare(on: screen, row: (row + 2).rounded(.up))
+            _ = self.rowImage(of: window, row: 1)
+            Debug.log("edges", "on its own desktop: \(NSStringFromRect(window.frame)), on the desktop shown \(window.isOnActiveSpace)")
+            self.rejoinAnchorIfApart("joined while another desktop was shown")
+        }
+    }
+
+    private func leaveEdges(_ window: ShellWindow) {
+        inTransit = true
+        shell.fullScreen = false
+        resetMenuBar()
+        window.isMovable = true
+        let frame = windowedFrame ?? window.frame.insetBy(dx: window.frame.width / 8, dy: window.frame.height / 8)
+        windowedFrame = nil
+        settleToggle()
+        let shrink = { [weak self, weak window] in
+            guard let self, let window else { return }
+            Debug.log("edges", "shrinking back to \(NSStringFromRect(frame))")
+            self.setOptions([])
+            let scaled = ScaledContent(self.root)
+            self.frameAnimation = FrameAnimation(window, to: frame, each: { scaled.follow() }) { [weak self, weak window] in
+                guard let self, let window else { return }
+                self.frameAnimation = nil
+                scaled.end {
+                    window.edgeToEdge = false
+                    window.collectionBehavior = self.behaviorBeforeAnchor ?? [.fullScreenPrimary]
+                    self.behaviorBeforeAnchor = nil
+                    self.inTransit = false
+                    window.level = .normal
+                    self.settleLevel()
+                    self.layout(animated: false)
+                    Debug.log("edges", "left its own desktop: \(NSStringFromRect(window.frame))")
+                }
+            }
+        }
+        guard let anchor else { shrink(); return }
+        // Back to the desktop it came from first, the page live in the anchor while macOS goes there (it shows only the
+        // anchor then: the window, left out, showed the empty desktop and then slid in already shrinking; recorded),
+        // then the window shrinks there.
+        self.anchor = nil
+        hideRowCover()
+        rowCover.remove()
+        let screenFrame = window.frame
+        window.contentView = NSView()
+        anchor.host(root, at: screenFrame)
+        window.alphaValue = 0
+        window.collectionBehavior = [.fullScreenPrimary, .moveToActiveSpace]
+        anchor.closesItself = false
+        // The anchor held until dismissed (letGo lets go of it once it is out of full screen).
+        letGo(anchor) { [weak self, weak window, anchor] in
+            guard let self, let window else { return }
+            self.root.removeFromSuperview()
+            self.root.autoresizingMask = [.width, .height]
+            window.contentView = self.root
+            window.alphaValue = 1
+            window.makeKeyAndOrderFront(nil)
+            // The anchor goes once the screen has drawn the window over it.
+            self.frameWait = FrameWait(window, frames: 2) { [weak self] in
+                self?.frameWait = nil
+                anchor.dismiss()
+                shrink()
             }
         }
     }
@@ -2433,6 +2491,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     /// once it was, the whole page flashed black on every return (reported); the window being managed by the desktops
     /// (windowDidChangeOcclusionState) keeps a change made away from carrying it to the desktop shown.
     private var restingLevel: NSWindow.Level {
+        // Over the menu bar while going between the window's frames and desktops (toggleEdgeToEdge).
+        if inTransit { return .statusBar }
         guard anchor != nil, edgeToEdge, !edgesAuto, let window else { return .normal }
         // A page's own full screen has the keyboard meanwhile, in its own window over this one (PageFullScreen.swift):
         // lowered for it, the row beside the notch went black at once as the video began to grow (recorded).
@@ -2539,10 +2599,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     private let rowCover = RowCover()
     private var rowMirror: Timer?
 
-    private typealias CreateImage = @convention(c) (CGRect, CGWindowListOption, CGWindowID, CGWindowImageOption) -> Unmanaged<CGImage>?
+    typealias CreateImage = @convention(c) (CGRect, CGWindowListOption, CGWindowID, CGWindowImageOption) -> Unmanaged<CGImage>?
     /// CGWindowListCreateImage: out of the SDK's headers since macOS 15, still in CoreGraphics; for a window of the
     /// app's own it needs no screen recording permission (measured).
-    private static let createImage: CreateImage? = {
+    static let createImage: CreateImage? = {
         guard let handle = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_LAZY),
               let found = dlsym(handle, "CGWindowListCreateImage") else { return nil }
         return unsafeBitCast(found, to: CreateImage.self)
@@ -2557,9 +2617,6 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         let rect = CGRect(x: frame.minX, y: top - frame.maxY, width: frame.width, height: row)
         return create(rect, .optionIncludingWindow, CGWindowID(window.windowNumber), [.bestResolution, .boundsIgnoreFraming])?.takeRetainedValue()
     }
-
-    /// The whole window as it is on the screen, for the anchor to show while it goes into full screen or out.
-    private func picture(of window: NSWindow) -> CGImage? { rowImage(of: window, row: window.frame.height) }
 
     /// The row into the strip 30 times a second while it is up, so what the page does there goes on showing. It costs
     /// about 4% of a core here and 10% in the window server, for the seconds the Dock is out (measured at 60 a second).
@@ -2868,5 +2925,214 @@ struct LoadingLine: View {
         .shadow(color: .black.opacity(0.35), radius: 1.5)
         .opacity(showing ? 1 : 0)
         .animation(.easeOut(duration: 0.25), value: showing)
+    }
+}
+
+/// A window's frame moved to another over a third of a second, a step with each frame of the screen (its display link),
+/// the window laid out at each size on the way: what the person sees dragging its corner, not a picture of it.
+@MainActor
+final class FrameAnimation: NSObject {
+    private let window: NSWindow
+    private let from: NSRect
+    private let to: NSRect
+    private let duration: CFTimeInterval
+    private let done: () -> Void
+    private var start: CFTimeInterval?
+    private var link: CADisplayLink?
+
+    private let step: () -> Void
+
+    init(_ window: NSWindow, to: NSRect, duration: CFTimeInterval = 0.32, each step: @escaping () -> Void = {}, then done: @escaping () -> Void) {
+        self.window = window
+        self.step = step
+
+        self.from = window.frame
+        self.to = to
+        self.duration = duration
+        self.done = done
+        super.init()
+        let link = window.displayLink(target: self, selector: #selector(step(_:)))
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    @objc private func step(_ link: CADisplayLink) {
+        let now = link.targetTimestamp
+        let start = self.start ?? link.timestamp
+        self.start = start
+        let t = min(1, max(0, (now - start) / duration))
+        // Quick at first and settling in, as macOS's own window animations.
+        let eased = 1 - pow(1 - t, 3)
+        func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { (a + (b - a) * eased).rounded() }
+        let frame = t >= 1 ? to : NSRect(x: mix(from.minX, to.minX), y: mix(from.minY, to.minY),
+                                         width: mix(from.width, to.width), height: mix(from.height, to.height))
+        window.setFrame(frame, display: true)
+        step()
+        guard t >= 1 else { return }
+        link.invalidate()
+        self.link = nil
+        done()
+    }
+}
+
+/// `then` after the screen has drawn `frames` more frames of a window's display (its display link).
+@MainActor
+final class FrameWait: NSObject {
+    private var left: Int
+    private let then: () -> Void
+    private var link: CADisplayLink?
+
+    init(_ window: NSWindow, frames: Int, then: @escaping () -> Void) {
+        left = frames
+        self.then = then
+        super.init()
+        let link = window.displayLink(target: self, selector: #selector(step(_:)))
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    @objc private func step(_ link: CADisplayLink) {
+        left -= 1
+        guard left <= 0 else { return }
+        link.invalidate()
+        self.link = nil
+        then()
+    }
+}
+
+/// The window's content drawn larger or smaller as the window changes size, laid out as it was (its bounds kept at the
+/// old size, AppKit scaling it to the frame), and laid out at the new size once, at the end: a page can't be laid out
+/// again at every frame of the change (YouTube took 0.3–0.7 s each time, and stood at its old size, black beside it,
+/// meanwhile: recorded). Live all the while, a video going on playing. At the end WebKit keeps the window as it looks
+/// until the page has been drawn at its new size (its own hold of the window's picture), then shows it at once.
+@MainActor
+final class ScaledContent {
+    private let view: NSView
+    private let base: CGSize
+
+    init(_ view: NSView) {
+        self.view = view
+        base = view.bounds.size
+    }
+
+    /// Drawn at the view's frame now, laid out at the old size.
+    func follow() {
+        guard view.bounds.size != base else { return }
+        view.setBoundsSize(base)
+    }
+
+    /// Laid out for its size again. A page's view keeps showing what it drew at the old size, scaled to the new one,
+    /// until it has drawn at the new size (WebKit's next presentation update, 0.6 s at most): left as it was, it stood
+    /// at its old size in a corner, black beside it, for 0.1–0.35 s (recorded).
+    func end(then: @escaping () -> Void = {}) {
+        let pages = Self.pages(in: view)
+        let before = pages.map { $0.frame.size }
+        // Smaller: WebKit clips what it drew to the new size at once, and the page scaled down showed black beside it
+        // (recorded). A picture of what is on the screen now stands over that until the page has drawn, then fades; not
+        // over the part still shown (the video in a picture of the window is empty).
+        var cover: NSView?
+        if let window = view.window, !pages.isEmpty, view.frame.width < view.bounds.width - 1,
+           let create = BrowserWindow.createImage {
+            let frame = window.frame, top = NSScreen.screens.first?.frame.maxY ?? frame.maxY
+            if let image = create(CGRect(x: frame.minX, y: top - frame.maxY, width: frame.width, height: frame.height), .optionIncludingWindow,
+                                  CGWindowID(window.windowNumber), [.bestResolution, .boundsIgnoreFraming])?.takeRetainedValue() {
+                let over = NSView(frame: view.bounds)
+                over.wantsLayer = true
+                over.layer?.contents = image
+                over.layer?.contentsGravity = .resize
+                over.autoresizingMask = [.width, .height]
+                view.addSubview(over, positioned: .above, relativeTo: nil)
+                cover = over
+            }
+        }
+        view.setBoundsSize(view.frame.size)
+        cover?.frame = view.bounds
+        view.needsLayout = true
+        view.layoutSubtreeIfNeeded()
+        var waiting = 0
+        for (web, old) in zip(pages, before) {
+            let new = web.frame.size
+            guard let layer = web.layer, old.width > 0, old.height > 0, new != old else { continue }
+            let sx = new.width / old.width, sy = new.height / old.height
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            // About the page's top left corner, where WebKit keeps what it drew.
+            let top: CGFloat = layer.isGeometryFlipped || web.isFlipped ? 0 : new.height
+            var t = CATransform3DMakeTranslation(0, top, 0)
+            t = CATransform3DScale(t, sx, sy, 1)
+            t = CATransform3DTranslate(t, 0, -top, 0)
+            layer.sublayerTransform = t
+            // Smaller: WebKit's clip is the new size, so only that much of what it drew shows, scaled down; the picture
+            // covers the rest and leaves that part (the video, live) through.
+            if let cover, let coverLayer = cover.layer, sx < 1 || sy < 1 {
+                let shown = NSRect(x: 0, y: web.isFlipped ? 0 : new.height - new.height * sy, width: new.width * sx, height: new.height * sy)
+                let hole = cover.convert(shown, from: web)
+                let path = CGMutablePath()
+                path.addRect(cover.bounds)
+                path.addRect(hole)
+                let mask = CAShapeLayer()
+                mask.frame = cover.bounds
+                mask.path = path
+                mask.fillRule = .evenOdd
+                coverLayer.mask = mask
+            }
+            CATransaction.commit()
+            waiting += 1
+            let started = Date()
+            var done = false
+            let release = {
+                guard !done else { return }
+                done = true
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                layer.sublayerTransform = CATransform3DIdentity
+                CATransaction.commit()
+                Debug.log("edges", "page drawn at its new size: \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+                waiting -= 1
+                if waiting == 0 {
+                    if let cover { Self.fade(cover) }
+                    then()
+                }
+            }
+            Self.afterDrawn(web) { release() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { MainActor.assumeIsolated { release() } }
+        }
+        if waiting == 0 {
+            if let cover { Self.fade(cover) }
+            then()
+        }
+    }
+
+    private static func fade(_ view: NSView) {
+        guard let layer = view.layer else { view.removeFromSuperview(); return }
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { MainActor.assumeIsolated { view.removeFromSuperview() } }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        fade.duration = 0.15
+        layer.add(fade, forKey: "fade")
+        layer.opacity = 0
+        CATransaction.commit()
+    }
+
+    /// The pages shown in `view`.
+    private static func pages(in view: NSView) -> [WKWebView] {
+        var found: [WKWebView] = []
+        func walk(_ v: NSView) {
+            for sub in v.subviews where !sub.isHidden {
+                if let web = sub as? WKWebView { found.append(web) } else { walk(sub) }
+            }
+        }
+        walk(view)
+        return found
+    }
+
+    /// `then` once WebKit has shown the page as it now is (its next presentation update).
+    static func afterDrawn(_ web: WKWebView, then: @escaping () -> Void) {
+        let selector = NSSelectorFromString("_doAfterNextPresentationUpdate:")
+        guard let method = class_getInstanceMethod(WKWebView.self, selector) else { then(); return }
+        typealias After = @convention(c) (AnyObject, Selector, @escaping @convention(block) () -> Void) -> Void
+        unsafeBitCast(method_getImplementation(method), to: After.self)(web, selector) { MainActor.assumeIsolated { then() } }
     }
 }

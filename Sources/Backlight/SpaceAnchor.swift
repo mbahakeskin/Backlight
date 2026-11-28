@@ -61,14 +61,14 @@ final class SpaceAnchor: NSObject, NSWindowDelegate {
     /// Where it is on the screen: in full screen, the screen less the row beside the notch (above).
     var frame: NSRect { window.frame }
 
-    /// What it shows while macOS animates it into and out of full screen: the browser's window as it was, so it is the
-    /// page that grows to the screen and shrinks back, as in macOS's own full screen (a black window grew first and
-    /// the page followed, and the other way round; reported). Black again with none.
-    func show(_ picture: CGImage?) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        window.contentView?.layer?.contents = picture
-        CATransaction.commit()
+    /// Shows `view` (the browser window's whole content, live) at `frame` in the screen's coordinates, kept at its size
+    /// whatever the anchor's: macOS shows only the anchor while it changes desktops, so the page goes on there, video
+    /// and all, rather than a picture of it. The browser's window takes it back once it stands there itself.
+    func host(_ view: NSView, at frame: NSRect) {
+        guard let content = window.contentView else { return }
+        view.autoresizingMask = []
+        content.addSubview(view)
+        view.frame = content.convert(window.convertFromScreen(frame), from: nil)
     }
 
     /// Into full screen; `then` once its desktop is the one shown.
@@ -94,6 +94,13 @@ final class SpaceAnchor: NSObject, NSWindowDelegate {
     func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposed: NSApplication.PresentationOptions = []) -> NSApplication.PresentationOptions {
         [.fullScreen, .hideDock, .hideMenuBar]
     }
+
+    // Its own way in and out: it already stands over the whole screen (the browser's window grew there first, or will
+    // shrink from there), so there is nothing to animate, and macOS changes desktops at once rather than sliding them.
+    func customWindowsToEnterFullScreen(for window: NSWindow) -> [NSWindow]? { [window] }
+    func customWindowsToExitFullScreen(for window: NSWindow) -> [NSWindow]? { [window] }
+    func window(_ window: NSWindow, startCustomAnimationToEnterFullScreenWithDuration duration: TimeInterval) {}
+    func window(_ window: NSWindow, startCustomAnimationToExitFullScreenWithDuration duration: TimeInterval) {}
 
     func windowDidEnterFullScreen(_ notification: Notification) {
         Debug.log("edges", "anchor: in full screen")
@@ -141,6 +148,14 @@ final class SpaceAnchor: NSObject, NSWindowDelegate {
         } else {
             onLeftByItself?()
         }
+        if closesItself || !leaving { dismiss() }
+    }
+
+    /// Whether it closes as soon as it is out of full screen; otherwise once `dismiss` is called (when the browser's
+    /// window has been drawn in its place).
+    var closesItself = true
+
+    func dismiss() {
         window.orderOut(nil)
         window.close()
     }

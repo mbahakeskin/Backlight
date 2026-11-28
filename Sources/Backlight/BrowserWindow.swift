@@ -151,6 +151,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         window.collectionBehavior.insert(.fullScreenPrimary)
         window.minSize = NSSize(width: 480, height: 320)
         window.isReleasedWhenClosed = false
+        // macOS draws a picture of the window, at its pixel size, to bring it back after a restart (16 MB at 1280 points,
+        // ~60 MB at 5K, held by the allocator afterwards), which Backlight never uses: it brings its windows back itself
+        // (Session.swift). After Search ea8e999.
+        window.disableSnapshotRestoration()
         window.acceptsMouseMovedEvents = true
         // Where nothing is drawn the desktop shows through, blurred (see `glass`).
         window.isOpaque = false
@@ -547,8 +551,14 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             lastInside = nil
             return
         }
-        guard NSApp.orderedWindows.first(where: { $0.windowController is BrowserWindow && $0.isVisible && over($0.frame) }) === window
-        else { lastInside = nil; return }
+        // Which of Backlight's windows is in front there matters only when another one is over the same spot: asking the
+        // window server for the order (`orderedWindows`, ~37 µs, measured) on every move of the pointer, as it was, cost
+        // the main thread that much 60 to 120 times a second for the common case of a single window.
+        let others = Windows.all.contains { $0 !== self && $0.window?.isVisible == true && $0.window?.isMiniaturized == false && over($0.window?.frame ?? .zero) }
+        if others {
+            guard NSApp.orderedWindows.first(where: { $0.windowController is BrowserWindow && $0.isVisible && over($0.frame) }) === window
+            else { lastInside = nil; return }
+        }
         lastInside = location
         followPointerWithEdges()
         pointer(at: root.convert(window.convertPoint(fromScreen: location), from: nil))
@@ -1996,6 +2006,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             // The anchor, showing this window, is what macOS animates into full screen; this window waits unseen.
             anchor.show(picture(of: window))
             window.alphaValue = 0
+            // ⌃⌘F or the menu while the anchor is the key window: the browser's request.
+            anchor.onAsked = { [weak self] in self?.window?.toggleFullScreen(nil) }
             // Out of full screen by some other way (Mission Control): the window comes out with it.
             anchor.onLeftByItself = { [weak self, weak anchor] in
                 guard let self, let anchor, self.anchor === anchor else { return }
@@ -2028,6 +2040,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                 self.rowCover.prepare(on: screen, row: (row + 2).rounded(.up))
                 _ = self.rowImage(of: window, row: 1)
                 Debug.log("edges", "on its own desktop: \(NSStringFromRect(window.frame)), on the desktop shown \(window.isOnActiveSpace)")
+                self.rejoinAnchorIfApart("joined while another desktop was shown")
             }
         }
     }
@@ -2085,7 +2098,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     /// moment, and a swipe let go before halfway goes back. The video came
     /// back as the swipe began and stayed back when it didn't happen.
     func windowDidChangeOcclusionState(_ notification: Notification) {
-        if joiningAnchor, anchor != nil, let window, window.isOnActiveSpace, window.occlusionState.contains(.visible) {
+        // Kept only where the anchor is: the window seen on another desktop is not there yet (it was kept on the first
+        // desktop once, with the anchor's own left black, when full screen was entered again right after leaving it).
+        if joiningAnchor, let anchor, anchor.isOnShownDesktop, let window, window.isOnActiveSpace, window.occlusionState.contains(.visible) {
             joiningAnchor = false
             // Managed by the desktops though it stands above the ordinary level (restingLevel): without, the app
             // made active from another desktop brought the window there (measured: another app quit on its own
@@ -2123,6 +2138,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     /// A move to another desktop is over (see windowDidChangeOcclusionState).
     @objc private func spaceChanged(_ notification: Notification) {
         if edgeToEdge { Debug.log("edges", "desktop changed: \(spaceState())") }
+        rejoinAnchorIfApart("its own desktop shown without it")
         syncEdgeOptions()
         guard let window, let tab = shell.selected else { return }
         if window.isOnActiveSpace {
@@ -2130,6 +2146,21 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         } else {
             PiP.follow(tab, slide: Spaces.direction(from: window))
         }
+    }
+
+    /// In full screen on a desktop of its own, the anchor's desktop shown without the window on it: the window is
+    /// brought there. It happens when full screen is entered again a moment after it was left: macOS, still going
+    /// back to the desktop the window came from, went there after the new desktop was made, and took the window
+    /// along, so that the full-screen desktop was left black and Backlight sat on the first one (reported as
+    /// Backlight vanishing while going between desktops; seen in the log 2026-11-28). Not while Mission Control is
+    /// open, where every desktop is shown small.
+    private func rejoinAnchorIfApart(_ why: String) {
+        guard edgeToEdge, let anchor, anchor.isOnShownDesktop, let window, !window.isOnActiveSpace, !Spaces.missionControl else { return }
+        Debug.log("edges", "\(why): brought it there")
+        window.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
+        joiningAnchor = true
+        window.makeKeyAndOrderFront(nil)
+        settleLevel()
     }
 
     /// Back from Picture in Picture, but not while Mission Control shows the
@@ -2153,6 +2184,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        Windows.becameKey(self)
         Extensions.shared.controller.didFocusWindow(self)
         settleLevel()
         // The menu bar and the Dock hide for a window in Backlight's full

@@ -19,7 +19,22 @@ import SwiftUI
 // this anchor, a plain black window, goes into full screen for its desktop, and
 // the browser's window joins it there in Backlight's own full screen.
 final class SpaceAnchor: NSObject, NSWindowDelegate {
-    private let window: NSWindow
+    /// The anchor's window: plain, but a request for full screen made to it by the person (⌃⌘F or the menu while it is
+    /// the key window, which macOS makes it on its desktop at times) is the browser's to take. Taken by the anchor
+    /// itself, it left full screen alone, and if that was on the way in, the browser's window was left half way.
+    final class Window: NSWindow {
+        var asked: (() -> Void)?
+        override func toggleFullScreen(_ sender: Any?) {
+            if sender != nil, let asked { asked() } else { super.toggleFullScreen(sender) }
+        }
+    }
+
+    private let window: Window
+    /// A request for full screen the person made to the anchor, handed on (see Window).
+    var onAsked: (() -> Void)? {
+        get { window.asked }
+        set { window.asked = newValue }
+    }
     private var entered: (() -> Void)?
     private var exited: (() -> Void)?
     /// It left full screen without being asked (from Mission Control, say).
@@ -27,7 +42,7 @@ final class SpaceAnchor: NSObject, NSWindowDelegate {
     private var leaving = false
 
     init(over frame: NSRect) {
-        window = NSWindow(contentRect: frame, styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window = Window(contentRect: frame, styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         super.init()
         window.isReleasedWhenClosed = false
         window.titlebarAppearsTransparent = true
@@ -56,6 +71,7 @@ final class SpaceAnchor: NSObject, NSWindowDelegate {
     /// Into full screen; `then` once its desktop is the one shown.
     func enter(then: @escaping () -> Void) {
         entered = then
+        Debug.log("edges", "anchor: going into full screen")
         window.orderFront(nil)
         window.toggleFullScreen(nil)
     }
@@ -64,6 +80,7 @@ final class SpaceAnchor: NSObject, NSWindowDelegate {
     func leave(then: @escaping () -> Void) {
         exited = then
         leaving = true
+        Debug.log("edges", "anchor: leaving full screen\(window.styleMask.contains(.fullScreen) ? "" : " (it is not in it)")")
         if window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) } else { windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification)) }
     }
 
@@ -76,18 +93,43 @@ final class SpaceAnchor: NSObject, NSWindowDelegate {
     }
 
     func windowDidEnterFullScreen(_ notification: Notification) {
+        Debug.log("edges", "anchor: in full screen")
         let then = entered
         entered = nil
         then?()
     }
 
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        Debug.log("edges", "anchor: macOS didn't take it into full screen")
         let then = entered
         entered = nil
         then?()
     }
 
+    /// Leaving without being asked is what the person sees as Backlight's full screen vanishing (reported several
+    /// times, while going between desktops): what was going on is written down, the stack included, to find out who
+    /// started it (a key, the Dock, Mission Control, the window server, or this app).
+    func windowWillExitFullScreen(_ notification: Notification) {
+        guard !leaving else { return }
+        let event = NSApp.currentEvent.map { "\($0.type.rawValue)\($0.type == .keyDown || $0.type == .keyUp ? " key \($0.keyCode)" : "")" } ?? "none"
+        let frames = Thread.callStackSymbols.dropFirst().prefix(28).map { line -> String in
+            // "3   AppKit   0x… -[NSWindow toggleFullScreen:] + 64" → "AppKit -[NSWindow toggleFullScreen:]"
+            let parts = line.split(separator: " ", omittingEmptySubsequences: true)
+            guard parts.count > 3 else { return line }
+            return "\(parts[1]) " + parts[3...].joined(separator: " ").replacingOccurrences(of: #" \+ \d+$"#, with: "", options: .regularExpression)
+        }
+        Debug.log("edges", "anchor leaving full screen by itself: app active \(NSApp.isActive), key \(NSApp.keyWindow?.title ?? "none"), event \(event), anchor on the desktop shown \(window.isOnActiveSpace), visible \(window.occlusionState.contains(.visible))\n  " + frames.joined(separator: "\n  "))
+    }
+
+    /// macOS gave up taking it out (Mission Control opened on the way, say): it is closed all the same, which takes its
+    /// desktop away, so that the browser's window is never left waiting for an end that doesn't come.
+    func windowDidFailToExitFullScreen(_ window: NSWindow) {
+        Debug.log("edges", "anchor: macOS didn't take it out of full screen; closed instead")
+        windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification))
+    }
+
     func windowDidExitFullScreen(_ notification: Notification) {
+        Debug.log("edges", "anchor: out of full screen\(leaving ? "" : " (not asked)")")
         // The browser's window shows in its place first, then this goes: no moment with neither.
         if leaving {
             let then = exited
@@ -105,6 +147,9 @@ final class SpaceAnchor: NSObject, NSWindowDelegate {
 
     /// Whether the desktop it made is there.
     var isInFullScreen: Bool { window.styleMask.contains(.fullScreen) }
+
+    /// Whether the desktop it made is the one shown.
+    var isOnShownDesktop: Bool { isInFullScreen && window.isOnActiveSpace }
 }
 
 // On the anchor's desktop macOS shows the menu bar whenever it auto-hides and the window in front is not the

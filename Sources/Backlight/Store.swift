@@ -3,10 +3,9 @@ import Foundation
 /// The app's own files: small JSON documents in
 /// ~/Library/Application Support/Backlight, each written whole and atomically.
 enum Store {
-    nonisolated static var folder: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Backlight", isDirectory: true)
-    }
+    /// Worked out once: it was asked of FileManager on every use, the debug log's every line among them.
+    nonisolated static let folder: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Backlight", isDirectory: true)
 
     static func read<T: Decodable>(_ name: String, as type: T.Type) -> T? {
         guard let data = try? Data(contentsOf: folder.appendingPathComponent(name)) else { return nil }
@@ -125,6 +124,28 @@ nonisolated enum Fuzzy {
         for item in items {
             guard let url = url(item), let score = score(query, title: title(item), url: url) else { continue }
             if score >= whole * words { exact.append(item) } else { loose.append((item, score)) }
+        }
+        loose.sort { $0.1 > $1.1 }
+        return Array((exact + loose.map(\.0)).prefix(limit))
+    }
+
+    /// The same, for a scan away from the main thread: nil once `cancelled` is set (looked at every 512 items). The items
+    /// found whole come first in the order given, so once `limit` of them are found nothing after can come before them:
+    /// the scan ends there.
+    static func ranked<T>(_ items: [T], _ query: String, limit: Int, cancelled: CancelFlag, title: (T) -> String, url: (T) -> URL?) -> [T]? {
+        let words = query.split(separator: " ").count
+        guard words > 0 else { return Array(items.prefix(limit)) }
+        var exact: [T] = []
+        var loose: [(T, Int)] = []
+        for (count, item) in items.enumerated() {
+            if count % 512 == 0, cancelled.isSet { return nil }
+            guard let url = url(item), let score = score(query, title: title(item), url: url) else { continue }
+            if score >= whole * words {
+                exact.append(item)
+                if exact.count >= limit { return exact }
+            } else {
+                loose.append((item, score))
+            }
         }
         loose.sort { $0.1 > $1.1 }
         return Array((exact + loose.map(\.0)).prefix(limit))

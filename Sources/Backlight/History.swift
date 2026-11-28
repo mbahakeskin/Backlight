@@ -10,7 +10,7 @@ final class History {
     /// The history of the profile in front.
     static var shared: History { Profiles.active.history }
 
-    struct Visit: Codable, Identifiable, Hashable {
+    nonisolated struct Visit: Codable, Identifiable, Hashable, Sendable {
         var id = UUID()
         var url: URL
         var title: String
@@ -59,9 +59,19 @@ final class History {
             visits[0].date = Date()
         } else {
             visits.insert(Visit(url: url, title: title, date: Date()), at: 0)
-            if visits.count > Self.limit { visits.removeLast(visits.count - Self.limit) }
+            if visits.count > Self.limit {
+                visits.removeLast(visits.count - Self.limit)
+                // Fewer visits of some address than the list of places says: made again when next asked.
+                places = nil
+            } else {
+                notePlace(visits[0], visited: true)
+            }
+            forgetQuestions()
+            saver.poke()
+            return
         }
-        forgetPlaces()
+        notePlace(visits[0], visited: false)
+        forgetQuestions()
         saver.poke()
     }
 
@@ -71,7 +81,8 @@ final class History {
               visits[index].title != title
         else { return }
         visits[index].title = title
-        forgetPlaces()
+        notePlace(visits[index], visited: false)
+        forgetQuestions()
         saver.poke()
     }
 
@@ -103,12 +114,6 @@ final class History {
         Archive.shared.flush()
     }
 
-    func search(_ query: String) -> [Visit] {
-        let trimmed = query.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return Array(visits.prefix(500)) }
-        return Fuzzy.ranked(visits, trimmed, limit: 500, title: \.title, url: \.url)
-    }
-
     /// Places to offer under the new-tab field: each address once, ones whose
     /// host starts with what was typed first, then the most visited.
     /// Each address once, with its latest visit and how often it was visited,
@@ -137,12 +142,80 @@ final class History {
 
     private func forgetPlaces() {
         places = nil
+        forgetQuestions()
+        answer = ("", [])
+    }
+
+    /// The history changed: questions are asked again (their answers stay on show until the new ones come), and the
+    /// panel's list is made again. The list of places is kept, put right by notePlace.
+    private func forgetQuestions() {
         searching?.cancel()
         searching = nil
+        searchFlag.set()
         searchingFor = ""
+        // Indexes into the places, which have moved.
         fittedFor = ""
         fitted = []
-        answer = ("", [])
+        if !answer.query.isEmpty { answer.query = "" }
+        listingFlag.set()
+        listingFor = nil
+        if !listed.query.isEmpty { listed.query = "" }
+    }
+
+    /// One address visited (or retitled): its place put first, with one more visit, rather than the list of every
+    /// address made again from the whole history on the main thread at the next key (it was, after every page load).
+    private func notePlace(_ visit: Visit, visited: Bool) {
+        guard var list = places else { return }
+        if let at = list.firstIndex(where: { $0.visit.url == visit.url }) {
+            let old = list.remove(at: at)
+            list.insert(Place(visit: visit, count: old.count + (visited ? 1 : 0), host: old.host), at: 0)
+        } else {
+            list.insert(Place(visit: visit, count: 1, host: visit.url.host()?.lowercased() ?? ""), at: 0)
+        }
+        places = list
+    }
+
+    // MARK: - the History panel's list
+
+    /// The panel's list for what was typed, the last 500 that fit. Answered at once with what there is (the answer to
+    /// this question once its search has finished, else the last one), while the search runs away from the main thread:
+    /// it was made in the panel's view, on every redraw, through the whole history.
+    func listing(for typed: String) -> [Visit] {
+        let query = typed.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else { return Array(visits.prefix(500)) }
+        if listed.query == query { return listed.visits }
+        if listingFor != query { startListing(query) }
+        return listed.visits
+    }
+
+    private var listed: (query: String, visits: [Visit]) = ("", [])
+    @ObservationIgnored private var listingFor: String?
+    @ObservationIgnored private var listingFlag = CancelFlag()
+
+    private func startListing(_ query: String) {
+        listingFlag.set()
+        let flag = CancelFlag()
+        listingFlag = flag
+        listingFor = query
+        let snapshot = visits
+        Task { [weak self] in
+            let found = await Task.detached(priority: .userInitiated) {
+                Fuzzy.ranked(snapshot, query, limit: 500, cancelled: flag, title: \.title, url: \.url)
+            }.value
+            guard let self, let found, self.listingFor == query else { return }
+            self.listingFor = nil
+            self.listed = (query, found)
+        }
+    }
+
+    /// The same, for the agent's `history`: the search away from the main thread, waited for.
+    func searched(_ query: String, limit: Int = 500) async -> [Visit] {
+        let trimmed = query.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return Array(visits.prefix(limit)) }
+        let snapshot = visits
+        return await Task.detached(priority: .userInitiated) {
+            Fuzzy.ranked(snapshot, trimmed, limit: limit, cancelled: CancelFlag(), title: \.title, url: \.url) ?? []
+        }.value
     }
 
     private func listPlaces() -> [Place] {

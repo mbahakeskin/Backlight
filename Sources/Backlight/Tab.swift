@@ -21,6 +21,12 @@ final class Tab: NSObject, Identifiable {
     @ObservationIgnored weak var host: TabHost?
     /// The tab a link in which opened this one.
     @ObservationIgnored weak var opener: Tab?
+    /// A page's script opened it (window.open, target=_blank), in this run of the app: the only kind of tab a page
+    /// may close with window.close().
+    @ObservationIgnored var openedByPage = false
+    /// The address last loaded again after an answer with no address (see decidePolicyFor response), so that it is tried
+    /// once only.
+    @ObservationIgnored var emptyAnswerRetried: URL?
 
     private(set) var title = ""
     private(set) var url: URL?
@@ -32,7 +38,9 @@ final class Tab: NSObject, Identifiable {
     private(set) var progress = 0.0
     private(set) var canGoBack = false
     private(set) var canGoForward = false
-    var icon: NSImage?
+    var icon: NSImage? { didSet { if icon !== oldValue { iconPNG = nil } } }
+    /// The icon as the session keeps it (a 32-pixel PNG), made once per icon rather than at every save.
+    @ObservationIgnored var iconPNG: Data?
     var pinned = false
     /// The group it belongs to, if any (Groups.swift).
     var group: TabGroup?
@@ -116,6 +124,10 @@ final class Tab: NSObject, Identifiable {
     /// Touch events are made for its pages (TouchEmulation.swift), and the script that does it.
     @ObservationIgnored var touch = false
     @ObservationIgnored var touchScript: WKUserScript?
+    /// The agent works in it with the developer tools on: its console and network are watched (AgentPage.watch).
+    @ObservationIgnored var agentWatched = false
+    /// The controller of scripts it is counted on for the watching (AgentPage.applyWatch), if any.
+    @ObservationIgnored weak var watchController: WKUserContentController?
     /// YouTube stopped a video in this tab under Chrome's agent: Safari's here from now on (YouTubeGuard).
     @ObservationIgnored var youTubeAsSafari = false
     /// The script that tells YouTube's page script the truth while its servers are told "Chrome" (SiteDevelop.scriptTruth).
@@ -240,6 +252,8 @@ final class Tab: NSObject, Identifiable {
         YouTubeGuard.shared.arm(self, for: url)
         Viewport.apply(to: self, web)
         Develop.apply(to: self, web)
+        // A new view: counted on its controller if watched, and let go of the last view's.
+        if agentWatched || watchController != nil { AgentPage.applyWatch(to: self, web) }
         // Clear until the page first draws something, over the window's own
         // gray: a new page was a white flash before.
         Tab.drawsBackground(web, false)
@@ -393,6 +407,8 @@ final class Tab: NSObject, Identifiable {
 
     /// Lets the page go: its process ends.
     func discard() {
+        // Counted off the controller of scripts it may share with its opener (AgentPage.applyWatch).
+        AgentPage.watch(self, false)
         watching = []
         stopWatchingAudio()
         // A frozen view throws on stopLoading (see Freeze).
@@ -472,6 +488,19 @@ extension Tab: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
+        // A main-frame answer with no address is not a file: WebKit sometimes hands one over while a page moves to a new
+        // process (YouTube's service worker asleep, macOS 27.0.1), and taken for a download it saved the page as
+        // www.youtube.com.html. Not loaded, and the address asked for once more; a second time for the same address,
+        // only not loaded (after Search 66808d3).
+        if response.isForMainFrame, response.response.url == nil {
+            decisionHandler(.cancel)
+            if let address = webView.url, emptyAnswerRetried != address {
+                emptyAnswerRetried = address
+                Debug.log("tab", "\(name): an answer with no address; loading \(address.host() ?? "it") again")
+                webView.load(URLRequest(url: address))
+            }
+            return
+        }
         let attachment = (response.response as? HTTPURLResponse)?
             .value(forHTTPHeaderField: "Content-Disposition")?.lowercased().hasPrefix("attachment") ?? false
         decisionHandler(response.canShowMIMEType && !attachment ? .allow : .download)

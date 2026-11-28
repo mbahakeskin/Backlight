@@ -220,7 +220,7 @@ enum AgentTools {
             "url_contains": ["type": "string", "description": "Words to wait for in the tab's address."],
             "network_idle": ["type": "boolean", "description": "Wait until the page is loaded and nothing more is being fetched."],
         ], reads: true),
-        tool("console", "What the page wrote to its console, and its errors, newest last. Needs the developer tools turned on in Backlight's Settings › Agents; pages opened before that have none.", [
+        tool("console", "What the page wrote to its console, and its errors, newest last. Needs the developer tools turned on in Backlight's Settings › Agents. A tab is watched from when you first work in it: reload it to see what the page logged as it loaded.", [
             "pattern": ["type": "string", "description": "Only lines with this in them."],
             "only_errors": ["type": "boolean"],
             "clear": ["type": "boolean", "description": "Forget them after."],
@@ -859,7 +859,15 @@ private struct Call {
     /// moment (PageLeft): WebKit never answers a script whose document went, so only the time-out would end it.
     @inline(never)
     private func script(_ body: String, _ values: [String: Any] = [:], in web: WKWebView, world: WKContentWorld = AgentPage.world, timeout: Double = 15, leaving tab: Tab? = nil) async throws -> Any? {
-        let source = world === AgentPage.world ? AgentPage.helperSource() + "\n" + body : body
+        guard world === AgentPage.world else { return try await run(body, values, in: web, world: world, timeout: timeout, leaving: tab) }
+        // The helper only if this document lacks it (see AgentPage.ifReady): the first call in a document asks twice.
+        // The check comes before the body, so a body never runs twice; any answer but the marker (nil included) is its own.
+        let answer = try await run(AgentPage.ifReady + body, values, in: web, world: world, timeout: timeout, leaving: tab)
+        guard answer as? String == AgentPage.missing else { return answer }
+        return try await run(AgentPage.helperSource() + "\n" + body, values, in: web, world: world, timeout: timeout, leaving: tab)
+    }
+
+    private func run(_ source: String, _ values: [String: Any], in web: WKWebView, world: WKContentWorld, timeout: Double, leaving tab: Tab?) async throws -> Any? {
         let before = tab?.navigationIntents ?? 0, documents = tab?.commits ?? 0
         let result: Result<Any?, any Error>? = await within(timeout) { done in
             web.callAsyncJavaScript(source, arguments: values, in: nil, in: world) { result in
@@ -1394,7 +1402,10 @@ private struct Call {
         }
         for frame in tab.frames {
             let said: Any?? = await within(3) { done in
-                web.callAsyncJavaScript(AgentPage.helperSource() + "\nreturn __agent.focus();", arguments: [:], in: frame, in: AgentPage.world) { done(try? $0.get()) }
+                web.callAsyncJavaScript(AgentPage.ifReady + "return __agent.focus();", arguments: [:], in: frame, in: AgentPage.world) { result in
+                    guard (try? result.get()) as? String == AgentPage.missing else { return done(try? result.get()) }
+                    web.callAsyncJavaScript(AgentPage.helperSource() + "\nreturn __agent.focus();", arguments: [:], in: frame, in: AgentPage.world) { done(try? $0.get()) }
+                }
             }
             if let inner = said as? [String: Any], inner["secret"] as? Bool == true { throw Refusal(message: secretRefusal) }
         }
@@ -2363,8 +2374,8 @@ private struct Call {
         }
         if flag("clear") { tab.logged.removeAll { ($0.kind == "network") == network } }
         guard !lines.isEmpty else {
-            return .text(network ? "No requests noted (a page opened before the developer tools were turned on has none; reload it)."
-                : "Nothing in the console (a page opened before the developer tools were turned on has none; reload it).")
+            return .text(network ? "No requests noted (a tab is watched from when you first work in it; reload it to see what the page loads as it opens)."
+                : "Nothing in the console (a tab is watched from when you first work in it; reload it to see what the page logs as it opens).")
         }
         let text = lines.suffix(200).map { "\(Debug.stamp.string(from: $0.date)) \(network ? "[\($0.id)\($0.detail.isEmpty ? "" : "+")] " : $0.kind + ": ")\($0.text)" }.joined(separator: "\n")
         return .text((lines.count > 200 ? "The last 200 of \(lines.count):\n" : "") + text)
@@ -2765,7 +2776,7 @@ private struct Call {
     func history() async throws -> Reply {
         try keeps()
         let limit = min(max(integer("limit") ?? 25, 1), 200)
-        let found = History.shared.search(string("query") ?? "").prefix(limit)
+        let found = await History.shared.searched(string("query") ?? "", limit: limit).prefix(limit)
         guard !found.isEmpty else { return .text("Nothing in the history matches.") }
         let day = DateFormatter()
         day.dateFormat = "yyyy-MM-dd HH:mm"

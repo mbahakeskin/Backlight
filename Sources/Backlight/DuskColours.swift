@@ -216,9 +216,14 @@ enum DuskColours {
       // reach in there either: each root gets twins of its own, beside its
       // own sheets, and our ground, marks and stillness too.
       var roots = [doc], rooted = new WeakSet();
+      // WebKit (macOS 26 and later) lists a root's adopted sheets in its styleSheets too, our own twins among them:
+      // left in, every look twinned the twins again, and the page grew darker and longer each time until the budget
+      // ran out and it fell back to the filter (after Search 3c45683). Ours are left out of both lists, and an adopted
+      // sheet is taken once.
       var sources = function (root) {
-        var list = [].slice.call(root.styleSheets);
-        root.adoptedStyleSheets.forEach(function (s) { if (!mine.has(s)) list.push(s); });
+        var list = [];
+        [].forEach.call(root.styleSheets, function (s) { if (!mine.has(s)) list.push(s); });
+        root.adoptedStyleSheets.forEach(function (s) { if (!mine.has(s) && list.indexOf(s) < 0) list.push(s); });
         return list;
       };
 
@@ -260,7 +265,10 @@ enum DuskColours {
                    ['borderBottomColor', 'border-bottom-color', LINE, 'borderBottomWidth', 'bb'],
                    ['borderLeftColor', 'border-left-color', LINE, 'borderLeftWidth', 'bl'],
                    ['fill', 'fill', FG, null, 'fill'], ['stroke', 'stroke', FG, null, 'stroke']];
+      // A frame whose document's scheme differs from its frame's gets an opaque ground: a light frame (Google's sign-in
+      // window) was a white box on the darkened page. Its frame keeps the ordinary scheme (after Search 3c45683).
       var base = ':root { color-scheme: dark !important; }'
+        + ':where(iframe) { color-scheme: normal; }'
         + '[data-backlight-dusk-over] { --backlight-dusk-keep: 1; }'
         + 'img[data-backlight-dusk-icon] { filter: invert(1) hue-rotate(180deg) !important; }'
         // What paint finds, one rule a part, written once: the colour itself

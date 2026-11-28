@@ -207,13 +207,21 @@ extension Tab: WKUIDelegate {
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard let host else { return nil }
         let tab = Tab(configuration: configuration)
+        tab.openedByPage = true
         let foreground = !(action.modifierFlags.contains(.command) && !action.modifierFlags.contains(.shift))
         host.insert(tab, after: self, select: foreground)
         Sleep.noteScriptWindow(tab, opener: self)
         return tab.webView
     }
 
+    /// The page called window.close(). Only a tab a page opened (window.open, target=_blank), or an extension's own
+    /// page, may be closed so, as in
+    /// Chrome: WebKit lets any tab whose history is one page close itself, and a sign-in that came back through
+    /// redirects (Sign in with Apple) left exactly that, so the site's thank-you page closed the person's own tab,
+    /// signed in to nothing (after Search, 1.0.x).
     func webViewDidClose(_ webView: WKWebView) {
+        // An extension's own page (its pop-out, a tab it opened) closes itself as in Chrome.
+        guard openedByPage || url?.scheme == Extensions.scheme else { return }
         host?.close(self)
     }
 }

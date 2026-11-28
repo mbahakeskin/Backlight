@@ -137,7 +137,7 @@ struct PanelView: View {
     @ViewBuilder private func content(_ panel: Panel) -> some View {
         switch panel {
         case .history:
-            let visits = History.shared.search(query)
+            let visits = History.shared.listing(for: query)
             if visits.isEmpty { empty("No history") }
             ForEach(Array(days(visits).enumerated()), id: \.offset) { _, day in
                 Text(day.title)

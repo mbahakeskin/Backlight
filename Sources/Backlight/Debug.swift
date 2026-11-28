@@ -30,31 +30,107 @@ final class Debug {
 
     static var enabled: Bool { UserDefaults.standard.bool(forKey: "debug.enabled") }
 
-    static var file: URL { Store.folder.appendingPathComponent("debug.log") }
+    static let file = Store.folder.appendingPathComponent("debug.log")
+    private static let writer = LogFile(Debug.file)
 
     static func log(_ category: String, _ message: String) {
         guard enabled else { return }
         shared.add(category, message)
     }
 
+    /// The last line written, and how many times it has come again since: a run of the same line (an extension
+    /// reporting the same error for each of fifty tabs in the same millisecond) is written once, with its count.
+    @ObservationIgnored private var last: (category: String, message: String, date: Date)?
+    @ObservationIgnored private var repeats = 0
+
     private func add(_ category: String, _ message: String) {
-        let entry = Entry(date: Date(), category: category, message: message)
+        let now = Date()
+        if let last, last.category == category, last.message == message, now.timeIntervalSince(last.date) < 2 {
+            repeats += 1
+            return
+        }
+        sayRepeats()
+        last = (category, message, now)
+        let entry = Entry(date: now, category: category, message: message)
         entries.append(entry)
         if entries.count > 3000 { entries.removeFirst(entries.count - 3000) }
-        let line = "\(Debug.stamp.string(from: entry.date)) [\(category)] \(message)\n"
-        if let handle = try? FileHandle(forWritingTo: Debug.file) {
-            handle.seekToEndOfFile()
-            handle.write(Data(line.utf8))
-            try? handle.close()
-        } else {
-            try? FileManager.default.createDirectory(at: Store.folder, withIntermediateDirectories: true)
-            try? Data(line.utf8).write(to: Debug.file)
-        }
+        // Formatted here, written on the log's own queue: the main thread no longer opens the file for each line.
+        Debug.writer.append("\(Debug.stamp.string(from: now)) [\(category)] \(message)\n")
+    }
+
+    private func sayRepeats() {
+        guard repeats > 0, let last else { return }
+        let line = "\(Debug.stamp.string(from: Date())) [\(last.category)] (the line before, \(repeats) more time\(repeats == 1 ? "" : "s"))"
+        entries.append(Entry(date: Date(), category: last.category, message: "(the line before, \(repeats) more times)"))
+        Debug.writer.append(line + "\n")
+        repeats = 0
+    }
+
+    /// What is waiting, written (quitting).
+    static func flush() {
+        shared.sayRepeats()
+        writer.flush()
     }
 
     func clear() {
         entries = []
-        try? FileManager.default.removeItem(at: Debug.file)
+        last = nil
+        repeats = 0
+        Debug.writer.clear()
+    }
+
+    /// The log's file, written on a queue of its own, which alone holds it: kept open (it was opened, written to and
+    /// closed again on the main thread for every line), and turned over at 8 MB into debug.1.log (it had grown to
+    /// 18 MB), so that two files of it are kept at most.
+    nonisolated final class LogFile: @unchecked Sendable {
+        private let queue = DispatchQueue(label: "debug.write", qos: .utility)
+        private let url: URL
+        private var handle: FileHandle?
+        private var size: UInt64 = 0
+        private static let limit: UInt64 = 8 << 20
+
+        init(_ url: URL) { self.url = url }
+
+        func append(_ line: String) {
+            let data = Data(line.utf8)
+            queue.async { self.write(data) }
+        }
+
+        func flush() { queue.sync {} }
+
+        func clear() {
+            queue.async {
+                try? self.handle?.close()
+                self.handle = nil
+                self.size = 0
+                try? FileManager.default.removeItem(at: self.url)
+                try? FileManager.default.removeItem(at: self.older)
+            }
+        }
+
+        private var older: URL { url.deletingLastPathComponent().appendingPathComponent("debug.1.log") }
+
+        private func open() {
+            let folder = url.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            if !FileManager.default.fileExists(atPath: url.path) { FileManager.default.createFile(atPath: url.path, contents: nil) }
+            handle = try? FileHandle(forWritingTo: url)
+            size = (try? handle?.seekToEnd()) ?? 0
+        }
+
+        private func write(_ data: Data) {
+            if handle == nil { open() }
+            if size + UInt64(data.count) > Self.limit {
+                try? handle?.close()
+                handle = nil
+                try? FileManager.default.removeItem(at: older)
+                try? FileManager.default.moveItem(at: url, to: older)
+                open()
+            }
+            guard let handle else { return }
+            try? handle.write(contentsOf: data)
+            size += UInt64(data.count)
+        }
     }
 
     static let stamp: DateFormatter = {
@@ -145,8 +221,10 @@ final class Debug {
                        let path = line.split(separator: " ").dropFirst().first,
                        let parts = URLComponents(string: String(path)) {
                         let category = parts.queryItems?.first { $0.name == "c" }?.value ?? "ext"
-                        let message = parts.queryItems?.first { $0.name == "m" }?.value ?? ""
-                        DispatchQueue.main.async { MainActor.assumeIsolated { Debug.log(category, message) } }
+                        // Several lines to a request: an extension's script gathers them for a quarter second
+                        // (one request per line was a request each for hundreds of lines in a moment).
+                        let messages = (parts.queryItems ?? []).filter { $0.name == "m" }.map { $0.value ?? "" }
+                        DispatchQueue.main.async { MainActor.assumeIsolated { for message in messages { Debug.log(category, message) } } }
                     }
                     let reply = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
                     connection.send(content: Data(reply.utf8), completion: .contentProcessed { _ in connection.cancel() })

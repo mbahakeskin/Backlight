@@ -9,7 +9,7 @@ import WebKit
 // Private tabs are never written down. A restored tab costs nothing until it
 // is shown: it comes back the way an unloaded one does (see Sleep.swift).
 enum Session {
-    struct SavedTab: Codable {
+    nonisolated struct SavedTab: Codable, Sendable {
         var url: URL?
         var title: String
         var pinned: Bool
@@ -26,7 +26,7 @@ enum Session {
         var group: SavedGroup?
     }
 
-    struct SavedGroup: Codable {
+    nonisolated struct SavedGroup: Codable, Sendable {
         var id: String
         var name: String
         var color: Int
@@ -34,13 +34,13 @@ enum Session {
     }
 
     /// The tabs of a profile that wasn't shown (Profiles.swift).
-    struct SavedProfile: Codable {
+    nonisolated struct SavedProfile: Codable, Sendable {
         var id: String
         var tabs: [SavedTab]
         var selected: Int?
     }
 
-    struct SavedWindow: Codable {
+    nonisolated struct SavedWindow: Codable, Sendable {
         var frame: String
         var tabs: [SavedTab]
         var selected: Int?
@@ -49,11 +49,16 @@ enum Session {
         var others: [SavedProfile]?
     }
 
-    struct Saved: Codable {
+    nonisolated struct Saved: Codable, Sendable {
         var windows: [SavedWindow]
     }
 
-    private static var file: URL { Store.folder.appendingPathComponent("session.json") }
+    private static let file = Store.folder.appendingPathComponent("session.json")
+
+    /// Where the session is encoded and written: one at a time, in order, and never on the main thread (it was
+    /// 14 ms there per save with 56 tabs, measured 2026-11-28, two seconds after every page changed address).
+    /// Only what the tabs hold is read on the main thread, as values; the JSON and the file are done here.
+    private static let writer = DispatchQueue(label: "session.write", qos: .utility)
 
     // MARK: - writing
 
@@ -95,16 +100,24 @@ enum Session {
                 others: others.isEmpty ? nil : others
             )
         }
+        let saved = Saved(windows: windows), file = file
+        writer.async { write(saved, to: file) }
+    }
+
+    private nonisolated static func write(_ saved: Saved, to file: URL) {
         do {
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .iso8601
-            let data = try encoder.encode(Saved(windows: windows))
+            let data = try encoder.encode(saved)
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: file, options: .atomic)
         } catch {
             NSLog("Backlight: couldn't save the session: %@", error.localizedDescription)
         }
     }
+
+    /// Waits for what has been handed to the writer (quitting).
+    static func waitForWriting() { writer.sync {} }
 
     private static func savedTab(_ tab: Tab, among tabs: [Tab]) -> SavedTab {
         var saved = snapshot(of: tab)
@@ -120,10 +133,18 @@ enum Session {
             pinned: tab.pinned,
             state: tab.historyState,
             scroll: tab.scrolled.map { [$0.x, $0.y] },
-            icon: tab.icon.flatMap(png),
+            icon: iconPNG(of: tab),
             seen: tab.lastSeen,
             group: tab.group.map { SavedGroup(id: $0.id.uuidString, name: $0.name, color: $0.color, collapsed: $0.collapsed) }
         )
+    }
+
+    /// The tab's icon as kept: made once for each icon the tab is given.
+    private static func iconPNG(of tab: Tab) -> Data? {
+        if let made = tab.iconPNG { return made }
+        guard let icon = tab.icon else { return nil }
+        tab.iconPNG = png(icon)
+        return tab.iconPNG
     }
 
     /// An icon at 32 pixels, as PNG.
@@ -150,6 +171,7 @@ enum Session {
         guard !showing.isEmpty else {
             save()
             History.shared.flushAll()
+            waitForWriting()
             return done()
         }
         var left = showing.count
@@ -158,6 +180,7 @@ enum Session {
             guard !finished else { return }
             finished = true
             save()
+            waitForWriting()
             done()
         }
         History.shared.flushAll()
@@ -283,6 +306,8 @@ extension Tab {
         if let scroll = saved.scroll, scroll.count == 2 { scrolled = CGPoint(x: scroll[0], y: scroll[1]) }
         // A blank one (saved before blank icons were told apart) is let go: the letter shows until the page's own comes.
         icon = saved.icon.flatMap(NSImage.init(data:)).flatMap { Favicons.isBlank($0) ? nil : $0 }
+        // The PNG it came from is the one the session keeps: not made again.
+        if icon != nil { iconPNG = saved.icon }
         if let seen = saved.seen { lastSeen = seen }
     }
 }

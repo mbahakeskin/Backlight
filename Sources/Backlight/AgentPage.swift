@@ -17,6 +17,13 @@ enum AgentPage {
     /// was copied into every tool that runs a script (some forty copies of 57 KB each, 2.4 MB of the app).
     @inline(never) static func helperSource() -> String { helper }
 
+    /// What a call sends when the document may already have `__agent`: a check that answers `missing` if it hasn't, so
+    /// that the 57 KB helper goes once per document, not with every call. Sent every time, it was turned from Swift's
+    /// string into the one WebKit takes (an O(n) walk, `_StringBreadcrumbs`) on each call: 6.4% of the main thread's busy
+    /// time in an agent's browsing (2026-11-28).
+    static let missing = "__backlightAgentHelperMissing"
+    static let ifReady = "if (!globalThis.__agent) return \"\(missing)\";\n"
+
     /// Defines `__agent` once in a document.
     static let helper = #"""
     if (!globalThis.__agent) globalThis.__agent = (() => {
@@ -1300,8 +1307,14 @@ enum AgentPage {
     (() => {
       const bridge = window.webkit && webkit.messageHandlers && webkit.messageHandlers.backlightAgentLog;
       if (!bridge) return;
+      // Once per document (it is put in at the document's start and handed to the document that is up when the agent
+      // takes the tab), and quiet once the agent has let the tab go: nothing is made into text or told then.
+      if (window.__backlightWatching) { window.__backlightWatchOff = false; return; }
+      window.__backlightWatching = true;
+      window.__backlightWatchOff = false;
+      const off = () => window.__backlightWatchOff === true;
       const bodies = __BODIES__;
-      const post = (kind, text, detail) => { try { bridge.postMessage({ kind, text: String(text).slice(0, 2000), detail: detail ? String(detail).slice(0, 14000) : "", frame: window === top ? "" : location.host }); } catch (e) {} };
+      const post = (kind, text, detail) => { if (off()) return; try { bridge.postMessage({ kind, text: String(text).slice(0, 2000), detail: detail ? String(detail).slice(0, 14000) : "", frame: window === top ? "" : location.host }); } catch (e) {} };
       const show = (x) => {
         if (x instanceof Error) return (x.name || "Error") + ": " + x.message;
         if (typeof x === "object" && x !== null) { try { return JSON.stringify(x); } catch (e) { return String(x); } }
@@ -1310,7 +1323,7 @@ enum AgentPage {
       for (const level of ["log", "info", "warn", "error", "debug"]) {
         const original = console[level];
         if (typeof original !== "function") continue;
-        console[level] = function (...parts) { post(level, parts.map(show).join(" ")); return original.apply(this, parts); };
+        console[level] = function (...parts) { if (!off()) post(level, parts.map(show).join(" ")); return original.apply(this, parts); };
       }
       addEventListener("error", (e) => {
         const t = e.target;
@@ -1367,6 +1380,7 @@ enum AgentPage {
 
       const realFetch = window.fetch;
       if (realFetch) window.fetch = function (input, init) {
+        if (off()) return realFetch.apply(this, arguments);
         const started = performance.now();
         const method = ((init && init.method) || (input && input.method) || "GET").toUpperCase();
         let url = ""; try { url = new URL(typeof input === "string" ? input : input.url, location.href).href; } catch (e) {}
@@ -1394,6 +1408,7 @@ enum AgentPage {
         return setHeader.apply(this, arguments);
       };
       XMLHttpRequest.prototype.send = function (body) {
+        if (off()) return send.apply(this, arguments);
         const started = performance.now(), note = this.__agent;
         if (note) this.addEventListener("loadend", () => {
           let more = null;
@@ -1435,14 +1450,76 @@ enum AgentPage {
         }
     }
 
-    /// What pages made from now on are given while the agent is let in: the
-    /// frames' script, and the watching one while the developer tools are on.
+    /// What pages made from now on are given while the agent is let in: the frames' script (one message from each
+    /// frame of another site, once). The watching one is the agent's tabs' only (see `watch(_:_:)`).
     static func attach(to config: WKWebViewConfiguration) {
         guard AgentAccess.enabled else { return }
         config.userContentController.addUserScript(frames)
         config.userContentController.add(Frames.shared, contentWorld: world, name: frameHandler)
-        guard AgentAccess.developer else { return }
-        config.userContentController.addUserScript(watch(bodies: AgentAccess.bodies))
-        config.userContentController.add(Log.shared, contentWorld: .page, name: logHandler)
+    }
+
+    /// The console and network watched in this tab, or not. Only the tabs the agent works in: given to every page,
+    /// as it was, it wrapped every page's console and network calls, turned each logged value into text and sent every
+    /// line and every resource the page loaded to Backlight, whether or not an agent was there (2026-11-28).
+    static func watch(_ tab: Tab, _ on: Bool) {
+        guard tab.agentWatched != on else { return }
+        tab.agentWatched = on
+        if let web = tab.webView { applyWatch(to: tab, web) }
+    }
+
+    /// Puts the watching script on a web view, or takes it off, as the tab wants: when the tab changes its mind, and
+    /// when its view is made again.
+    ///
+    /// A controller of scripts can be shared: a page a page opened (`window.open`) is made with its opener's
+    /// configuration, the controller included. So the script and its message handler are put on a controller once, for
+    /// as many tabs as want it, counted on the controller itself, and taken off when the last of them lets go: added
+    /// for each tab, the handler's name came twice to one controller, which WebKit answers with an exception; taken off
+    /// for each, a popup let go would have left its opener unwatched. The count lives with the controller, so a new
+    /// controller at an old one's address never inherits it.
+    static func applyWatch(to tab: Tab, _ web: WKWebView) {
+        let controller = web.configuration.userContentController
+        // Counted on another controller (the tab's earlier view): let go there first.
+        if let old = tab.watchController, old !== controller { leave(tab, old, web: nil) }
+        let wanted = tab.agentWatched && AgentAccess.enabled && AgentAccess.developer
+        if wanted, tab.watchController == nil {
+            join(tab, controller, web)
+        } else if !wanted, let joined = tab.watchController {
+            leave(tab, joined, web: web)
+        }
+    }
+
+    private final class WatchState {
+        var tabs = 0
+        let script: WKUserScript
+        init(_ script: WKUserScript) { self.script = script }
+    }
+    nonisolated(unsafe) private static var watchKey: UInt8 = 0
+
+    private static func join(_ tab: Tab, _ controller: WKUserContentController, _ web: WKWebView) {
+        let state: WatchState
+        if let known = objc_getAssociatedObject(controller, &watchKey) as? WatchState {
+            state = known
+        } else {
+            state = WatchState(watch(bodies: AgentAccess.bodies))
+            controller.addUserScript(state.script)
+            controller.add(Log.shared, contentWorld: .page, name: logHandler)
+            objc_setAssociatedObject(controller, &watchKey, state, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        }
+        state.tabs += 1
+        tab.watchController = controller
+        // The document that is up now, too (its main frame).
+        web.evaluateJavaScript(state.script.source, in: nil, in: .page) { _ in }
+    }
+
+    private static func leave(_ tab: Tab, _ controller: WKUserContentController, web: WKWebView?) {
+        tab.watchController = nil
+        guard let state = objc_getAssociatedObject(controller, &watchKey) as? WatchState else { return }
+        state.tabs -= 1
+        guard state.tabs <= 0 else { return }
+        let remove = NSSelectorFromString("_removeUserScript:")
+        if controller.responds(to: remove) { _ = controller.perform(remove, with: state.script) }
+        controller.removeScriptMessageHandler(forName: logHandler, contentWorld: .page)
+        objc_setAssociatedObject(controller, &watchKey, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        web?.evaluateJavaScript("window.__backlightWatchOff = true", in: nil, in: .page) { _ in }
     }
 }

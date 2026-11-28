@@ -7,6 +7,11 @@ enum Main {
         if CommandLine.arguments.contains("--mcp") { AgentBridge.run() }
         // What the app had under its old name (Legacy.swift), before anything reads the new place.
         Legacy.bringAlong()
+        // AppKit's guessing at password fields: each time one of Backlight's own fields takes the keyboard (the address
+        // field, ⌘L), it walks the key-view chain, which inside a hosting view is SwiftUI's whole focus graph (170 samples
+        // over 8 focuses with 300 tabs in Search, 0 without; after Search fe22040). Backlight keeps no passwords in its
+        // own fields, and pages' fields are WebKit's, not AppKit's. Registered before AppKit first reads it.
+        UserDefaults.standard.register(defaults: ["NSAutoFillHeuristicsEnabled": false])
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
@@ -66,7 +71,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // What is downloading is paused first, so it can go on next time.
         Downloads.shared.pauseForQuit {
-            Session.saveBeforeQuitting { NSApp.reply(toApplicationShouldTerminate: true) }
+            Session.saveBeforeQuitting {
+                Debug.flush()
+                NSApp.reply(toApplicationShouldTerminate: true)
+            }
         }
         return .terminateLater
     }
@@ -139,10 +147,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 enum Windows {
     static var all: [BrowserWindow] = []
 
+    /// The browser window in front: the one that last became key, kept here as it does. Asked for on every page load,
+    /// title and key in the new-tab field (Profiles.active, History.shared): `NSApp.orderedWindows` asks the window
+    /// server for every window in order, and was 6.8% of the main thread's busy time in a browsing profile
+    /// (2026-11-28). The window server is asked only when the one kept has gone.
     static var front: BrowserWindow? {
-        NSApp.orderedWindows.lazy.compactMap { $0.windowController as? BrowserWindow }.first
-            ?? all.last
+        if let kept = keyed, all.contains(where: { $0 === kept }) { return kept }
+        keyed = NSApp.orderedWindows.lazy.compactMap { $0.windowController as? BrowserWindow }.first ?? all.last
+        return keyed
     }
+    private static weak var keyed: BrowserWindow?
+
+    /// A browser window became key: it is the one in front now.
+    static func becameKey(_ window: BrowserWindow) { keyed = window }
 
     /// A new window. Unless `empty`, it opens with the address field up,
     /// the way a new tab does.
@@ -158,6 +175,7 @@ enum Windows {
 
     static func closed(_ window: BrowserWindow) {
         all.removeAll { $0 === window }
+        if keyed === window { keyed = nil }
         Extensions.shared.controller.didCloseWindow(window)
     }
 }

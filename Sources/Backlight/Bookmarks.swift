@@ -174,16 +174,19 @@ final class Bookmarks {
 final class Archive {
     static let shared = Archive()
 
-    struct Entry: Codable, Identifiable {
+    nonisolated struct Entry: Codable, Identifiable, Sendable {
         var id = UUID()
         var tab: Session.SavedTab
         var date = Date()
     }
 
     private(set) var entries: [Entry]
+    /// Written off the main thread, one at a time (a thousand tabs' histories are megabytes of JSON).
+    @ObservationIgnored private let writer = DispatchQueue(label: "archive.write", qos: .utility)
     @ObservationIgnored private lazy var saver = Store.Debounced { [weak self] in
         guard let self else { return }
-        Store.write(self.entries, to: "archive.json")
+        let snapshot = self.entries
+        self.writer.async { Store.write(snapshot, to: "archive.json") }
     }
 
     private init() {
@@ -227,5 +230,9 @@ final class Archive {
         Fuzzy.ranked(entries, query, title: \.tab.title, url: \.tab.url)
     }
 
-    func flush() { saver.flush() }
+    /// Whatever is waiting, written now, and waited for (quitting).
+    func flush() {
+        saver.flush()
+        writer.sync {}
+    }
 }

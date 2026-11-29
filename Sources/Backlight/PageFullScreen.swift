@@ -153,11 +153,42 @@ final class PageFullScreen: NSObject {
             method_setImplementation(method, imp_implementationWithBlock(wrapper))
         }
 
+        // The page's view back in Backlight's window: covered there at once (its picture, the video live in it), and
+        // WebKit's window, which shows a picture of the video's last frame until the page has drawn itself again
+        // (0.3–0.45 s, the page busy with its own handlers: measured), out of sight. The video stood still all that while.
+        typealias Cont = @convention(c) (AnyObject, Selector, Bool) -> Void
+        let cont = NSSelectorFromString("_continueExitingFullscreenAfterPostingNotificationAndExitImmediately:")
+        if let method = class_getInstanceMethod(controllerClass, cont) {
+            let original = unsafeBitCast(method_getImplementation(method), to: Cont.self)
+            let wrapper: @convention(block) (AnyObject, Bool) -> Void = { controller, immediately in
+                original(controller, cont, immediately)
+                MainActor.assumeIsolated {
+                    guard !immediately, shared.returning == ObjectIdentifier(controller),
+                          let cover = shared.coverForReturn(controller) else { return }
+                    shared.covered = ObjectIdentifier(controller)
+                    (controller as? NSWindowController)?.window?.alphaValue = 0
+                    shared.uncoverWhenSettled(cover, controller)
+                }
+            }
+            method_setImplementation(method, imp_implementationWithBlock(wrapper))
+        }
+
         typealias Finish = @convention(c) (AnyObject, Selector) -> Void
         let finish = NSSelectorFromString("completeFinishExitFullScreenAnimation")
         if let method = class_getInstanceMethod(controllerClass, finish) {
             let original = unsafeBitCast(method_getImplementation(method), to: Finish.self)
             let wrapper: @convention(block) (AnyObject) -> Void = { controller in
+                // Covered already, as soon as the page's view was back (below).
+                let early = MainActor.assumeIsolated { () -> Bool in
+                    guard shared.covered == ObjectIdentifier(controller) else { return false }
+                    shared.covered = nil
+                    return true
+                }
+                if early {
+                    original(controller, finish)
+                    MainActor.assumeIsolated { (controller as? NSWindowController)?.window?.alphaValue = 1 }
+                    return
+                }
                 let cover = MainActor.assumeIsolated { shared.coverForReturn(controller) }
                 original(controller, finish)
                 if let cover { MainActor.assumeIsolated { shared.uncoverWhenSettled(cover, controller) } }
@@ -386,6 +417,8 @@ final class PageFullScreen: NSObject {
             video.layer?.contentsGravity = .resizeAspect
             if let still = shot?.still { video.layer?.contents = still.cgImage(forProposedRect: nil, context: nil, hints: nil) }
             cover.addSubview(video)
+            // The video itself over its last frame, live, where it lands, whatever the page does with it meanwhile.
+            if let web = Self.webView(of: object) { liveVideo = LiveVideo(web, in: video) }
         }
         superview.addSubview(cover, positioned: .above, relativeTo: placeholder)
         return cover
@@ -463,11 +496,25 @@ final class PageFullScreen: NSObject {
     private func uncoverWhenSettled(_ cover: NSView, _ controller: AnyObject) {
         returning = nil
         let web = (controller as? NSObject).flatMap(Self.webView(of:))
-        Self.whenSettled(web) { said in
+        var done = false
+        let uncover = { (said: String) in
+            guard !done else { return }
+            done = true
             Debug.log("fullscreen", "page settled: \(said)")
-            Self.fadeAway(cover) { self.forget() }
+            Self.fadeAway(cover) {
+                self.liveVideo?.stop()
+                self.liveVideo = nil
+                self.forget()
+            }
         }
+        Self.whenSettled(web) { uncover($0) }
+        // A watchdog for a page that never answers.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { MainActor.assumeIsolated { uncover("no answer") } }
     }
+
+    /// Covered as soon as the page's view was back (see install), per controller.
+    fileprivate var covered: ObjectIdentifier?
+    private var liveVideo: LiveVideo?
 
 
 
@@ -696,5 +743,72 @@ final class PageFullScreen: NSObject {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
         }
         observers = []
+    }
+}
+
+/// A page's video shown live somewhere else (a cover over the page), whatever size and place the page gives it meanwhile:
+/// a second host of the video's own render context (the `CALayerHost` WebKit puts under its `WebAVPlayerLayer`, the
+/// frames coming from the GPU process), scaled to fill `host`. Looked for again at each frame of the screen, as the page
+/// may make the layer anew.
+@MainActor
+final class LiveVideo: NSObject {
+    private weak var web: WKWebView?
+    private let container = CALayer()
+    private let mirror: CALayer
+    private var link: CADisplayLink?
+    private weak var source: CALayer?
+    private var logged = false
+
+    init?(_ web: WKWebView, in host: NSView) {
+        guard let kind = NSClassFromString("CALayerHost") as? CALayer.Type, let layer = host.layer else { return nil }
+        self.web = web
+        mirror = kind.init()
+        super.init()
+        mirror.anchorPoint = .zero
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        container.frame = layer.bounds
+        container.masksToBounds = true
+        container.addSublayer(mirror)
+        layer.addSublayer(container)
+        CATransaction.commit()
+        let link = host.displayLink(target: self, selector: #selector(tick))
+        link.add(to: .main, forMode: .common)
+        self.link = link
+        tick()
+    }
+
+    /// WebKit's host of the video's frames: the `CALayerHost` under the `WebAVPlayerLayer`.
+    private static func find(_ layer: CALayer, _ depth: Int) -> CALayer? {
+        if layer.name == "WebAVPlayerLayer" { return layer.sublayers?.first { String(describing: type(of: $0)) == "CALayerHost" } }
+        guard depth < 40 else { return nil }
+        for sub in layer.sublayers ?? [] { if let found = find(sub, depth + 1) { return found } }
+        return nil
+    }
+
+    @objc private func tick() {
+        guard let root = web?.layer else { return }
+        if source == nil || source?.superlayer == nil { source = Self.find(root, 0) }
+        guard let source, source.bounds.width > 0, source.bounds.height > 0,
+              let context = source.value(forKey: "contextId") as? NSNumber, context.uint32Value != 0 else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if (mirror.value(forKey: "contextId") as? NSNumber)?.uint32Value != context.uint32Value { mirror.setValue(context, forKey: "contextId") }
+        // The frames fill the host's bounds, fitted (the video's gravity); the same bounds here, scaled to the box.
+        mirror.bounds = source.bounds
+        mirror.position = .zero
+        let scale = min(container.bounds.width / source.bounds.width, container.bounds.height / source.bounds.height)
+        let fitted = CGSize(width: source.bounds.width * scale, height: source.bounds.height * scale)
+        var t = CATransform3DMakeTranslation((container.bounds.width - fitted.width) / 2, (container.bounds.height - fitted.height) / 2, 0)
+        t = CATransform3DScale(t, scale, scale, 1)
+        mirror.transform = t
+        CATransaction.commit()
+        if !logged { logged = true; Debug.log("fullscreen", "live video: context \(context), host \(NSStringFromRect(source.bounds)), box \(NSStringFromRect(container.bounds))") }
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+        container.removeFromSuperlayer()
     }
 }

@@ -2072,6 +2072,16 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         if window.edgeToEdge { leaveEdges(window) } else { growToEdges(window) }
     }
 
+    /// The window's content moved to another window (the anchor's, or back), its pages told nothing of it: told they had
+    /// left a window, for the moment between the two, a playing video's picture went dim for a frame and stood still for
+    /// a few (recorded). WebKit's own way of moving a page between windows (`_beginDeferringViewInWindowChanges`).
+    private func moveContent(_ move: () -> Void) {
+        let pages = shell.allTabs.compactMap(\.webView).filter { $0.isDescendant(of: root) }
+        for web in pages { web.perform(NSSelectorFromString("_beginDeferringViewInWindowChanges")) }
+        move()
+        for web in pages { web.perform(NSSelectorFromString("_endDeferringViewInWindowChanges")) }
+    }
+
     /// What waits for the window to stand on the anchor's desktop (windowDidChangeOcclusionState).
     private var onKept: (() -> Void)?
     private var frameWait: FrameWait?
@@ -2099,10 +2109,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         frameAnimation = FrameAnimation(window, to: screen.frame, each: { scaled.follow() }) { [weak self, weak window] in
             guard let self, let window else { return }
             self.frameAnimation = nil
-            // Its own desktop at once; the page goes on drawing itself at the screen's size meanwhile, shown scaled until
-            // it has (ScaledContent.end).
-            scaled.end()
-            self.moveToOwnDesktop(window, screen: screen)
+            // Its own desktop once the page has drawn itself at the screen's size (shown scaled until then: the window
+            // covers the screen already, so the wait is not seen). Moved into the anchor before, it showed at its old
+            // size, black around it, for a quarter of a second at times (recorded).
+            scaled.end { self.moveToOwnDesktop(window, screen: screen) }
         }
     }
 
@@ -2119,8 +2129,11 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         // The page live in the anchor while macOS makes its desktop and goes there: macOS shows only the anchor then
         // (the window, on every desktop or not, was left out of the slide and showed after it; recorded).
         let screenFrame = window.frame
-        window.contentView = NSView()
-        anchor.host(root, at: screenFrame)
+        moveContent { window.contentView = NSView(); anchor.host(self.root, at: screenFrame) }
+        // The window, empty meanwhile, out of sight: WebKit had macOS hold a picture of it from before it grew, until the
+        // page drew, and with the page gone from it that picture stood over the screen, the page small in a corner and
+        // black around it, for a quarter of a second at times (recorded).
+        window.alphaValue = 0
         anchor.enter { [weak self, weak window, weak anchor] in
             guard let self, let window, let anchor, self.anchor === anchor else { return }
             self.inTransit = false
@@ -2143,10 +2156,13 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             // The content back in the window once the window stands on the anchor's desktop (unseen): moved back as it
             // was ordered in, the page faded up from black over a quarter of a second (recorded).
             self.onKept = { [weak self, weak window] in
-                guard let self, let window else { return }
-                self.root.removeFromSuperview()
-                self.root.autoresizingMask = [.width, .height]
-                window.contentView = self.root
+                guard let self, let window, self.root.window !== window else { return }
+                self.moveContent {
+                    self.root.removeFromSuperview()
+                    self.root.autoresizingMask = [.width, .height]
+                    window.contentView = self.root
+                }
+                window.alphaValue = 1
                 Debug.log("edges", "content back in the window")
             }
             window.makeKeyAndOrderFront(nil)
@@ -2204,17 +2220,18 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         hideRowCover()
         rowCover.remove()
         let screenFrame = window.frame
-        window.contentView = NSView()
-        anchor.host(root, at: screenFrame)
+        moveContent { window.contentView = NSView(); anchor.host(self.root, at: screenFrame) }
         window.alphaValue = 0
         window.collectionBehavior = [.fullScreenPrimary, .moveToActiveSpace]
         anchor.closesItself = false
         // The anchor held until dismissed (letGo lets go of it once it is out of full screen).
         letGo(anchor) { [weak self, weak window, anchor] in
             guard let self, let window else { return }
-            self.root.removeFromSuperview()
-            self.root.autoresizingMask = [.width, .height]
-            window.contentView = self.root
+            self.moveContent {
+                self.root.removeFromSuperview()
+                self.root.autoresizingMask = [.width, .height]
+                window.contentView = self.root
+            }
             window.alphaValue = 1
             window.makeKeyAndOrderFront(nil)
             // The anchor goes once the screen has drawn the window over it.
@@ -3094,8 +3111,11 @@ final class ScaledContent {
                     then()
                 }
             }
-            Self.afterDrawn(web) { release() }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { MainActor.assumeIsolated { release() } }
+            // Once what WebKit shows is laid out at the new width (its content layer, "content root"): its presentation
+            // update came at times before that showed (the page stood at its old size, black around it), and at times
+            // after (drawn at the new size and scaled again; recorded).
+            Self.whenShown(web, width: new.width) { release() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { MainActor.assumeIsolated { release() } }
         }
         if waiting == 0 {
             if let cover { Self.fade(cover) }
@@ -3128,11 +3148,71 @@ final class ScaledContent {
         return found
     }
 
-    /// `then` once WebKit has shown the page as it now is (its next presentation update).
-    static func afterDrawn(_ web: WKWebView, then: @escaping () -> Void) {
-        let selector = NSSelectorFromString("_doAfterNextPresentationUpdate:")
-        guard let method = class_getInstanceMethod(WKWebView.self, selector) else { then(); return }
-        typealias After = @convention(c) (AnyObject, Selector, @escaping @convention(block) () -> Void) -> Void
-        unsafeBitCast(method_getImplementation(method), to: After.self)(web, selector) { MainActor.assumeIsolated { then() } }
+    /// `then` once the page's content layer, as WebKit hands it over ("content root"), is laid out at `width`: called
+    /// from the change itself (key-value observing of the layer's bounds), inside the transaction WebKit shows it in,
+    /// so what `then` changes shows in the same frame. Looked at with each frame of the screen too, for a page whose
+    /// layer is made anew; a second at most.
+    static func whenShown(_ web: WKWebView, width: CGFloat, then: @escaping () -> Void) {
+        let shown = Shown(web, target: width / max(web.pageZoom, 0.1), then: then)
+        shown.check()
     }
+
+    @MainActor
+    private final class Shown {
+        let web: WKWebView
+        let target: CGFloat
+        let then: () -> Void
+        var done = false
+        var watch: NSKeyValueObservation?
+        var wait: FrameWait?
+        var frames = 0
+        weak var observed: CALayer?
+        /// Kept alive until done.
+        var me: Shown?
+
+        init(_ web: WKWebView, target: CGFloat, then: @escaping () -> Void) {
+            self.web = web
+            self.target = target
+            self.then = then
+            me = self
+        }
+
+        static func contentRoot(_ layer: CALayer, _ depth: Int) -> CALayer? {
+            if layer.name == "content root" { return layer }
+            guard depth < 8 else { return nil }
+            for sub in layer.sublayers ?? [] { if let found = contentRoot(sub, depth + 1) { return found } }
+            return nil
+        }
+
+        func finish() {
+            guard !done else { return }
+            done = true
+            watch?.invalidate()
+            watch = nil
+            wait = nil
+            then()
+            me = nil
+        }
+
+        func check() {
+            guard !done else { return }
+            frames += 1
+            guard let layer = web.layer, let window = web.window else { finish(); return }
+            let root = Self.contentRoot(layer, 0)
+            if let root, abs(root.bounds.width - target) <= 1 || frames >= 60 { finish(); return }
+            if root == nil, frames >= 2 { finish(); return }
+            if let root, root !== observed {
+                observed = root
+                watch = root.observe(\.bounds, options: [.new]) { [weak self] root, _ in
+                    let width = root.bounds.width
+                    MainActor.assumeIsolated {
+                        guard let self, abs(width - self.target) <= 1 else { return }
+                        self.finish()
+                    }
+                }
+            }
+            wait = FrameWait(window, frames: 1) { [weak self] in self?.check() }
+        }
+    }
+
 }

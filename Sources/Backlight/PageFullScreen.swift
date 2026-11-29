@@ -36,6 +36,8 @@ final class PageFullScreen: NSObject {
     private var backdrop: NSWindow?
     private var optionsBefore: NSApplication.PresentationOptions?
     private var observers: [NSObjectProtocol] = []
+    /// The page's view in full screen over the notch's row, and whether WebKit set its insets by itself before.
+    fileprivate var insetsAdjusted: (WKWebView, Bool)?
 
     static func attach(_ web: WKWebView) {
         install()
@@ -61,6 +63,10 @@ final class PageFullScreen: NSObject {
     @objc func _webViewWillExitFullscreen(_ view: NSView) { note("will exit", view) }
     @objc func _webViewDidExitFullscreen(_ view: NSView) {
         PageFullScreen.active = false
+        if let (web, adjusted) = insetsAdjusted, web === view {
+            Self.setAutomaticInsets(web, adjusted)
+            insetsAdjusted = nil
+        }
         if returning == nil { forget() }
         note("did exit", view)
         Windows.all.forEach { $0.pageLeftFullScreen() }
@@ -110,14 +116,39 @@ final class PageFullScreen: NSObject {
         if let method = class_getInstanceMethod(controllerClass, began) {
             let original = unsafeBitCast(method_getImplementation(method), to: Began.self)
             let wrapper: @convention(block) (AnyObject, CGRect, CGRect, UnsafeMutableRawPointer?) -> Void = { controller, initial, final, handler in
-                let from = MainActor.assumeIsolated {
-                    // Joining desktops as it will in place before WebKit orders it in (enterInPlace): WebKit gives it
-                    // back its own way right after, and that, for a moment, was enough for macOS to take it off the
-                    // desktop of Backlight's full screen and go to another (recorded).
-                    if inPlace, let window = (controller as? NSWindowController)?.window { window.collectionBehavior = inPlaceBehavior }
-                    return shared.startingFrame(for: controller, initial: initial, final: final)
+                let (from, to) = MainActor.assumeIsolated { () -> (CGRect, CGRect) in
+                    var to = final
+                    if inPlace, let window = (controller as? NSWindowController)?.window {
+                        // Joining desktops as it will in place before WebKit orders it in (enterInPlace): WebKit gives
+                        // it back its own way right after, and that, for a moment, was enough for macOS to take it off
+                        // the desktop of Backlight's full screen and go to another (recorded).
+                        window.collectionBehavior = inPlaceBehavior
+                        // The whole screen, the row beside the notch too: WebKit keeps below it, for macOS's full
+                        // screen, which does (the video stopped short of the top, reported).
+                        if let screen = window.screen ?? NSScreen.main, screen.safeAreaInsets.top > 0, let content = window.contentView {
+                            window.setFrame(screen.frame, display: false)
+                            to = screen.frame
+                            // WebKit's views inside, down to the page's, set to the window's size as it was.
+                            func fill(_ view: NSView) {
+                                for sub in view.subviews {
+                                    if sub.frame.size != view.bounds.size, abs(sub.frame.height - view.bounds.height) < 80 { sub.frame = view.bounds }
+                                    if !(sub is WKWebView) { fill(sub) }
+                                }
+                            }
+                            fill(content)
+                            // Nor a row kept for WebKit's window's title bar over the page (in macOS's full screen it is
+                            // out of sight; here it is clear, and the page started below it: measured, 32 points).
+                            if let object = controller as? NSObject, let web = webView(of: object) {
+                                shared.insetsAdjusted = (web, automaticInsets(web))
+                                setAutomaticInsets(web, false)
+                                Debug.log("fullscreen", "insets over the page were \(web.obscuredContentInsets)")
+                                web.obscuredContentInsets = NSEdgeInsetsZero
+                            }
+                        }
+                    }
+                    return (shared.startingFrame(for: controller, initial: initial, final: to), to)
                 }
-                original(controller, began, from, final, handler)
+                original(controller, began, from, to, handler)
             }
             method_setImplementation(method, imp_implementationWithBlock(wrapper))
         }
@@ -196,9 +227,10 @@ final class PageFullScreen: NSObject {
           const s = Math.min(r.width / v.videoWidth, r.height / v.videoHeight);
           pw = v.videoWidth * s; ph = v.videoHeight * s; x += (r.width - pw) / 2; y += (r.height - ph) / 2;
         }
-        best = { v, x, y, w: pw, h: ph };
+        best = { v, x, y, w: pw, h: ph, box: [r.left, r.top, r.width, r.height] };
       }
       if (!best) return null;
+      window.__backlightBox = best.box;
       let still = null;
       const v = best.v;
       if (v.videoWidth > 0 && v.readyState >= 2) {
@@ -330,7 +362,7 @@ final class PageFullScreen: NSObject {
     }
 
     /// Coming out in place, until WebKit has put the page back.
-    private var returning: ObjectIdentifier?
+    fileprivate var returning: ObjectIdentifier?
 
     /// What is on the screen as WebKit puts the page back (its picture of the page from before, the video's last frame
     /// where the video lands), held over the page until it has settled. YouTube re-lays its page out as it comes back:
@@ -359,30 +391,47 @@ final class PageFullScreen: NSObject {
         return cover
     }
 
-    /// Waits until the page's layout has stood still for 15 frames, a heuristic (nothing tells when a page is done
-    /// re-laying itself out: YouTube did it again 0.35 s after a change of size, after five still frames), and a
-    /// playing video has shown a frame. 1.2 s at most, by a timer too, since frames don't come while the window is
-    /// covered.
+    /// Waits until the page is laid out again as it was before full screen: its video's box where it was then (taken
+    /// by measureScript), three frames running, and a playing video has shown a frame. YouTube lays itself out twice
+    /// after leaving full screen, 0.18 s apart, the video larger and then smaller (reported as the video jumping inside
+    /// the window); five or fifteen still frames came before its second time. A page whose video moved for good (it
+    /// scrolled, say) is waited for until the layout has stood still for 20 frames, and 1.5 s at most, by a timer too,
+    /// since frames don't come while the window is covered.
     private static let settleScript = """
     return await new Promise((resolve) => {
-      const start = performance.now();
-      let quiet = 0, changes = 0, over = false, framed = true;
+      const start = performance.now(), box = window.__backlightBox;
+      window.__backlightBox = null;
+      let quiet = 0, same = 0, changes = 0, over = false, framed = true;
       const watch = new ResizeObserver(() => { quiet = 0; changes++; });
-      const done = () => {
+      const done = (why) => {
         if (over) return;
         over = true; watch.disconnect();
-        resolve(JSON.stringify({ waited: Math.round(performance.now() - start), changes, framed }));
+        resolve(JSON.stringify({ waited: Math.round(performance.now() - start), changes, framed, why }));
       };
       watch.observe(document.documentElement);
+      let largest = null, seen = 0;
       for (const v of document.querySelectorAll('video')) {
         watch.observe(v);
-        if (!v.paused && v.requestVideoFrameCallback && v.getBoundingClientRect().width > 0) {
+        const r = v.getBoundingClientRect();
+        if (r.width * r.height > seen) { seen = r.width * r.height; largest = v; }
+        if (!v.paused && v.requestVideoFrameCallback && r.width > 0) {
           framed = false;
           v.requestVideoFrameCallback(() => { framed = true; });
         }
       }
-      setTimeout(done, 1200);
-      const tick = () => { if (over) return; if (++quiet >= 15 && framed) done(); else requestAnimationFrame(tick); };
+      setTimeout(() => done('timer'), 1500);
+      const tick = () => {
+        if (over) return;
+        quiet++;
+        if (box && largest) {
+          const r = largest.getBoundingClientRect();
+          const at = Math.abs(r.left - box[0]) < 2 && Math.abs(r.top - box[1]) < 2 && Math.abs(r.width - box[2]) < 2 && Math.abs(r.height - box[3]) < 2;
+          same = at ? same + 1 : 0;
+          if (same >= 3 && framed) return done('as before');
+        }
+        if (quiet >= 20 && framed) return done('still');
+        requestAnimationFrame(tick);
+      };
       requestAnimationFrame(tick);
     });
     """
@@ -405,7 +454,7 @@ final class PageFullScreen: NSObject {
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 1
         fade.toValue = 0
-        fade.duration = 0.18
+        fade.duration = 0.3
         cover.layer?.add(fade, forKey: "fade")
         cover.layer?.opacity = 0
         CATransaction.commit()
@@ -419,6 +468,8 @@ final class PageFullScreen: NSObject {
             Self.fadeAway(cover) { self.forget() }
         }
     }
+
+
 
     // MARK: - In place
 
@@ -525,6 +576,20 @@ final class PageFullScreen: NSObject {
         let load = unsafeBitCast(symbol, to: Load.self)
         let address = UnsafeMutableRawPointer(Unmanaged.passUnretained(controller).toOpaque()) + ivar_getOffset(ivar)
         return load(address)?.takeRetainedValue() as? WKWebView
+    }
+
+    /// Whether WebKit sets the insets over the page from its window's title bar (`_automaticallyAdjustsContentInsets`).
+    fileprivate static func automaticInsets(_ web: WKWebView) -> Bool {
+        typealias Get = @convention(c) (AnyObject, Selector) -> Bool
+        let selector = NSSelectorFromString("_automaticallyAdjustsContentInsets")
+        guard let method = class_getInstanceMethod(WKWebView.self, selector) else { return true }
+        return unsafeBitCast(method_getImplementation(method), to: Get.self)(web, selector)
+    }
+    fileprivate static func setAutomaticInsets(_ web: WKWebView, _ on: Bool) {
+        typealias Set = @convention(c) (AnyObject, Selector, Bool) -> Void
+        let selector = NSSelectorFromString("_setAutomaticallyAdjustsContentInsets:")
+        guard let method = class_getInstanceMethod(WKWebView.self, selector) else { return }
+        unsafeBitCast(method_getImplementation(method), to: Set.self)(web, selector, on)
     }
 
     /// AppKit's (private) title bar opacity, the one WebKit sets.

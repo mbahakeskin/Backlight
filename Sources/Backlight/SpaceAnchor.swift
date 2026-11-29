@@ -24,6 +24,10 @@ final class SpaceAnchor: NSObject, NSWindowDelegate {
     /// itself, it left full screen alone, and if that was on the way in, the browser's window was left half way.
     final class Window: NSWindow {
         var asked: (() -> Void)?
+        /// Over the whole screen, the menu bar's row too, until macOS takes it into full screen (where it is kept below
+        /// the notch whatever it asks): what stands in it for the browser's window there while macOS makes the desktop
+        /// (half a second) covered the window's top row too; kept below that row, the row went black (recorded).
+        override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
         override func toggleFullScreen(_ sender: Any?) {
             if sender != nil, let asked { asked() } else { super.toggleFullScreen(sender) }
         }
@@ -46,6 +50,7 @@ final class SpaceAnchor: NSObject, NSWindowDelegate {
     init(over frame: NSRect) {
         window = Window(contentRect: frame, styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         super.init()
+        window.setFrame(frame, display: false)
         window.isReleasedWhenClosed = false
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
@@ -181,6 +186,10 @@ final class RowCover {
     private var panel: Strip?
     private let band = NSView()
     private(set) var isShown = false
+    /// On every desktop, a full-screen one too, rather than following to the one shown.
+    private let everywhere: Bool
+
+    init(everywhere: Bool = false) { self.everywhere = everywhere }
 
     /// Over the top `row` points of `screen`.
     func show(on screen: NSScreen, row: CGFloat) {
@@ -245,7 +254,8 @@ final class RowCover {
         panel.animationBehavior = .none
         // Kept out of Mission Control: in place but clear from the start of full screen (prepare), it showed there
         // as a small grey window beside the browser's (reported).
-        panel.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace, .transient, .ignoresCycle]
+        panel.collectionBehavior = everywhere ? [.fullScreenAuxiliary, .canJoinAllSpaces, .transient, .ignoresCycle]
+            : [.fullScreenAuxiliary, .moveToActiveSpace, .transient, .ignoresCycle]
         panel.contentView = NSView()
         band.wantsLayer = true
         band.layer?.backgroundColor = NSColor.black.cgColor

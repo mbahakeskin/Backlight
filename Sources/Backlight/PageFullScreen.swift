@@ -1026,7 +1026,7 @@ final class Lead: NSObject {
         let start = self.start ?? link.timestamp
         self.start = start
         let t = min(1, max(0, (link.targetTimestamp - start) / PageFullScreen.duration))
-        let eased = 1 - pow(1 - t, 3)
+        let eased = FrameAnimation.curve(t)
         func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * eased }
         CATransaction.begin()
         CATransaction.setDisableActions(true)

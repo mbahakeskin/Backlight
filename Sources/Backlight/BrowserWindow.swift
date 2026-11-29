@@ -2095,7 +2095,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         window.level = .statusBar
         settleToggle()
         Debug.log("edges", "growing to the screen from \(NSStringFromRect(window.frame))")
-        let scaled = ScaledContent(root)
+        let scaled = ScaledContent(root, laidOutAt: window.contentRect(forFrameRect: screen.frame).size)
         frameAnimation = FrameAnimation(window, to: screen.frame, each: { scaled.follow() }) { [weak self, weak window] in
             guard let self, let window else { return }
             self.frameAnimation = nil
@@ -2126,7 +2126,14 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         // What the window shows, the video live in it, in the anchor while macOS makes its desktop and goes there: macOS
         // shows only the anchor then (the window, on every desktop or not, was left out of the switch; recorded).
         let shownCover = ScaledContent.liveCover(of: window, into: anchor.nsWindow, page: shell.selected?.webView, still: still)
+        // The row beside the notch, which the anchor leaves out once macOS takes it into full screen (it went black for
+        // 0.3–0.4 s, recorded): the window's own row, held over it on every desktop until the window is back.
+        let rowHeld = Self.holdRow(of: window, on: screen)
         // The window out of sight meanwhile, its content where it is; shown again once it stands on the new desktop.
+        // Its pages go on drawing all the while: out of sight, WebKit took them for hidden and stopped, and the window
+        // came back see-through over the anchor's black for three frames, dim, until they had drawn again (recorded).
+        let pages = Self.pages(in: window)
+        pages.forEach { Self.setOcclusionDetection($0, false) }
         window.alphaValue = 0
         anchor.enter { [weak self, weak window, weak anchor] in
             guard let self, let window, let anchor, self.anchor === anchor else { return }
@@ -2134,6 +2141,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             guard anchor.isInFullScreen else {
                 // macOS wouldn't: Backlight's own full screen on this desktop, as before.
                 self.anchor = nil
+                rowHeld?.remove()
+                pages.forEach { Self.setOcclusionDetection($0, true) }
+                window.alphaValue = 1
+                shownCover?.removeFromSuperview()
                 self.letGo(anchor)
                 window.collectionBehavior = self.behaviorBeforeAnchor ?? [.fullScreenPrimary]
                 self.behaviorBeforeAnchor = nil
@@ -2155,9 +2166,15 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             self.onKept = { [weak self, weak window] in
                 guard let self, let window else { return }
                 window.alphaValue = 1
-                self.frameWait = FrameWait(window, frames: 2) { [weak self] in
+                // What stands in for it goes a dozen frames later: the window server shows a window that has just come to
+                // a desktop a few frames late, and taken away sooner the anchor's black showed through it (5 frames
+                // later: a dim flash; 8: none; measured on 120 Hz). A count, not an event: none tells when the window
+                // is on the screen; the cover and the window look the same, so waiting longer costs nothing seen.
+                self.frameWait = FrameWait(window, frames: 12) { [weak self] in
                     self?.frameWait = nil
                     shownCover?.removeFromSuperview()
+                    rowHeld?.remove()
+                    pages.forEach { Self.setOcclusionDetection($0, true) }
                 }
                 Debug.log("edges", "window shown on its own desktop")
             }
@@ -2180,6 +2197,38 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         }
     }
 
+    /// The pages in a window.
+    private static func pages(in window: NSWindow) -> [WKWebView] {
+        var found: [WKWebView] = []
+        func walk(_ view: NSView) {
+            for sub in view.subviews { if let web = sub as? WKWebView { found.append(web) } else { walk(sub) } }
+        }
+        if let content = window.contentView { walk(content) }
+        return found
+    }
+
+    /// Whether WebKit takes a page in a window out of sight for hidden (`_setWindowOcclusionDetectionEnabled:`).
+    private static func setOcclusionDetection(_ web: WKWebView, _ on: Bool) {
+        typealias Set = @convention(c) (AnyObject, Selector, Bool) -> Void
+        let selector = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
+        guard let method = class_getInstanceMethod(WKWebView.self, selector) else { return }
+        unsafeBitCast(method_getImplementation(method), to: Set.self)(web, selector, on)
+    }
+
+    /// The window's row beside the notch as it is now, over that row on every desktop (none without a notch).
+    private static func holdRow(of window: NSWindow, on screen: NSScreen) -> RowCover? {
+        let row = screen.safeAreaInsets.top
+        guard row > 0, let create = BrowserWindow.createImage else { return nil }
+        let frame = window.frame, top = NSScreen.screens.first?.frame.maxY ?? frame.maxY
+        let height = (row + 2).rounded(.up)
+        guard let image = create(CGRect(x: frame.minX, y: top - frame.maxY, width: frame.width, height: height), .optionIncludingWindow,
+                                 CGWindowID(window.windowNumber), [.bestResolution, .boundsIgnoreFraming])?.takeRetainedValue() else { return nil }
+        let held = RowCover(everywhere: true)
+        held.show(on: screen, row: height)
+        held.mirror(image)
+        return held
+    }
+
     private func leaveEdges(_ window: ShellWindow) {
         inTransit = true
         shell.fullScreen = false
@@ -2192,7 +2241,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             guard let self, let window else { return }
             Debug.log("edges", "shrinking back to \(NSStringFromRect(frame))")
             self.setOptions([])
-            let scaled = ScaledContent(self.root)
+            let scaled = ScaledContent(self.root, laidOutAt: window.contentRect(forFrameRect: frame).size)
             self.frameAnimation = FrameAnimation(window, to: frame, each: { scaled.follow() }) { [weak self, weak window] in
                 guard let self, let window else { return }
                 self.frameAnimation = nil
@@ -2970,8 +3019,7 @@ final class FrameAnimation: NSObject {
         let start = self.start ?? link.timestamp
         self.start = start
         let t = min(1, max(0, (now - start) / duration))
-        // Quick at first and settling in, as macOS's own window animations.
-        let eased = 1 - pow(1 - t, 3)
+        let eased = FrameAnimation.curve(t)
         func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { (a + (b - a) * eased).rounded() }
         let frame = t >= 1 ? to : NSRect(x: mix(from.minX, to.minX), y: mix(from.minY, to.minY),
                                          width: mix(from.width, to.width), height: mix(from.height, to.height))
@@ -2981,6 +3029,27 @@ final class FrameAnimation: NSObject {
         link.invalidate()
         self.link = nil
         done()
+    }
+}
+
+extension FrameAnimation {
+    /// WebKit's curve for going into and out of full screen (a cubic Bézier through 0.25,0 and 0,1): it sets off gently
+    /// and settles in long. Quick at first instead (a cubic ease-out), the first frame took 15% of the way at once, seen
+    /// as a jump (recorded). Solved for x by bisection, then y from the same parameter.
+    nonisolated static func curve(_ x: Double) -> Double {
+        guard x > 0 else { return 0 }
+        guard x < 1 else { return 1 }
+        let (x1, y1, x2, y2) = (0.25, 0.0, 0.0, 1.0)
+        func bezier(_ s: Double, _ a: Double, _ b: Double) -> Double {
+            let u = 1 - s
+            return 3 * u * u * s * a + 3 * u * s * s * b + s * s * s
+        }
+        var low = 0.0, high = 1.0, s = x
+        for _ in 0..<40 {
+            s = (low + high) / 2
+            if bezier(s, x1, x2) < x { low = s } else { high = s }
+        }
+        return bezier(s, y1, y2)
     }
 }
 
@@ -3018,16 +3087,59 @@ final class FrameWait: NSObject {
 final class ScaledContent {
     private let view: NSView
     private let base: CGSize
+    /// The size it is laid out at from the start, when given: the size it ends at.
+    private let target: CGSize?
+    private var cover: Cover?
+    private var coverGone = false
+    private var whenCoverGone: (() -> Void)?
 
     init(_ view: NSView) {
         self.view = view
         base = view.bounds.size
+        target = nil
     }
 
-    /// Drawn at the view's frame now, laid out at the old size.
+    /// Laid out once, at the size it will end at, as the change begins, and drawn at the view's frame at each step from
+    /// there: what the screen showed (a picture of the window, the video live in it) stands over it until the page has
+    /// been laid out and drawn at that size, then crossfades, while the window is still changing size. Laid out at the
+    /// end instead, the page stood scaled at its old layout for half a second after the window had stopped, and then
+    /// changed in a crossfade at rest (reported: it should follow the window as a window dragged by its corner does,
+    /// which a page that takes 0.3–0.7 s to lay itself out can't do at each frame).
+    init(_ view: NSView, laidOutAt target: CGSize) {
+        self.view = view
+        base = view.bounds.size
+        self.target = target
+        begin(target)
+    }
+
+    private func begin(_ target: CGSize) {
+        let pages = Self.pages(in: view)
+        let cover = Self.cover(of: view, pages: pages)
+        view.setBoundsSize(target)
+        cover?.frame = view.bounds
+        cover?.layoutSubtreeIfNeeded()
+        cover?.live?.tick()
+        view.needsLayout = true
+        view.layoutSubtreeIfNeeded()
+        guard let cover else { coverGone = true; return }
+        self.cover = cover
+        // Held until then (the change's own closures may let go of it first).
+        Self.uncover(cover, pages: pages, width: { web in web.frame.width }, watchdog: 1.5) {
+            self.cover = nil
+            self.coverGone = true
+            let then = self.whenCoverGone
+            self.whenCoverGone = nil
+            then?()
+        }
+    }
+
+    /// Drawn at the view's frame now, laid out at the old size (or at the size it ends at).
     func follow() {
-        guard view.bounds.size != base else { return }
-        view.setBoundsSize(base)
+        let wanted = target ?? base
+        guard view.bounds.size != wanted else { return }
+        view.setBoundsSize(wanted)
+        cover?.frame = view.bounds
+        cover?.live?.tick()
     }
 
     /// Laid out for its size again, behind what the screen shows now (a picture of the window, the video live in it) until
@@ -3035,6 +3147,17 @@ final class ScaledContent {
     /// size in a corner for a frame or two, black around it, and the video's box went dark for four or five while its
     /// layer was made again (recorded).
     func end(then: @escaping () -> Void = {}) {
+        if target != nil {
+            // Laid out at this size from the start: once what stands over it is gone.
+            if view.bounds.size != view.frame.size {
+                view.setBoundsSize(view.frame.size)
+                cover?.frame = view.bounds
+                view.needsLayout = true
+                view.layoutSubtreeIfNeeded()
+            }
+            if coverGone { then() } else { whenCoverGone = then }
+            return
+        }
         let pages = Self.pages(in: view)
         let cover = Self.cover(of: view, pages: pages)
         view.setBoundsSize(view.frame.size)
@@ -3045,18 +3168,28 @@ final class ScaledContent {
         view.needsLayout = true
         view.layoutSubtreeIfNeeded()
         guard let cover else { then(); return }
+        Self.uncover(cover, pages: pages, width: { web in web.frame.width }, watchdog: 1) { then() }
+    }
+
+    /// The cover faded once each page has been laid out at its width and drawn, and a playing video has shown a frame
+    /// at its new size (its layer is made again, dark until then: the cover went with the box still dark for three
+    /// frames, recorded), and two frames of the screen more; `then` once it is gone. `watchdog`: for a page that
+    /// doesn't draw.
+    private static func uncover(_ cover: Cover, pages: [WKWebView], width: @escaping (WKWebView) -> CGFloat, watchdog: TimeInterval, then: @escaping () -> Void) {
         var waiting = pages.count
         var done = false
         let finish = {
             guard !done else { return }
             done = true
-            Self.fade(cover) { cover.live?.stop() }
-            then()
+            // `then` once the cover is gone: a picture of the window taken while it faded had both layouts in it, the
+            // old one see-through over the new (shown in the anchor while macOS changed desktops, recorded).
+            Self.fade(cover) {
+                cover.live?.stop()
+                then()
+            }
         }
         for web in pages {
-            Self.whenShown(web, width: web.frame.width) {
-                // Then a playing video's next frame at its new size (its layer is made again, dark until then: the cover
-                // went with the box still dark for three frames, recorded), and two frames of the screen more.
+            Self.whenShown(web, width: width(web)) {
                 web.callAsyncJavaScript(Self.nextVideoFrame, arguments: [:], in: nil, in: .defaultClient) { _ in
                     MainActor.assumeIsolated {
                         guard let window = web.window else { waiting -= 1; if waiting <= 0 { finish() }; return }
@@ -3069,8 +3202,7 @@ final class ScaledContent {
             }
         }
         if pages.isEmpty { finish() }
-        // A watchdog for a page that doesn't draw.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MainActor.assumeIsolated { finish() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + watchdog) { MainActor.assumeIsolated { finish() } }
     }
 
     /// A picture of `window` over its content, and `page`'s video live in it where it is: what stands there for a moment

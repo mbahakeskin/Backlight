@@ -61,11 +61,18 @@ final class PageFullScreen: NSObject {
     }
     @objc func _webViewDidEnterFullscreen(_ view: NSView) {
         note("did enter", view)
+        heldPage = view
+        // Begun at once (Lead): in once that has gone (handed over before, a press taking the video out came while it
+        // stood, and the two crossed: recorded).
+        if lead == nil { transitioning = false }
         // Out of sight now, behind the page's full screen: the frame it shows stays (and is taken again on the way out).
         stillLive?.stop()
         stillLive = nil
     }
-    @objc func _webViewWillExitFullscreen(_ view: NSView) { note("will exit", view) }
+    @objc func _webViewWillExitFullscreen(_ view: NSView) {
+        note("will exit", view)
+        transitioning = true
+    }
     @objc func _webViewDidExitFullscreen(_ view: NSView) {
         PageFullScreen.active = false
         if let (web, adjusted) = insetsAdjusted, web === view {
@@ -75,6 +82,10 @@ final class PageFullScreen: NSObject {
         if returning == nil { forget() }
         note("did exit", view)
         Windows.all.forEach { $0.pageLeftFullScreen() }
+        heldPage = view
+        // Coming out in place, the page is still settling under what covers it: keys wait for that (uncoverWhenSettled).
+        // Handed to it now, YouTube let a press asking to go in again drop (recorded).
+        if returning == nil { transitioning = false }
     }
 
     // MARK: - WebKit's controller and window
@@ -89,6 +100,7 @@ final class PageFullScreen: NSObject {
         guard !installed else { return }
         installed = true
         installGlobeF()
+        installHold()
         guard let controllerClass = NSClassFromString("WKFullScreenWindowController"),
               let windowClass = NSClassFromString("WebCoreFullScreenWindow") else { return }
 
@@ -99,6 +111,17 @@ final class PageFullScreen: NSObject {
             let wrapper: @convention(block) (AnyObject, UnsafeMutableRawPointer?) -> Void = { controller, handler in
                 MainActor.assumeIsolated { shared.measure(for: controller) }
                 original(controller, enter, handler)
+            }
+            method_setImplementation(method, imp_implementationWithBlock(wrapper))
+        }
+
+        // Coming out begins here, as the page asks (the delegate hears of it a moment later): keys held from now.
+        let exit = NSSelectorFromString("exitFullScreen:")
+        if let method = class_getInstanceMethod(controllerClass, exit) {
+            let original = unsafeBitCast(method_getImplementation(method), to: Enter.self)
+            let wrapper: @convention(block) (AnyObject, UnsafeMutableRawPointer?) -> Void = { controller, handler in
+                MainActor.assumeIsolated { shared.transitioning = true }
+                original(controller, exit, handler)
             }
             method_setImplementation(method, imp_implementationWithBlock(wrapper))
         }
@@ -228,6 +251,92 @@ final class PageFullScreen: NSObject {
     /// fn F (the Globe key and F) is Backlight's full screen, the window's, never the page's: macOS took the window
     /// into full screen and the key went on to the page as an F, which YouTube takes as its own full-screen key, so
     /// both went in and out together (reported). With a page in its own full screen in front, fn F takes it out.
+    // MARK: - Keys pressed while the page goes in or comes out
+
+    /// Going in (from WebKit's `enterFullScreen:` to the page's being in) or coming out (from the page's leaving to its
+    /// being out): the page's keys meanwhile are held and handed to it once it is there. A page asked to go in or out
+    /// while it is on its way did nothing (pressed twice quickly, f left the video in full screen; pressed again as
+    /// it came out, it stayed out: reported as odd behaviour on quick presses, recorded).
+    private var transitioning = false {
+        didSet { if !transitioning, oldValue { replayHeld() } }
+    }
+    private var held: [NSEvent] = []
+    /// The page the held keys are for.
+    private weak var heldPage: NSView?
+    private var stateWatch: NSKeyValueObservation?
+
+    private static func installHold() {
+        _ = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { event in
+            let kept = MainActor.assumeIsolated { () -> Bool in
+                let shared = PageFullScreen.shared
+                guard shared.transitioning, !event.modifierFlags.contains(.command),
+                      event.window is ShellWindow || event.window?.className == "WebCoreFullScreenWindow" else { return false }
+                if shared.held.count < 16 { shared.held.append(event) }
+                Debug.log("fullscreen", "key \(event.keyCode) \(event.type == .keyDown ? "down" : "up") held while the page changes")
+                return true
+            }
+            return kept ? nil : event
+        }
+    }
+
+    private func replayHeld() {
+        guard !held.isEmpty else { return }
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                let shared = PageFullScreen.shared
+                guard !shared.transitioning else { return }
+                // Once WebKit has the page in or out itself: told the page is out, WebKit is still on its way out a
+                // moment longer, and the page's asking to go in again then was dropped (recorded).
+                if let web = shared.heldPage as? WKWebView, web.fullscreenState == .enteringFullscreen || web.fullscreenState == .exitingFullscreen {
+                    Debug.log("fullscreen", "held keys wait for WebKit (state \(web.fullscreenState.rawValue))")
+                    shared.stateWatch = web.observe(\.fullscreenState, options: [.new]) { web, _ in
+                        MainActor.assumeIsolated {
+                            guard web.fullscreenState != .enteringFullscreen, web.fullscreenState != .exitingFullscreen else { return }
+                            PageFullScreen.shared.stateWatch = nil
+                            PageFullScreen.shared.replayHeld()
+                        }
+                    }
+                    return
+                }
+                // One press at a time (down to its up): two at once, the second asked the page to go in again while
+                // it was going in, and was lost (recorded). The rest once the page has heard this one and, if it
+                // goes in or out for it, once that is over.
+                var events: [NSEvent] = []
+                var pressed: UInt16?
+                while !shared.held.isEmpty {
+                    let event = shared.held.removeFirst()
+                    events.append(event)
+                    if event.type == .keyDown, pressed == nil { pressed = event.keyCode }
+                    if event.type == .keyUp, event.keyCode == pressed { break }
+                }
+                defer {
+                    if !shared.held.isEmpty, let web = shared.heldPage as? WKWebView {
+                        web.evaluateJavaScript("0") { _, _ in
+                            MainActor.assumeIsolated { if !PageFullScreen.shared.transitioning { PageFullScreen.shared.replayHeld() } }
+                        }
+                    }
+                }
+                for event in events {
+                    // To the page's own window now (WebKit's, in; Backlight's, out): just out, the key window is still
+                    // WebKit's, on its way out, and the key went nowhere.
+                    let page = shared.heldPage
+                    if let page, let window = page.window, !window.isKeyWindow { window.makeKey() }
+                    if let page, let window = page.window, !((window.firstResponder as? NSView)?.isDescendant(of: page) ?? false) {
+                        window.makeFirstResponder(page)
+                    }
+                    guard let window = page?.window ?? NSApp.keyWindow,
+                          let again = NSEvent.keyEvent(with: event.type, location: .zero, modifierFlags: event.modifierFlags,
+                                                       timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                       context: nil, characters: event.characters ?? "",
+                                                       charactersIgnoringModifiers: event.charactersIgnoringModifiers ?? "",
+                                                       isARepeat: event.isARepeat, keyCode: event.keyCode) else { continue }
+                    Debug.log("fullscreen", "key \(event.keyCode) \(event.type == .keyDown ? "down" : "up") handed to the page now, to \(window.firstResponder.map { String(describing: type(of: $0)) } ?? "none") in \(type(of: window))")
+                    NSApp.sendEvent(again)
+                }
+            }
+        }
+    }
+
     private static func installGlobeF() {
         _ = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let flags = event.modifierFlags.intersection([.function, .command, .control, .option, .shift])
@@ -301,6 +410,20 @@ final class PageFullScreen: NSObject {
     private var stillView: NSImageView?
 
     private func measure(for controller: AnyObject) {
+        // Asked again on the way in (the page asking for full screen once more while it goes in): measured then, the page
+        // was half in already, and the video's box was put at the wrong place (recorded).
+        if transitioning, fullWindow == nil, shot?.controller == ObjectIdentifier(controller), placeholder != nil {
+            Debug.log("fullscreen", "asked again on the way in: as measured")
+            return
+        }
+        transitioning = true
+        // A new time in: what the last one left (still fading out) is not this one's.
+        cycle += 1
+        stillLive?.stop()
+        stillLive = nil
+        stillView?.removeFromSuperview()
+        stillView = nil
+        stillPicture = nil
         let key = ObjectIdentifier(controller)
         shot = Shot(controller: key)
         guard let object = controller as? NSObject, let web = Self.webView(of: object), let window = web.window else {
@@ -390,6 +513,8 @@ final class PageFullScreen: NSObject {
     }
     private var stillLive: LiveVideo?
     private var stillPicture: CALayer?
+    /// Counts the times in, so that what is left of one is not taken for the next.
+    private var cycle = 0
 
     /// Going in begun at once (Lead), until WebKit's window stands where it does.
     private var lead: Lead?
@@ -409,6 +534,7 @@ final class PageFullScreen: NSObject {
     private func dropLead() {
         lead?.fade()
         lead = nil
+        if fullWindow == nil { transitioning = false }
     }
 
     /// The rectangle the animation starts from: the video's picture, when it is in the element going full screen.
@@ -582,10 +708,14 @@ final class PageFullScreen: NSObject {
             guard !done else { return }
             done = true
             Debug.log("fullscreen", "page settled: \(said)")
+            self.transitioning = false
+            // Only what was this time's: keys held meanwhile may have taken the page in again already.
+            let this = self.cycle
+            let live = self.liveVideo
+            self.liveVideo = nil
             Self.fadeAway(cover) {
-                self.liveVideo?.stop()
-                self.liveVideo = nil
-                self.forget()
+                live?.stop()
+                if self.cycle == this { self.forget() }
             }
         }
         Self.whenSettled(web) { uncover($0) }
@@ -652,6 +782,7 @@ final class PageFullScreen: NSObject {
                 if let lead, lead === self.lead, let window = self.fullWindow {
                     lead.handOver(to: window) { [weak self] in
                         if self?.lead === lead { self?.lead = nil }
+                        self?.transitioning = false
                         Debug.log("fullscreen", "begun at once: WebKit's window shown")
                     }
                 }

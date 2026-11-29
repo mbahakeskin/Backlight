@@ -109,6 +109,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     private var topBar: NSHostingView<TopBarView>!
     /// The time, beside the notch, while full screen hides the menu bar.
     private let clock = ClockHost(rootView: MenuBarClock())
+    /// The clock's own window, over this one (ClockPanel).
+    private let clockPanel = ClockPanel()
     private var omnibox: NSHostingView<OmniboxView>?
     private var panelHost: NSHostingView<PanelView>?
     private var toastView: ToastHost?
@@ -248,7 +250,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         clock.sizingOptions = []
         clock.safeAreaRegions = []
         clock.alphaValue = 0
-        root.addSubview(clock)
+        clock.autoresizingMask = [.width, .height]
+        clockPanel.contentView = clock
+        window.addChildWindow(clockPanel, ordered: .above)
+        clockPanel.level = ClockPanel.over
     }
 
     /// `solid`: the panel is the one that takes a click on any part of it, a part that draws nothing included
@@ -340,7 +345,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         let findFrame = NSRect(x: pageFrame.maxX - findSize.width - 12, y: findCeiling - findSize.height - 12,
                                width: findSize.width, height: findSize.height)
         let clockWidth: CGFloat = 64
-        clock.frame = NSRect(x: bounds.maxX - clockWidth - 10, y: bounds.maxY - strip, width: clockWidth, height: strip)
+        clockRect = NSRect(x: bounds.maxX - clockWidth - 10, y: bounds.maxY - strip, width: clockWidth, height: strip)
+        placeClock()
         let change = {
             // Not while the window goes between its frames and desktops: shown at once as it began to grow, it came in
             // through the crossfade of the page's two layouts, and coming out it stood in a strip of no height at the
@@ -390,11 +396,20 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 
     private var edgeToEdge: Bool { (window as? ShellWindow)?.edgeToEdge == true }
 
+    /// Where the clock stands in the window's root view; its window is put there on the screen.
+    private var clockRect = NSRect.zero
+    private func placeClock() {
+        guard let window, clockRect.width > 0 else { return }
+        let onScreen = window.convertToScreen(root.convert(clockRect, to: nil))
+        if clockPanel.frame != onScreen { clockPanel.setFrame(onScreen, display: false) }
+    }
+
     /// Full screen has settled on its own desktop: the clock may show.
     private var clockSettled = false
     private func showClock() {
         clockSettled = true
         guard edgeToEdge, !shell.topBarOut, !inTransit else { return }
+        placeClock()
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.25
             clock.animator().alphaValue = 1
@@ -2739,6 +2754,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     }
 
     func windowWillClose(_ notification: Notification) {
+        window?.removeChildWindow(clockPanel)
+        clockPanel.orderOut(nil)
         hideRowCover()
         rowCover.remove()
         if edgeToEdge { setOptions([]) }
@@ -2814,6 +2831,13 @@ final class ShellWindow: NSWindow {
         }
     }
 
+    /// AppKit gives a child window its parent's level whenever the parent's changes: the clock's window (ClockPanel)
+    /// is put back over the strip that covers the menu bar's row (RowCover, at the status bar's level), where the
+    /// Dock out took it under the strip, the clock gone (measured).
+    override var level: NSWindow.Level {
+        didSet { childWindows?.forEach { if let clock = $0 as? ClockPanel { clock.level = ClockPanel.over } } }
+    }
+
     // Without a title bar a window would no longer take the keyboard.
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
@@ -2853,20 +2877,19 @@ struct MenuBarClock: View {
             .monospacedDigit()
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            // Blurred from the page under it only: glass looked at what is behind the window, which on the desktop of
-            // Backlight's full screen is macOS's hidden menu bar, black, and the capsule stood black on the screen (a
-            // picture of the screen showed it grey: reported with a photo of the screen).
-            .background(WithinWindowBlur().clipShape(Capsule()))
+            // Glass of what is under the clock's own window (ClockPanel): the page, or with the Dock touched the strip
+            // showing the page's row (RowCover), the same either way.
+            .background(BehindWindowBlur().clipShape(Capsule()))
             .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
     }
 }
 
-/// A blur of what the window itself shows under the view, nothing behind the window.
-struct WithinWindowBlur: NSViewRepresentable {
+/// A blur of what is behind the clock's window.
+struct BehindWindowBlur: NSViewRepresentable {
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
-        view.blendingMode = .withinWindow
+        view.blendingMode = .behindWindow
         view.material = .hudWindow
         view.state = .active
         return view
@@ -2984,6 +3007,33 @@ final class ClickShield: NSView {
 
 final class ClockHost: NSHostingView<MenuBarClock> {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+/// The full-screen clock in a window of its own, a child of the browser's, over it and over the strip that stands
+/// over the menu bar's row while the Dock is out (RowCover). In the browser's window, its glass looked at what is
+/// behind that window, macOS's hidden menu bar, black (reported with a photo of the screen); a blur of the window's own
+/// page was plain at rest, but the strip, a picture of the row, showed it frosted with the Dock touched (reported with
+/// photos). Here the glass is of what is under it on the screen, the page or the strip, live, and the picture of the
+/// row leaves it out.
+final class ClockPanel: NSPanel {
+    static let over = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+
+    init() {
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        level = Self.over
+        backgroundColor = .clear
+        isOpaque = false
+        hasShadow = false
+        ignoresMouseEvents = true
+        hidesOnDeactivate = false
+        isReleasedWhenClosed = false
+        isExcludedFromWindowsMenu = true
+        animationBehavior = .none
+        collectionBehavior = [.fullScreenAuxiliary, .transient, .ignoresCycle]
+    }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
 }
 
 /// Shows a message but lets every click through to what is under it. It

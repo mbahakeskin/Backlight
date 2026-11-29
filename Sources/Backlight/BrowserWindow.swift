@@ -3053,6 +3053,23 @@ extension FrameAnimation {
     }
 }
 
+/// A FrameWait that holds itself until it is over (nothing else to keep it).
+@MainActor
+final class FrameWaitHolder {
+    private var wait: FrameWait?
+    private var me: FrameWaitHolder?
+    @discardableResult
+    init(_ window: NSWindow?, frames: Int, then: @escaping () -> Void) {
+        guard let window else { then(); return }
+        me = self
+        wait = FrameWait(window, frames: frames) { [weak self] in
+            then()
+            self?.wait = nil
+            self?.me = nil
+        }
+    }
+}
+
 /// `then` after the screen has drawn `frames` more frames of a window's display (its display link).
 @MainActor
 final class FrameWait: NSObject {
@@ -3183,10 +3200,11 @@ final class ScaledContent {
             done = true
             // `then` once the cover is gone: a picture of the window taken while it faded had both layouts in it, the
             // old one see-through over the new (shown in the anchor while macOS changed desktops, recorded).
-            Self.fade(cover) {
+            let done = {
                 cover.live?.stop()
                 then()
             }
+            if !Self.glide(cover, pages: pages, then: done) { Self.fade(cover, then: done) }
         }
         for web in pages {
             Self.whenShown(web, width: width(web)) {
@@ -3275,6 +3293,10 @@ final class ScaledContent {
     private final class Cover: NSView {
         var live: LiveVideo?
         var waits: [FrameWait] = []
+        /// The picture of the window, and the video's box over it.
+        var picture: CALayer?
+        weak var box: NSView?
+        var glide: Glide?
     }
 
     private static func cover(of view: NSView, pages: [WKWebView]) -> Cover? {
@@ -3285,9 +3307,14 @@ final class ScaledContent {
         let cover = Cover(frame: view.bounds)
         cover.autoresizesSubviews = true
         cover.wantsLayer = true
-        cover.layer?.contents = image
-        cover.layer?.contentsGravity = .resize
         cover.autoresizingMask = [.width, .height]
+        let picture = CALayer()
+        picture.frame = cover.bounds
+        picture.contents = image
+        picture.contentsGravity = .resize
+        picture.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+        cover.layer?.addSublayer(picture)
+        cover.picture = picture
         view.addSubview(cover, positioned: .above, relativeTo: nil)
         // The video where it shows now (its layer, as WebKit hands it over, in the window's coordinates).
         for web in pages {
@@ -3297,10 +3324,97 @@ final class ScaledContent {
             box.wantsLayer = true
             box.layer?.backgroundColor = NSColor.black.cgColor
             cover.addSubview(box)
+            cover.box = box
             cover.live = LiveVideo(web, in: box, keepsSize: true)
             break
         }
         return cover
+    }
+
+    /// The video in the cover moved from where it was to where the page has it now, the rest of the cover (its picture
+    /// of the window) fading meanwhile, and the cover gone once the video stands over the page's own: crossfaded as a
+    /// whole, the two videos showed see-through over each other in two places, the page's laid out anew beside the
+    /// sidebar (recorded). False when there is no video to move.
+    private static func glide(_ cover: Cover, pages: [WKWebView], then: @escaping () -> Void) -> Bool {
+        guard let box = cover.box, let view = cover.superview, let root = view.layer,
+              let web = pages.first(where: { LiveVideo.videoRect(in: $0) != nil }), let layer = web.layer,
+              let rect = LiveVideo.videoRect(in: web), let picture = cover.picture else { return false }
+        _ = rect
+        // Where the page has its video, asked again at each step: YouTube lays itself out twice, the video larger and
+        // then smaller (the box went to the first and the page's own showed smaller under it, recorded).
+        let to = { [weak cover, weak view, weak web] () -> NSRect? in
+            guard let cover, let view, let web, let layer = web.layer, let root = view.layer, let rect = LiveVideo.videoRect(in: web) else { return nil }
+            return cover.convert(layer.convert(rect, to: root), from: view)
+        }
+        _ = layer
+        let from = box.frame
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        fade.duration = 0.25
+        picture.add(fade, forKey: "fade")
+        picture.opacity = 0
+        CATransaction.commit()
+        cover.glide = Glide(box, from: from, to: to, live: cover.live) {
+            cover.removeFromSuperview()
+            then()
+        }
+        return true
+    }
+
+    /// A view's frame moved by the screen's frames (its display link), the live video in it following each step.
+    @MainActor
+    final class Glide: NSObject {
+        private let view: NSView
+        private let from: NSRect
+        private let to: () -> NSRect?
+        private var last: NSRect
+        private var still = 0
+        private var after = 0
+        private weak var live: LiveVideo?
+        private let done: () -> Void
+        private var link: CADisplayLink?
+        private var start: CFTimeInterval?
+
+        init(_ view: NSView, from: NSRect, to: @escaping () -> NSRect?, live: LiveVideo?, then done: @escaping () -> Void) {
+            last = from
+            self.view = view
+            self.from = from
+            self.to = to
+            self.live = live
+            self.done = done
+            super.init()
+            let link = view.displayLink(target: self, selector: #selector(step(_:)))
+            link.add(to: .main, forMode: .common)
+            self.link = link
+        }
+
+        @objc private func step(_ link: CADisplayLink) {
+            let start = self.start ?? link.timestamp
+            self.start = start
+            let t = min(1, max(0, (link.targetTimestamp - start) / 0.25))
+            let e = FrameAnimation.curve(t)
+            let to = self.to() ?? last
+            still = to.equalTo(last) ? still + 1 : 0
+            last = to
+            func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * e }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            view.frame = t >= 1 ? to : NSRect(x: mix(from.minX, to.minX), y: mix(from.minY, to.minY),
+                                             width: mix(from.width, to.width), height: mix(from.height, to.height))
+            CATransaction.commit()
+            live?.tick()
+            guard t >= 1 else { return }
+            // Over once the page has kept its video in one place for a few frames (half a second at most after).
+            after += 1
+            guard still >= 6 || after >= 30 else { return }
+            link.invalidate()
+            self.link = nil
+            // Once the screen has drawn it there: the page's own video stands under it, the same frame.
+            _ = FrameWaitHolder(view.window, frames: 2, then: done)
+        }
     }
 
     private static func fade(_ view: NSView, then: @escaping () -> Void = {}) {

@@ -23,14 +23,63 @@ enum Motion {
     static let afterMenuBar: TimeInterval = 0.5
 }
 
+/// How the bars' controls sit on their glass (Settings › General › Controls): as they were, plain on the bar; in
+/// groups on capsules of Apple's glass, as Finder's toolbar has them (asked for: next to macOS's own, the bars looked
+/// touched up); the same on its clear glass; or each button on glass of its own.
+enum ControlGlass: String, CaseIterable {
+    case plain, capsules, clear, each
+    static let key = "design.controls"
+    var title: String {
+        switch self {
+        case .plain: "Plain on the bar"
+        case .capsules: "In glass capsules, as Finder"
+        case .clear: "In clear glass capsules"
+        case .each: "Each button on glass"
+        }
+    }
+}
+
+/// A group of the bars' buttons (back and forward, the site's tools): on a capsule of glass when the controls are.
+struct BarGroup: ViewModifier {
+    @AppStorage(ControlGlass.key) private var style = ControlGlass.plain.rawValue
+
+    func body(content: Content) -> some View {
+        switch ControlGlass(rawValue: style) ?? .plain {
+        case .capsules: content.padding(.horizontal, 3).glassEffect(.regular.interactive(), in: .capsule)
+        case .clear: content.padding(.horizontal, 3).glassEffect(.clear.interactive(), in: .capsule)
+        case .plain, .each: content
+        }
+    }
+}
+
+/// The address field's ground: a faint fill, or glass with the controls.
+struct BarField: ViewModifier {
+    var fill: Double
+    @AppStorage(ControlGlass.key) private var style = ControlGlass.plain.rawValue
+
+    func body(content: Content) -> some View {
+        switch ControlGlass(rawValue: style) ?? .plain {
+        case .plain: content.background(Capsule().fill(Color.primary.opacity(fill)))
+        case .capsules, .each: content.glassEffect(.regular.interactive(), in: .capsule)
+        case .clear: content.glassEffect(.clear.interactive(), in: .capsule)
+        }
+    }
+}
+
+extension View {
+    func barGroup() -> some View { modifier(BarGroup()) }
+    func barField(_ fill: Double) -> some View { modifier(BarField(fill: fill)) }
+}
+
 /// A small icon button for the bars.
 struct IconButton: View {
     let symbol: String
     var enabled = true
     let action: () -> Void
+    @AppStorage(ControlGlass.key) private var style = ControlGlass.plain.rawValue
 
     var body: some View {
-        Button(action: action) {
+        let button = Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 13, weight: .medium))
                 .frame(width: 28, height: 28)
@@ -38,7 +87,11 @@ struct IconButton: View {
         }
         .buttonStyle(.borderless)
         .disabled(!enabled)
-        .hoverPlate(enabled)
+        if style == ControlGlass.each.rawValue {
+            button.glassEffect(.regular.interactive(), in: .circle)
+        } else {
+            button.hoverPlate(enabled)
+        }
     }
 }
 

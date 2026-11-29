@@ -51,12 +51,15 @@ struct TopBarView: View {
                     } else {
                         Color.clear.frame(width: 68, height: 1)
                     }
-                    IconButton(symbol: "chevron.left", enabled: tab?.canGoBack ?? false) { window.goBack(nil) }
-                    IconButton(symbol: "chevron.right", enabled: tab?.canGoForward ?? false) { window.goForward(nil) }
+                    HStack(spacing: 0) {
+                        IconButton(symbol: "chevron.left", enabled: tab?.canGoBack ?? false) { window.goBack(nil) }
+                        IconButton(symbol: "chevron.right", enabled: tab?.canGoForward ?? false) { window.goForward(nil) }
+                    }
+                    .barGroup()
                     Spacer(minLength: 12)
                     address.frame(maxWidth: 640)
                     Spacer(minLength: 12)
-                    SiteTools(shell: shell, window: window)
+                    HStack(spacing: 0) { SiteTools(shell: shell, window: window) }.barGroup()
                 }
                 .padding(.horizontal, 6)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -122,7 +125,7 @@ struct TopBarView: View {
                 TranslateButton(tab: tab, window: window)
                 reload
             }
-            .background(Capsule().fill(Color.primary.opacity(0.05)))
+            .barField(0.05)
         }
     }
 }
@@ -237,7 +240,7 @@ struct SiteField: View {
             IconButton(symbol: tab?.isLoading == true ? "xmark" : "arrow.clockwise", enabled: tab?.url != nil) { window.reload(nil) }
                 .help(tab?.isLoading == true ? "Stop Loading" : "Reload This Page (⌘R)")
         }
-        .background(Capsule().fill(Color.primary.opacity(0.06)))
+        .barField(0.06)
     }
 }
 

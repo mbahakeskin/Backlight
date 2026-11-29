@@ -121,8 +121,11 @@ struct SidebarView: View {
             } else {
                 Color.clear.frame(width: 64, height: 1)
             }
-            IconButton(symbol: "chevron.left", enabled: tab?.canGoBack ?? false) { window.goBack(nil) }
-            IconButton(symbol: "chevron.right", enabled: tab?.canGoForward ?? false) { window.goForward(nil) }
+            HStack(spacing: 0) {
+                IconButton(symbol: "chevron.left", enabled: tab?.canGoBack ?? false) { window.goBack(nil) }
+                IconButton(symbol: "chevron.right", enabled: tab?.canGoForward ?? false) { window.goForward(nil) }
+            }
+            .barGroup()
             Spacer()
             pinButton
         }
@@ -136,10 +139,13 @@ struct SidebarView: View {
         SiteField(shell: shell, window: window)
             .padding(.vertical, 2)
         HStack(spacing: 2) {
-            newTabButtons
+            HStack(spacing: 0) { newTabButtons }.barGroup()
             Spacer(minLength: 4)
             // The extensions are in the Extensions menu (ExtensionsMenu).
-            SiteTools(shell: shell, window: window, downloadsEdge: .trailing, extensions: false)
+            HStack(spacing: 0) {
+                SiteTools(shell: shell, window: window, downloadsEdge: .trailing, extensions: false)
+            }
+            .barGroup()
         }
         .padding(.horizontal, 4)
     }

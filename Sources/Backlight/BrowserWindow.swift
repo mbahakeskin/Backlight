@@ -2906,6 +2906,7 @@ final class GrabFrame: NSView {
     private func show(_ side: Side?) {
         guard side != shown else { return }
         shown = side
+        Debug.log("grab", "\(side.map { "\($0)" } ?? "none") (allowed \(allowed.map { "\($0)" }.sorted()))")
         CATransaction.begin()
         CATransaction.setAnimationDuration(0.15)
         if let side {

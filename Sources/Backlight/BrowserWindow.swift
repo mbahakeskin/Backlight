@@ -3590,7 +3590,9 @@ final class DesktopSlide {
         // A test copy without the permission takes the picture from a file (a debug default), to see the slide.
         if Debug.enabled, let path = UserDefaults.standard.string(forKey: "edges.pictureFile"),
            let image = NSImage(contentsOfFile: path)?.cgImage(forProposedRect: nil, context: nil, hints: nil) { return image }
-        guard CGPreflightScreenCaptureAccess(), let create = BrowserWindow.createImage else { return nil }
+        let allowed = CGPreflightScreenCaptureAccess()
+        Debug.log("edges", "picture of the desktop: \(allowed ? "allowed" : "not allowed (no permission to record the screen)")")
+        guard allowed, let create = BrowserWindow.createImage else { return nil }
         let frame = screen.frame, top = NSScreen.screens.first?.frame.maxY ?? frame.maxY
         return create(CGRect(x: frame.minX, y: top - frame.maxY, width: frame.width, height: frame.height), .optionOnScreenBelowWindow,
                       CGWindowID(window.windowNumber), [.bestResolution, .boundsIgnoreFraming])?.takeRetainedValue()

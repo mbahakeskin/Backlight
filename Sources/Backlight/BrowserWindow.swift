@@ -2158,6 +2158,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             // `moveToActiveSpace` left on, the window followed to whatever desktop was shown when it next came
             // to the front (a permission dialog took macOS to the first desktop, and the window went with it).
             window.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
+            // No animation of its own while it stands there: coming back to its desktop from another, macOS showed it a
+            // few frames late, faded in, and the row beside the notch (which the anchor doesn't cover) was black
+            // meanwhile, every time; without, half the time (12 returns, recorded).
+            window.animationBehavior = .none
             self.joiningAnchor = true
             self.setOptions(BrowserWindow.hiddenOptions)
             // The content back in the window once the window stands on the anchor's desktop (unseen): moved back as it
@@ -2244,6 +2248,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             waiting -= 1
             guard waiting <= 0, let self, let window else { return }
             window.edgeToEdge = false
+            window.animationBehavior = .default
             window.collectionBehavior = self.behaviorBeforeAnchor ?? [.fullScreenPrimary]
             self.behaviorBeforeAnchor = nil
             self.inTransit = false

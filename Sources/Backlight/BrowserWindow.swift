@@ -1,5 +1,4 @@
 import AppKit
-import CoreImage
 import Observation
 import SwiftUI
 import WebKit
@@ -109,8 +108,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     private var sidebar: NSHostingView<SidebarView>!
     private var topBar: NSHostingView<TopBarView>!
     /// The time, beside the notch, while full screen hides the menu bar.
-    private let clockBackdrop = ClockBackdrop()
-    private lazy var clock = ClockHost(rootView: MenuBarClock(backdrop: clockBackdrop))
+    private let clock = ClockHost(rootView: MenuBarClock())
     private var omnibox: NSHostingView<OmniboxView>?
     private var panelHost: NSHostingView<PanelView>?
     private var toastView: ToastHost?
@@ -397,43 +395,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     private func showClock() {
         clockSettled = true
         guard edgeToEdge, !shell.topBarOut, !inTransit else { return }
-        startClockBackdrop()
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.25
             clock.animator().alphaValue = 1
-        }
-    }
-
-    /// The page under the clock, blurred, as the clock's glass (ClockBackdrop): taken again a few times a second while the
-    /// clock shows. A timer, not an event: nothing tells when the page's pixels under it change (a heuristic; measured on a
-    /// still page with fn F, the app's CPU 0.65 % with it, 0.30 % without; unchanged pictures are not drawn again).
-    private var clockBackdropTimer: Timer?
-    private func startClockBackdrop() {
-        guard clockBackdropTimer == nil else { return }
-        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshClockBackdrop() }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        clockBackdropTimer = timer
-        refreshClockBackdrop()
-    }
-    private func refreshClockBackdrop() {
-        guard clock.alphaValue > 0.01, edgeToEdge, let window, window.occlusionState.contains(.visible),
-              let web = shell.selected?.webView, web.window === window else {
-            if !(edgeToEdge && clockSettled) { clockBackdropTimer?.invalidate(); clockBackdropTimer = nil }
-            return
-        }
-        let inWeb = web.convert(clock.frame, from: clock.superview).intersection(web.bounds)
-        guard !inWeb.isEmpty else { return }
-        let config = WKSnapshotConfiguration()
-        config.rect = inWeb
-        config.afterScreenUpdates = false
-        let size = clock.frame.size
-        web.takeSnapshot(with: config) { [weak self] image, _ in
-            MainActor.assumeIsolated {
-                guard let self, let image else { return }
-                self.clockBackdrop.set(image, size: size)
-            }
         }
     }
 
@@ -2883,86 +2847,31 @@ final class ShellWindow: NSWindow {
 
 /// The clock that stands in for the menu bar's while full screen hides it.
 struct MenuBarClock: View {
-    let backdrop: ClockBackdrop
-
     var body: some View {
         Text(Minute.shared.now, format: .dateTime.hour().minute())
             .font(.system(size: 13, weight: .medium))
             .monospacedDigit()
-            // Dark on a light page, light on a dark one, as macOS's menu bar does.
-            .foregroundStyle(backdrop.light ? Color.black.opacity(0.82) : Color.white)
-            .shadow(color: backdrop.light ? .white.opacity(0.4) : .black.opacity(0.35), radius: 1, y: 0.5)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            // The page under it, blurred, as glass: macOS's own glass looked at what is behind the window, which on the
-            // desktop of Backlight's full screen is macOS's hidden menu bar, black, and the capsule stood black on the
-            // screen while a picture of it showed it grey (reported with photos of the screen).
-            .background {
-                GeometryReader { box in
-                    let at = box.frame(in: .named("clock"))
-                    ZStack {
-                        if let image = backdrop.image {
-                            Image(nsImage: image)
-                                .resizable()
-                                .frame(width: backdrop.size.width, height: backdrop.size.height)
-                                .offset(x: -at.minX, y: -at.minY)
-                                .frame(width: box.size.width, height: box.size.height, alignment: .topLeading)
-                        } else {
-                            Color.gray.opacity(0.35)
-                        }
-                        // A tint for the time to read on any page, light from the top as glass is.
-                        LinearGradient(colors: [.white.opacity(0.16), .black.opacity(0.10)], startPoint: .top, endPoint: .bottom)
-                    }
-                    .clipShape(Capsule())
-                }
-            }
-            .overlay(
-                Capsule().strokeBorder(
-                    LinearGradient(colors: [.white.opacity(0.55), .white.opacity(0.12), .white.opacity(0.28)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing),
-                    lineWidth: 0.8)
-            )
-            .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
+            // Blurred from the page under it only: glass looked at what is behind the window, which on the desktop of
+            // Backlight's full screen is macOS's hidden menu bar, black, and the capsule stood black on the screen (a
+            // picture of the screen showed it grey: reported with a photo of the screen).
+            .background(WithinWindowBlur().clipShape(Capsule()))
+            .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-            .coordinateSpace(name: "clock")
     }
 }
 
-/// The page under the clock, blurred and lit as glass, for MenuBarClock.
-@MainActor
-@Observable
-final class ClockBackdrop {
-    private(set) var image: NSImage?
-    /// The size of the clock's view, which the picture covers.
-    private(set) var size = CGSize.zero
-    /// The page under the clock is light: the time is drawn dark.
-    private(set) var light = false
-    @ObservationIgnored private var last: Data?
-    @ObservationIgnored private let context = CIContext(options: [.cacheIntermediates: false])
-
-    func set(_ picture: NSImage, size: CGSize) {
-        guard let cg = picture.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
-        // The same pixels as last time (most of the time: the page under the clock stands still): nothing to draw again.
-        let pixels = cg.dataProvider?.data as Data?
-        if let pixels, pixels == last, size == self.size { return }
-        last = pixels
-        let input = CIImage(cgImage: cg)
-        let scale = CGFloat(cg.width) / max(size.width, 1)
-        let blurred = input.clampedToExtent()
-            .applyingGaussianBlur(sigma: 5 * scale)
-            .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.5, kCIInputBrightnessKey: 0.04])
-            .cropped(to: input.extent)
-        guard let out = context.createCGImage(blurred, from: input.extent) else { return }
-        image = NSImage(cgImage: out, size: size)
-        self.size = size
-        // The picture's mean brightness, for the colour of the time (with a margin, so it does not flicker between).
-        var mean = [UInt8](repeating: 0, count: 4)
-        let average = blurred.applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: input.extent)])
-        context.render(average, toBitmap: &mean, rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
-                       format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
-        let luma = (0.2126 * Double(mean[0]) + 0.7152 * Double(mean[1]) + 0.0722 * Double(mean[2])) / 255
-        if luma > 0.62 { light = true } else if luma < 0.5 { light = false }
+/// A blur of what the window itself shows under the view, nothing behind the window.
+struct WithinWindowBlur: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.blendingMode = .withinWindow
+        view.material = .hudWindow
+        view.state = .active
+        return view
     }
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
 }
 
 /// The time to the minute, for the clocks, moved on at each minute's start. It took the place of SwiftUI's

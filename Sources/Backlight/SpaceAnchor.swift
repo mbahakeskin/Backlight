@@ -95,7 +95,79 @@ final class SpaceAnchor: NSObject, NSWindowDelegate {
     // Its own way in and out: it already stands over the whole screen (the browser's window grew there first, or will
     // shrink from there), so there is nothing to animate, and macOS changes desktops at once rather than sliding them.
     func customWindowsToEnterFullScreen(for window: NSWindow) -> [NSWindow]? { [window] }
-    func customWindowsToExitFullScreen(for window: NSWindow) -> [NSWindow]? { [window] }
+    func customWindowsToExitFullScreen(for window: NSWindow) -> [NSWindow]? { nativeExit ? nil : [window] }
+
+    /// Out of full screen macOS's own way: the desktop the browser's window goes back to slides in behind it while it
+    /// shrinks (macOS animates a picture of it, as it does its own full-screen windows), the anchor clear (clear()). With
+    /// its own way (nothing to animate), macOS took half a second before changing desktops at once, and the page stood
+    /// still in full screen all that while (reported: a pointless wait).
+    var nativeExit = false
+
+    // MARK: - The browser's window, live
+
+    /// Shown in the anchor, live (a second host of its window's render context), where it stands on the screen, while
+    /// macOS makes the desktop and goes there: macOS shows only the anchor then. Taken out once the window stands there
+    /// itself (unmirror): left in, the row beside the notch went black for three frames each time the desktop was
+    /// come back to (recorded).
+    private var host: CALayer?
+    private weak var mirrored: NSWindow?
+
+    func mirror(_ source: NSWindow) {
+        mirrored = source
+        guard let id = Self.contextId(of: source), let kind = NSClassFromString("CALayerHost") as? CALayer.Type,
+              let layer = window.contentView?.layer else { return }
+        let host = self.host ?? kind.init()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        host.setValue(id, forKey: "contextId")
+        host.anchorPoint = .zero
+        if host.superlayer == nil { layer.addSublayer(host) }
+        CATransaction.commit()
+        self.host = host
+        placeMirror()
+    }
+
+    /// Where the mirrored window stands, in the anchor's coordinates (the anchor is kept below the notch's row in full
+    /// screen, the window is not).
+    private func placeMirror() {
+        guard let host, let source = mirrored else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        host.bounds = CGRect(origin: .zero, size: source.frame.size)
+        host.position = CGPoint(x: source.frame.minX - window.frame.minX, y: source.frame.minY - window.frame.minY)
+        CATransaction.commit()
+    }
+
+    func windowDidResize(_ notification: Notification) { placeMirror() }
+
+    func unmirror() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        host?.removeFromSuperlayer()
+        CATransaction.commit()
+        host = nil
+        mirrored = nil
+    }
+
+    /// Nothing in it, clear: for macOS's own way out, which animates a picture of it along with the browser's window.
+    func clear() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        host?.removeFromSuperlayer()
+        CATransaction.commit()
+        host = nil
+        mirrored = nil
+        window.backgroundColor = .clear
+        window.isOpaque = false
+        window.hasShadow = false
+    }
+
+    /// A window's render context (its root layer's), which a CALayerHost can show elsewhere.
+    static func contextId(of window: NSWindow) -> NSNumber? {
+        guard var layer = window.contentView?.layer else { return nil }
+        while let up = layer.superlayer { layer = up }
+        return (layer.value(forKey: "context") as? NSObject)?.value(forKey: "contextId") as? NSNumber
+    }
     func window(_ window: NSWindow, startCustomAnimationToEnterFullScreenWithDuration duration: TimeInterval) {}
     func window(_ window: NSWindow, startCustomAnimationToExitFullScreenWithDuration duration: TimeInterval) {}
 

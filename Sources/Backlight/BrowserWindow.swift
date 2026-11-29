@@ -2096,6 +2096,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         settleToggle()
         Debug.log("edges", "growing to the screen from \(NSStringFromRect(window.frame))")
         let scaled = ScaledContent(root, laidOutAt: window.contentRect(forFrameRect: screen.frame).size)
+        // Black comes up behind it as it grows, as in macOS's own full screen: the desktop stayed around it, and it
+        // seemed to grow on the same desktop (reported).
+        edgeBackdrop = EdgeBackdrop(below: window, over: screen.frame, duration: 0.32)
         frameAnimation = FrameAnimation(window, to: screen.frame, each: { scaled.follow() }) { [weak self, weak window] in
             guard let self, let window else { return }
             self.frameAnimation = nil
@@ -2106,14 +2109,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         }
     }
 
-    private func moveToOwnDesktop(_ window: ShellWindow, screen: NSScreen) {
-        LiveVideo.still(of: shell.selected?.webView) { [weak self, weak window] still in
-            guard let self, let window else { return }
-            self.moveToOwnDesktop(window, screen: screen, still: still)
-        }
-    }
+    /// Black behind the window while it grows into Backlight's full screen, on the desktop it grows on.
+    private var edgeBackdrop: EdgeBackdrop?
 
-    private func moveToOwnDesktop(_ window: ShellWindow, screen: NSScreen, still: CGImage?) {
+    private func moveToOwnDesktop(_ window: ShellWindow, screen: NSScreen) {
         let anchor = SpaceAnchor(over: screen.frame)
         self.anchor = anchor
         // fn F or the menu while the anchor is the key window: the browser's request.
@@ -2123,9 +2122,13 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             guard let self, let anchor, self.anchor === anchor else { return }
             if self.edgeToEdge { self.toggleEdgeToEdge() } else { self.anchor = nil }
         }
-        // What the window shows, the video live in it, in the anchor while macOS makes its desktop and goes there: macOS
-        // shows only the anchor then (the window, on every desktop or not, was left out of the switch; recorded).
-        let shownCover = ScaledContent.liveCover(of: window, into: anchor.nsWindow, page: shell.selected?.webView, still: still)
+        // The window, live, in the anchor, while macOS makes its desktop and goes there (macOS shows only the anchor then:
+        // the window, on every desktop or not, was left out of the switch; recorded), and from then on.
+        anchor.mirror(window)
+        // The black behind it goes as the anchor comes over it (the same moment, one transaction): left until macOS had
+        // changed desktops, the screen went black for a frame as it did (recorded).
+        edgeBackdrop?.remove()
+        edgeBackdrop = nil
         // The row beside the notch, which the anchor leaves out once macOS takes it into full screen (it went black for
         // 0.3–0.4 s, recorded): the window's own row, held over it on every desktop until the window is back.
         let rowHeld = Self.holdRow(of: window, on: screen)
@@ -2144,7 +2147,6 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                 rowHeld?.remove()
                 pages.forEach { Self.setOcclusionDetection($0, true) }
                 window.alphaValue = 1
-                shownCover?.removeFromSuperview()
                 self.letGo(anchor)
                 window.collectionBehavior = self.behaviorBeforeAnchor ?? [.fullScreenPrimary]
                 self.behaviorBeforeAnchor = nil
@@ -2170,9 +2172,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                 // a desktop a few frames late, and taken away sooner the anchor's black showed through it (5 frames
                 // later: a dim flash; 8: none; measured on 120 Hz). A count, not an event: none tells when the window
                 // is on the screen; the cover and the window look the same, so waiting longer costs nothing seen.
-                self.frameWait = FrameWait(window, frames: 12) { [weak self] in
+                self.frameWait = FrameWait(window, frames: 12) { [weak self, weak anchor] in
                     self?.frameWait = nil
-                    shownCover?.removeFromSuperview()
+                    anchor?.unmirror()
                     rowHeld?.remove()
                     pages.forEach { Self.setOcclusionDetection($0, true) }
                 }
@@ -2237,50 +2239,47 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         let frame = windowedFrame ?? window.frame.insetBy(dx: window.frame.width / 8, dy: window.frame.height / 8)
         windowedFrame = nil
         settleToggle()
-        let shrink = { [weak self, weak window] in
-            guard let self, let window else { return }
-            Debug.log("edges", "shrinking back to \(NSStringFromRect(frame))")
-            self.setOptions([])
-            let scaled = ScaledContent(self.root, laidOutAt: window.contentRect(forFrameRect: frame).size)
-            self.frameAnimation = FrameAnimation(window, to: frame, each: { scaled.follow() }) { [weak self, weak window] in
-                guard let self, let window else { return }
-                self.frameAnimation = nil
-                scaled.end {
-                    window.edgeToEdge = false
-                    window.collectionBehavior = self.behaviorBeforeAnchor ?? [.fullScreenPrimary]
-                    self.behaviorBeforeAnchor = nil
-                    self.inTransit = false
-                    window.level = .normal
-                    self.settleLevel()
-                    self.layout(animated: false)
-                    Debug.log("edges", "left its own desktop: \(NSStringFromRect(window.frame))")
-                }
+        // Over once the window has shrunk and the anchor is out of full screen, whichever is later.
+        var waiting = 2
+        let over = { [weak self, weak window] in
+            waiting -= 1
+            guard waiting <= 0, let self, let window else { return }
+            window.edgeToEdge = false
+            window.collectionBehavior = self.behaviorBeforeAnchor ?? [.fullScreenPrimary]
+            self.behaviorBeforeAnchor = nil
+            self.inTransit = false
+            window.level = .normal
+            self.settleLevel()
+            self.layout(animated: false)
+            Debug.log("edges", "left its own desktop: \(NSStringFromRect(window.frame))")
+        }
+        let anchor = self.anchor
+        if anchor == nil { waiting = 1 }
+        Debug.log("edges", "shrinking back to \(NSStringFromRect(frame))")
+        if let anchor {
+            // Out with macOS's own way, at once: the desktop it came from slides in behind the window as it shrinks
+            // (macOS animates a picture of the window, which goes along as the anchor's auxiliary, to where it ends).
+            // Before, macOS took half a second to change desktops and the window shrank after (reported).
+            self.anchor = nil
+            hideRowCover()
+            rowCover.remove()
+            anchor.clear()
+            anchor.nativeExit = true
+            window.collectionBehavior = [.fullScreenAuxiliary]
+            letGo(anchor) { [weak self, weak window] in
+                // The menu bar back: macOS puts back, as its full screen ends, the options from before it, which were
+                // Backlight's own hidden ones (set while the window grew), and the menu bar stood black on the desktop
+                // gone back to (reported). Set before, while the anchor was in full screen, macOS kept its own.
+                if self?.edgeToEdge == false || self?.inTransit == true { self?.setOptions([]) }
+                window?.makeKeyAndOrderFront(nil)
+                over()
             }
         }
-        guard let anchor else { shrink(); return }
-        // Back to the desktop it came from first, then the window shrinks there. The window stays in sight, live, while
-        // macOS changes desktops (half a second, whatever the anchor's way out says: measured), and goes along: shown
-        // only in the anchor meanwhile (below the row beside the notch), that row went black and the page under it
-        // moved for that half second (recorded).
-        self.anchor = nil
-        hideRowCover()
-        rowCover.remove()
-        leaveAnchor(anchor, window: window, then: shrink)
-    }
-
-    private func leaveAnchor(_ anchor: SpaceAnchor, window: ShellWindow, then shrink: @escaping () -> Void) {
-        window.collectionBehavior = [.fullScreenPrimary, .moveToActiveSpace]
-        anchor.closesItself = false
-        // The anchor held until dismissed (letGo lets go of it once it is out of full screen).
-        letGo(anchor) { [weak self, weak window, anchor] in
-            guard let self, let window else { return }
-            window.makeKeyAndOrderFront(nil)
-            // The anchor goes once the screen has drawn the window on the desktop shown.
-            self.frameWait = FrameWait(window, frames: 2) { [weak self] in
-                self?.frameWait = nil
-                anchor.dismiss()
-                shrink()
-            }
+        setOptions([])
+        let scaled = ScaledContent(root, laidOutAt: window.contentRect(forFrameRect: frame).size)
+        frameAnimation = FrameAnimation(window, to: frame, duration: anchor == nil ? 0.32 : 0.5, each: { scaled.follow() }) { [weak self] in
+            self?.frameAnimation = nil
+            scaled.end { over() }
         }
     }
 
@@ -3353,7 +3352,7 @@ final class ScaledContent {
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 1
         fade.toValue = 0
-        fade.duration = 0.25
+        fade.duration = 0.15
         picture.add(fade, forKey: "fade")
         picture.opacity = 0
         CATransaction.commit()
@@ -3509,4 +3508,45 @@ final class ScaledContent {
         }
     }
 
+}
+
+
+/// Black over the whole screen behind a window, coming up over `duration` (WebKit's curve for full screen).
+@MainActor
+final class EdgeBackdrop {
+    private let window: NSWindow
+
+    init(below other: NSWindow, over frame: NSRect, duration: TimeInterval) {
+        window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.backgroundColor = .clear
+        window.isOpaque = false
+        window.hasShadow = false
+        window.ignoresMouseEvents = true
+        window.animationBehavior = .none
+        // On the desktop it is on only: as an auxiliary of full screen it went along to the anchor's, over it, black,
+        // and the window came in over it dim (recorded).
+        window.collectionBehavior = [.ignoresCycle, .transient]
+        window.level = other.level
+        window.setFrame(frame, display: false)
+        let content = NSView(frame: NSRect(origin: .zero, size: frame.size))
+        content.wantsLayer = true
+        content.layer?.backgroundColor = NSColor.black.cgColor
+        window.contentView = content
+        if let layer = content.layer {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.toValue = 1
+            fade.duration = duration
+            fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.25, 0, 0, 1)
+            layer.add(fade, forKey: "fade")
+            layer.opacity = 1
+            CATransaction.commit()
+        }
+        window.order(.below, relativeTo: other.windowNumber)
+    }
+
+    func remove() { window.orderOut(nil) }
 }

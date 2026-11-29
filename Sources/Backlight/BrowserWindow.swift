@@ -2126,6 +2126,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         }
         anchorCover = cover
         anchor.nsWindow.order(.above, relativeTo: window.windowNumber)
+        // The menu bar gone from the start: it stood over the page while macOS grew it, and went after (reported;
+        // seen in the person's recording).
+        NSApp.presentationOptions = BrowserWindow.hiddenOptions
         // Into full screen once the screen has drawn the anchor, the video in it too: asked at once, before it had been
         // drawn, macOS grew its picture from the screen's bottom left corner instead of from the window (reported;
         // recorded with a bare window too: at once, from the corner; two frames later, from the window). The video's

@@ -354,40 +354,94 @@ final class PageFullScreen: NSObject {
             if Debug.enabled, event.keyCode == 3 || event.keyCode == 63 {
                 let kind = event.type == .keyDown ? "down" : event.type == .keyUp ? "up" : "flags"
                 let window = event.window.map { String(describing: type(of: $0)) } ?? "none"
-                let key = NSApp.keyWindow.map { String(describing: type(of: $0)) } ?? "none"
-                let responder = NSApp.keyWindow?.firstResponder.map { String(describing: type(of: $0)) } ?? "none"
-                MainActor.assumeIsolated { Debug.log("keys", "\(event.keyCode) \(kind) flags \(event.modifierFlags.rawValue) repeat \(event.type == .keyDown && event.isARepeat) window \(window) key \(key) responder \(responder)") }
+                MainActor.assumeIsolated { Debug.log("keys", "\(event.keyCode) \(kind) flags \(event.modifierFlags.rawValue) repeat \(event.type == .keyDown && event.isARepeat) window \(window)") }
             }
-            let flags = event.modifierFlags.intersection([.function, .command, .control, .option, .shift])
-            // The rest of a press of fn F taken here (its repeats while held, its key up) is never the page's: passed on,
-            // the repeats reached YouTube as f, which took its video into full screen too (held half a second; recorded
-            // with real Globe key events).
-            if event.keyCode == 3, event.type == .keyUp || (event.type == .keyDown && event.isARepeat) {
-                let taken = MainActor.assumeIsolated { () -> Bool in
-                    guard shared.globeFHeld else { return false }
-                    if event.type == .keyUp { shared.globeFHeld = false }
-                    return true
-                }
-                return taken ? nil : event
-            }
-            guard event.type == .keyDown else { return event }
-            guard event.keyCode == 3, flags == .function else { return event }
-            let handled = MainActor.assumeIsolated { () -> Bool in
-                let key = NSApp.keyWindow
-                if let window = shared.fullWindow, key === window, let controller = shared.controller {
-                    shared.globeFHeld = true
-                    Debug.log("fullscreen", "fn F: the page leaves its full screen")
-                    controller.perform(NSSelectorFromString("requestExitFullScreen"))
-                    return true
-                }
-                guard let window = key as? ShellWindow else { return false }
-                shared.globeFHeld = true
-                Debug.log("fullscreen", "fn F: Backlight's full screen")
-                window.toggleFullScreen(nil)
-                return true
-            }
-            return handled ? nil : event
+            let taken = MainActor.assumeIsolated { shared.globeF(event) }
+            return taken ? nil : event
         }
+    }
+
+    /// A press of F with no modifier, held back a moment in case fn comes with it (pressed together, F a little first:
+    /// the F went to the page as an f, which YouTube takes as its own full-screen key, and macOS took the fn let go
+    /// alone as the Globe key, the emoji panel; reported, reproduced with real Globe key events 30 ms apart), and the
+    /// keys that come meanwhile, after it, in order.
+    private var pendingF: NSEvent?
+    private var pendingAfter: [NSEvent] = []
+    private var pendingTimer: Timer?
+    private var replaying = false
+    /// How long a press of F waits for fn: no event says it won't come, so a count of milliseconds (a heuristic; a key
+    /// typed meanwhile waits with it, in order).
+    private static let globeWindow: TimeInterval = 0.06
+
+    /// Whether the event is taken here.
+    private func globeF(_ event: NSEvent) -> Bool {
+        guard !replaying else { return false }
+        let flags = event.modifierFlags.intersection([.function, .command, .control, .option, .shift])
+        // fn comes while an F is held back: fn F, the F not the page's.
+        if pendingF != nil {
+            if event.type == .flagsChanged, event.modifierFlags.contains(.function) {
+                Debug.log("fullscreen", "fn F, F first")
+                pendingF = nil
+                pendingTimer?.invalidate()
+                pendingTimer = nil
+                let after = pendingAfter
+                pendingAfter = []
+                if globeFAction() { globeFHeld = true }
+                replay(after)
+                return false
+            }
+            if event.type == .flagsChanged { return false }
+            pendingAfter.append(event)
+            return true
+        }
+        // The rest of a press of fn F taken here (its repeats while held, its key up) is never the page's: passed on,
+        // the repeats reached YouTube as f, which took its video into full screen too (held half a second; recorded
+        // with real Globe key events).
+        if event.keyCode == 3, event.type == .keyUp || (event.type == .keyDown && event.isARepeat) {
+            guard globeFHeld else { return false }
+            if event.type == .keyUp { globeFHeld = false }
+            return true
+        }
+        guard event.type == .keyDown, event.keyCode == 3 else { return false }
+        if flags == .function {
+            if globeFAction() { globeFHeld = true; return true }
+            return false
+        }
+        // A bare F, to a page in Backlight's window or in its own full screen: held back for fn.
+        guard flags.isEmpty, event.window is ShellWindow || event.window?.className == "WebCoreFullScreenWindow" else { return false }
+        pendingF = event
+        pendingTimer = Timer.scheduledTimer(withTimeInterval: Self.globeWindow, repeats: false) { _ in
+            MainActor.assumeIsolated {
+                let shared = PageFullScreen.shared
+                guard let f = shared.pendingF else { return }
+                shared.pendingF = nil
+                shared.pendingTimer = nil
+                let after = shared.pendingAfter
+                shared.pendingAfter = []
+                shared.replay([f] + after)
+            }
+        }
+        return true
+    }
+
+    private func replay(_ events: [NSEvent]) {
+        replaying = true
+        defer { replaying = false }
+        for event in events { NSApp.sendEvent(event) }
+    }
+
+    /// fn F: the page out of its own full screen, else Backlight's full screen in or out. Whether there was a window for it.
+    private func globeFAction() -> Bool {
+        let key = NSApp.keyWindow
+        if let window = fullWindow, key === window, let controller {
+            Debug.log("fullscreen", "fn F: the page leaves its full screen")
+            controller.perform(NSSelectorFromString("requestExitFullScreen"))
+            return true
+        }
+        guard let window = key as? ShellWindow else { return false }
+        Debug.log("fullscreen", "fn F: Backlight's full screen")
+        window.toggleFullScreen(nil)
+        return true
     }
 
     // MARK: - From the video

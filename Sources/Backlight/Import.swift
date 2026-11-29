@@ -301,6 +301,74 @@ enum Importer {
         return cookies
     }
 
+    /// Safari's sign-ins: its cookie file (Cookies.binarycookies, in Safari's container, which macOS keeps closed to
+    /// apps without Full Disk Access), expired ones left out. Read only; Safari is never written to.
+    nonisolated static func safariCookies() throws -> [HTTPCookie] {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let files = [home.appendingPathComponent("Library/Containers/com.apple.Safari/Data/Library/Cookies/Cookies.binarycookies"),
+                     home.appendingPathComponent("Library/Cookies/Cookies.binarycookies")]
+        var denied = false
+        for file in files {
+            do { return try binaryCookies(try Data(contentsOf: file)) }
+            catch let error as CocoaError where error.code == .fileReadNoPermission { denied = true }
+            catch let failure as Failure { throw failure }
+            catch {}
+        }
+        if denied { throw Failure(message: "macOS keeps Safari's sign-ins closed to Backlight.", diskAccess: true) }
+        throw Failure(message: "Safari has no sign-ins here.")
+    }
+
+    /// Apple's cookie file: "cook", a count of pages and their sizes (big-endian), then pages of cookies (little-endian):
+    /// each with its flags (1 secure, 4 HTTP only), the places of its domain, name, path and value (C strings, from the
+    /// cookie's start) and its expiry (seconds from 2001).
+    nonisolated static func binaryCookies(_ data: Data) throws -> [HTTPCookie] {
+        let b = [UInt8](data)
+        let shape = Failure(message: "Safari's cookie file is not in a shape Backlight knows.")
+        guard b.count >= 8, Array(b[0..<4]) == Array("cook".utf8) else { throw shape }
+        func be32(_ o: Int) -> Int { Int(b[o]) << 24 | Int(b[o + 1]) << 16 | Int(b[o + 2]) << 8 | Int(b[o + 3]) }
+        func le32(_ o: Int) -> Int { Int(b[o]) | Int(b[o + 1]) << 8 | Int(b[o + 2]) << 16 | Int(b[o + 3]) << 24 }
+        func double(_ o: Int) -> Double {
+            var bits: UInt64 = 0
+            for i in 0..<8 { bits |= UInt64(b[o + i]) << (8 * UInt64(i)) }
+            return Double(bitPattern: bits)
+        }
+        func text(_ o: Int, _ end: Int) -> String? {
+            guard o >= 0, o < end else { return nil }
+            var e = o
+            while e < end, b[e] != 0 { e += 1 }
+            return String(decoding: b[o..<e], as: UTF8.self)
+        }
+        let pages = be32(4)
+        guard pages >= 0, 8 + pages * 4 <= b.count else { throw shape }
+        var at = 8 + pages * 4
+        let now = Date()
+        var cookies: [HTTPCookie] = []
+        for index in 0..<pages {
+            let size = be32(8 + index * 4), page = at
+            at += size
+            guard size >= 12, page + size <= b.count else { break }
+            let count = le32(page + 4)
+            guard count >= 0, page + 8 + count * 4 <= page + size else { continue }
+            for i in 0..<count {
+                let start = page + le32(page + 8 + i * 4)
+                guard start + 56 <= page + size else { continue }
+                let end = min(start + le32(start), page + size)
+                let flags = le32(start + 8)
+                guard let domain = text(start + le32(start + 16), end), let name = text(start + le32(start + 20), end),
+                      let path = text(start + le32(start + 24), end), let value = text(start + le32(start + 28), end),
+                      !domain.isEmpty, !name.isEmpty else { continue }
+                let expires = Date(timeIntervalSinceReferenceDate: double(start + 40))
+                guard expires > now else { continue }
+                var properties: [HTTPCookiePropertyKey: Any] = [.domain: domain, .path: path.isEmpty ? "/" : path, .name: name,
+                                                                .value: value, .expires: expires]
+                if flags & 1 != 0 { properties[.secure] = "TRUE" }
+                if flags & 4 != 0 { properties[HTTPCookiePropertyKey("HttpOnly")] = "TRUE" }
+                if let cookie = HTTPCookie(properties: properties) { cookies.append(cookie) }
+            }
+        }
+        return cookies
+    }
+
     private nonisolated static func decryptBytes(_ blob: Data, key: [UInt8]) -> [UInt8]? {
         guard blob.count > 3, blob.prefix(3) == Data("v10".utf8) else { return nil }
         let payload = [UInt8](blob.dropFirst(3))
@@ -514,60 +582,109 @@ final class ImportModel {
         if current == nil { chosen = sources.first?.id ?? "" }
     }
 
+    /// Which profile it goes into: "" the one shown, a profile's id, or "own" a profile named after the other
+    /// browser's (made when there is none).
+    var target = ""
+
+    /// The other browser's own name for the profile ("Work" of "Chrome: Work"); nil for its first one ("Default"),
+    /// which goes into the main profile when every profile is brought.
+    static func ownName(_ source: ImportSource) -> String? {
+        if source.folder.lastPathComponent == "Default" || source.kind == .safari { return nil }
+        if let range = source.name.range(of: ": ") { return String(source.name[range.upperBound...]) }
+        return source.name
+    }
+
+    /// The profile `source` goes into, as `target` says; made if it is to be one of its own name and there is none.
+    private func profile(for source: ImportSource, target: String) -> Profile {
+        if target == "own" {
+            guard let name = Self.ownName(source) else { return Profiles.main }
+            return Profiles.shared.list.first { $0.name.caseInsensitiveCompare(name) == .orderedSame } ?? Profiles.shared.add(name: name)
+        }
+        if let profile = Profiles.shared.list.first(where: { $0.id.uuidString == target }) { return profile }
+        return Profiles.active
+    }
+
     func run() {
         guard let source = current else { return }
-        let wantBookmarks = bookmarks, wantHistory = history, wantCookies = cookies, wantTabs = tabs
-        // Into the profile that is shown now, whatever is shown when it is done.
-        let profile = Profiles.active
+        let profile = profile(for: source, target: target)
         working = true
         status = ""
         Task {
-            let outcome = await Task.detached { Result { try Importer.read(source, bookmarks: wantBookmarks, history: wantHistory) } }.value
+            status = await bring(source, into: profile)
             working = false
-            switch outcome {
-            case .success(let found):
-                let marks = profile.bookmarks.add(found.bookmarks)
-                let visits = profile.history.add(found.visits)
-                var parts: [String] = []
-                if wantBookmarks { parts.append("\(marks) bookmarks") }
-                if wantHistory { parts.append("\(visits) pages of history") }
-                if wantTabs {
-                    let brought = await Task.detached { Result { try Importer.openTabs(source) } }.value
-                    switch brought {
-                    case .success(let found):
-                        let window = Windows.front ?? Windows.open(empty: true)
-                        for item in found {
-                            let tab = Tab(privately: false)
-                            tab.restore(url: item.url, title: item.title, state: nil)
-                            tab.pinned = item.pinned
-                            window.insert(tab, after: nil, select: false)
-                        }
-                        Session.touch()
-                        parts.append("\(found.count) open tabs")
-                    case .failure(let error):
-                        parts.append("no open tabs (\(error.localizedDescription))")
-                    }
-                }
-                if wantCookies, case .chromium = source.kind {
-                    let brought = await Task.detached { Result { try Importer.chromiumCookies(source) } }.value
-                    switch brought {
-                    case .success(let found):
-                        // Into WebKit's store a few hundred at a time, so the window never waits on thousands.
-                        let store = profile.dataStore ?? .default()
-                        for (index, cookie) in found.enumerated() {
-                            await store.httpCookieStore.setCookie(cookie)
-                            if index % 200 == 199 { await Task.yield() }
-                        }
-                        parts.append("\(found.count) sign-in cookies")
-                    case .failure(let error):
-                        parts.append("no sign-ins (\(error.localizedDescription))")
-                    }
-                }
-                status = "Added \(parts.joined(separator: " and ")) from \(source.name)\(Profiles.shared.list.count > 1 ? " to the profile \"\(profile.name)\"" : "")."
-            case .failure(let error):
-                status = error.localizedDescription
-                if (error as? Importer.Failure)?.diskAccess == true { askForDiskAccess() }
+        }
+    }
+
+    /// Every profile of the chosen browser, each into a profile of its own name here (its first into the main one):
+    /// as the other browser has them apart, they stay apart (asked for).
+    func runAll() {
+        guard let source = current else { return }
+        let family = sources.filter { $0.kind == source.kind }
+        working = true
+        status = ""
+        Task {
+            var lines: [String] = []
+            for each in family {
+                lines.append(await bring(each, into: profile(for: each, target: "own")))
             }
+            status = lines.joined(separator: "\n")
+            working = false
+        }
+    }
+
+    /// What was asked for, from `source` into `profile`; what was added, as a line to show.
+    private func bring(_ source: ImportSource, into profile: Profile) async -> String {
+        let wantBookmarks = bookmarks, wantHistory = history, wantCookies = cookies, wantTabs = tabs
+        let outcome = await Task.detached { Result { try Importer.read(source, bookmarks: wantBookmarks, history: wantHistory) } }.value
+        switch outcome {
+        case .success(let found):
+            let marks = profile.bookmarks.add(found.bookmarks)
+            let visits = profile.history.add(found.visits)
+            var parts: [String] = []
+            if wantBookmarks { parts.append("\(marks) bookmarks") }
+            if wantHistory { parts.append("\(visits) pages of history") }
+            if wantTabs, source.kind != .safari {
+                let brought = await Task.detached { Result { try Importer.openTabs(source) } }.value
+                switch brought {
+                case .success(let found):
+                    let window = Windows.front ?? Windows.open(empty: true)
+                    for item in found {
+                        let tab = Tab(privately: false)
+                        tab.restore(url: item.url, title: item.title, state: nil)
+                        tab.pinned = item.pinned
+                        window.insert(tab, after: nil, select: false)
+                    }
+                    Session.touch()
+                    parts.append("\(found.count) open tabs")
+                case .failure(let error):
+                    parts.append("no open tabs (\(error.localizedDescription))")
+                }
+            }
+            if wantCookies, source.kind != .firefox {
+                let brought: Result<[HTTPCookie], any Error>
+                if source.kind == .safari {
+                    brought = await Task.detached { Result { try Importer.safariCookies() } }.value
+                } else {
+                    brought = await Task.detached { Result { try Importer.chromiumCookies(source) } }.value
+                }
+                switch brought {
+                case .success(let found):
+                    // Into WebKit's store a few hundred at a time, so the window never waits on thousands.
+                    let store = profile.dataStore ?? .default()
+                    for (index, cookie) in found.enumerated() {
+                        await store.httpCookieStore.setCookie(cookie)
+                        if index % 200 == 199 { await Task.yield() }
+                    }
+                    parts.append("\(found.count) sign-in cookies")
+                case .failure(let error):
+                    parts.append("no sign-ins (\(error.localizedDescription))")
+                    if (error as? Importer.Failure)?.diskAccess == true { askForDiskAccess() }
+                }
+            }
+            return "Added \(parts.joined(separator: " and ")) from \(source.name)\(Profiles.shared.list.count > 1 ? " to the profile \"\(profile.name)\"" : "")."
+        case .failure(let error):
+            if (error as? Importer.Failure)?.diskAccess == true { askForDiskAccess() }
+            return error.localizedDescription
         }
     }
 
@@ -678,8 +795,13 @@ struct ImportSettings: View {
                     Picker("From", selection: $model.chosen) {
                         ForEach(model.sources) { Text($0.name).tag($0.id) }
                     }
-                    if Profiles.shared.list.count > 1 {
-                        LabeledContent("Into the profile", value: Profiles.active.name)
+                    Picker("Into the profile", selection: $model.target) {
+                        Text("The one shown (\(Profiles.active.name))").tag("")
+                        ForEach(Profiles.shared.list) { Text($0.name).tag($0.id.uuidString) }
+                        if let source = model.current, let own = ImportModel.ownName(source),
+                           !Profiles.shared.list.contains(where: { $0.name.caseInsensitiveCompare(own) == .orderedSame }) {
+                            Text("A new one named “\(own)”").tag("own")
+                        }
                     }
                     Toggle("Bookmarks", isOn: $model.bookmarks)
                     Toggle("History", isOn: $model.history)
@@ -689,14 +811,24 @@ struct ImportSettings: View {
                             Text("The tabs it has open now, as tabs here that load when you open them.")
                         }
                     }
-                    if let source = model.current, case .chromium = source.kind {
+                    if let source = model.current, source.kind != .firefox {
                         Toggle(isOn: $model.cookies) {
                             Text("Sign-ins")
-                            Text("Its cookies, so the sites you are signed in to there stay signed in here. macOS asks for \(source.name)'s key first; nothing leaves this Mac.")
+                            if source.kind == .safari {
+                                Text("Its cookies, so the sites you are signed in to there stay signed in here. Safari's are read with Full Disk Access; nothing leaves this Mac.")
+                            } else {
+                                Text("Its cookies, so the sites you are signed in to there stay signed in here. macOS asks for \(source.name)'s key first; nothing leaves this Mac.")
+                            }
                         }
                     }
                     HStack {
-                        Button("Import") { model.run() }.disabled(model.working || (!model.bookmarks && !model.history && !model.cookies && !model.tabs))
+                        let nothing = !model.bookmarks && !model.history && !model.cookies && !model.tabs
+                        Button("Import") { model.run() }.disabled(model.working || nothing)
+                        if let source = model.current, model.sources.filter({ $0.kind == source.kind }).count > 1 {
+                            Button("Import Every Profile") { model.runAll() }
+                                .disabled(model.working || nothing)
+                                .help("Each of its profiles into a profile of the same name here, made if there is none; its first into the main one.")
+                        }
                         if model.working { ProgressView().controlSize(.small) }
                     }
                 }

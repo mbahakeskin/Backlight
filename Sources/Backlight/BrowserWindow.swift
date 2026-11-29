@@ -2176,6 +2176,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                 // a desktop a few frames late, and taken away sooner the anchor's black showed through it (5 frames
                 // later: a dim flash; 8: none; measured on 120 Hz). A count, not an event: none tells when the window
                 // is on the screen; the cover and the window look the same, so waiting longer costs nothing seen.
+                self.keepOnAnchorDesktop("shown")
                 self.frameWait = FrameWait(window, frames: 12) { [weak self] in
                     self?.frameWait = nil
                     rowHeld?.remove()
@@ -2342,14 +2343,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     func windowDidChangeOcclusionState(_ notification: Notification) {
         // Kept only where the anchor is: the window seen on another desktop is not there yet (it was kept on the first
         // desktop once, with the anchor's own left black, when full screen was entered again right after leaving it).
-        if joiningAnchor, let anchor, anchor.isOnShownDesktop, let window, window.isOnActiveSpace, window.occlusionState.contains(.visible) {
-            joiningAnchor = false
-            // Managed by the desktops though it stands above the ordinary level (restingLevel): without, the app
-            // made active from another desktop brought the window there (measured: another app quit on its own
-            // full-screen desktop, macOS went to the first and made Backlight active, and the window went along).
-            window.collectionBehavior = [.fullScreenAuxiliary, .managed]
-            Debug.log("edges", "kept on its own desktop")
-        }
+        keepOnAnchorDesktop("in sight")
         followOcclusionWithEdges()
         guard let window, let tab = shell.selected else { return }
         // Out of sight by Backlight's own doing, not the person's: the window waiting unseen while the anchor is animated
@@ -2369,6 +2363,20 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             // as early as it can be.
             watchForMove(tab, tries: 6)
         }
+    }
+
+    /// Kept on the anchor's desktop once it stands there: managed by the desktops though it stands above the ordinary
+    /// level (restingLevel). Without, the app made active from another desktop brought the window there (measured:
+    /// another app quit on its own full-screen desktop, macOS went to the first and made Backlight active, and the
+    /// window went along); and coming back to its desktop, macOS put it in again, and the row beside the notch went black
+    /// and faded back (reported; 7 runs in 7 without, 0 in 4 with, recorded). Done when it is first seen there, and
+    /// once it is shown there in any case: seen too early (out of sight, see-through), it was left undone, a run in two.
+    private func keepOnAnchorDesktop(_ why: String) {
+        guard joiningAnchor, let anchor, anchor.isOnShownDesktop, let window, window.isOnActiveSpace else { return }
+        guard why != "in sight" || window.occlusionState.contains(.visible) else { return }
+        joiningAnchor = false
+        window.collectionBehavior = [.fullScreenAuxiliary, .managed]
+        Debug.log("edges", "kept on its own desktop (\(why))")
     }
 
     private func watchForMove(_ tab: Tab, tries: Int) {

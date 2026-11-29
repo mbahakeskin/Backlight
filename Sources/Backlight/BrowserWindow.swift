@@ -2111,14 +2111,16 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         window.level = .statusBar
         settleToggle()
         Debug.log("edges", "growing to the screen from \(NSStringFromRect(window.frame))")
-        let scaled = ScaledContent(root, laidOutAt: window.contentRect(forFrameRect: screen.frame).size)
-        frameAnimation = FrameAnimation(window, to: screen.frame, each: { scaled.follow() }) { [weak self, weak window] in
+        // Laid out at every size on the way, as when the window is dragged by its corner: drawn scaled instead (laid out
+        // once at the end, or once at the start), the page looked stretched while it grew (reported, twice).
+        frameAnimation = FrameAnimation(window, to: screen.frame) { [weak self, weak window] in
             guard let self, let window else { return }
             self.frameAnimation = nil
-            // Its own desktop once the page has drawn itself at the screen's size (shown scaled until then: the window
-            // covers the screen already, so the wait is not seen). Moved into the anchor before, it showed at its old
-            // size, black around it, for a quarter of a second at times (recorded).
-            scaled.end { self.moveToOwnDesktop(window, screen: screen) }
+            // Its own desktop once the page has drawn itself at the screen's size.
+            ScaledContent.whenSettled(Self.pages(in: window), watchdog: 1) { [weak self, weak window] in
+                guard let self, let window else { return }
+                self.moveToOwnDesktop(window, screen: screen)
+            }
         }
     }
 
@@ -2301,10 +2303,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         // The page as it is in full screen, drawn smaller as the window shrinks, laid out once at the end: laid out at the
         // small size as it began, it changed at once at full size (its header gone, its video larger), shrank so, and
         // changed again at the end (seen in the person's recording, frames 36–56).
-        let scaled = ScaledContent(root, laidOutAt: window.contentRect(forFrameRect: frame).size)
-        frameAnimation = FrameAnimation(window, to: frame, duration: anchor == nil ? 0.32 : 0.5, each: { scaled.follow() }) { [weak self] in
+        // Laid out at every size on the way, as going in.
+        frameAnimation = FrameAnimation(window, to: frame, duration: anchor == nil ? 0.32 : 0.5) { [weak self] in
             self?.frameAnimation = nil
-            scaled.end { over() }
+            over()
         }
     }
 

@@ -57,7 +57,8 @@ struct HoverPlate: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .background(Circle().fill(Color.primary.opacity(hovering && enabled ? 0.1 : 0)))
+            // A capsule: round under a square button, a pill under a wider one (a profile's name).
+            .background(Capsule().fill(Color.primary.opacity(hovering && enabled ? 0.1 : 0)))
             .onHover { hovering = $0 }
             .animation(.easeOut(duration: 0.12), value: hovering)
     }

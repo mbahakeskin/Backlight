@@ -221,15 +221,16 @@ struct ProfileStrip: View {
     let window: BrowserWindow
 
     var body: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 3) {
             ForEach(Profiles.shared.list) { profile in
                 let current = profile === shell.profile
                 Circle()
                     .fill(profile.tint.opacity(current ? 1 : 0.55))
                     .frame(width: 9, height: 9)
                     .overlay(Circle().stroke(Color.primary.opacity(current ? 0.7 : 0), lineWidth: 1.5).padding(-3))
-                    .frame(width: 16, height: 16)
+                    .frame(width: 20, height: 20)
                     .contentShape(Rectangle())
+                    .hoverPlate()
                     .onTapGesture { window.switchProfile(to: profile) }
                     .help(profile.name)
                     .contextMenu {
@@ -246,15 +247,35 @@ struct ProfileStrip: View {
                     }
             }
             Button { window.newProfile() } label: {
-                Image(systemName: "plus").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary).frame(width: 16, height: 16)
+                Image(systemName: "plus").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary).frame(width: 20, height: 20)
             }
             .buttonStyle(.plain)
+            .hoverPlate()
             .help("New Profile")
             Spacer(minLength: 0)
-            // The profile shown, by name in its own colour (the main one too).
-            Text(shell.profile.name).font(.system(size: 11, weight: .medium)).foregroundStyle(shell.profile.tint).lineLimit(1)
+            // The profile shown, by name in its own colour (the main one too); a click lists the profiles, as the
+            // name looked like something to press (asked for: no sign under the pointer).
+            Menu {
+                ForEach(Profiles.shared.list) { profile in
+                    Button { window.switchProfile(to: profile) } label: {
+                        if profile === shell.profile { Label(profile.name, systemImage: "checkmark") } else { Text(profile.name) }
+                    }
+                }
+                Divider()
+                Button("Rename \"\(shell.profile.name)\"…") { window.renameProfile(shell.profile) }
+                Button("New Profile…") { window.newProfile() }
+            } label: {
+                Text(shell.profile.name).font(.system(size: 11, weight: .medium)).foregroundStyle(shell.profile.tint).lineLimit(1)
+                    .padding(.horizontal, 6)
+                    .frame(height: 20)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .hoverPlate()
         }
-        .padding(.horizontal, 6)
-        .frame(height: 18)
+        .padding(.horizontal, 4)
+        .frame(height: 20)
     }
 }

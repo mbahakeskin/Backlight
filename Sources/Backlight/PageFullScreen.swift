@@ -175,6 +175,7 @@ final class PageFullScreen: NSObject {
                     guard !immediately, shared.returning == ObjectIdentifier(controller),
                           let cover = shared.coverForReturn(controller) else { return }
                     shared.covered = ObjectIdentifier(controller)
+                    Debug.log("fullscreen", "covered: the page's view back in Backlight's window")
                     (controller as? NSWindowController)?.window?.alphaValue = 0
                     shared.uncoverWhenSettled(cover, controller)
                 }
@@ -373,20 +374,22 @@ final class PageFullScreen: NSObject {
             if stillLive != nil, let layer = stillView?.layer {
                 // Under the live video, for the frames before its first shows: NSImageView draws its image over its
                 // layer's sublayers, and the video stood still there until the animation began (0.5 s, recorded).
-                let picture = CALayer()
+                let picture = stillPicture ?? CALayer()
                 picture.frame = layer.bounds
                 picture.contents = still
                 picture.contentsGravity = .resizeAspect
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
-                layer.insertSublayer(picture, at: 0)
+                if picture.superlayer == nil { layer.insertSublayer(picture, at: 0) }
                 CATransaction.commit()
+                stillPicture = picture
             } else {
                 stillView?.image = still
             }
         }
     }
     private var stillLive: LiveVideo?
+    private var stillPicture: CALayer?
 
     /// Going in begun at once (Lead), until WebKit's window stands where it does.
     private var lead: Lead?
@@ -458,7 +461,9 @@ final class PageFullScreen: NSObject {
                     self.shot?.still = image
                     CATransaction.begin()
                     CATransaction.setDisableActions(true)
-                    self.stillView?.image = image
+                    // Where the frame from going in stands (a layer of its own, under the live video then): set as
+                    // the view's image as well, the two showed together for two frames, out of line (recorded).
+                    if let picture = self.stillPicture { picture.contents = image } else { self.stillView?.image = image }
                     CATransaction.commit()
                     Debug.log("fullscreen", "video's frame taken in \(Int(Date().timeIntervalSince(asked) * 1000)) ms")
                 }
@@ -685,6 +690,14 @@ final class PageFullScreen: NSObject {
         CATransaction.setCompletionBlock { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, let controller = self.controller else { return }
+                // WebKit's window out of sight as soon as it has shrunk, the video live where it has landed in WebKit's
+                // picture of the page under it: WebKit's window stood there two frames more, its last frame the whole
+                // full-screen page squeezed into the video's box (the video larger, out of line: a jump at the end of
+                // coming out, reported, recorded).
+                if let view = self.stillView, let web = Self.webView(of: controller), self.stillLive == nil {
+                    self.stillLive = LiveVideo(web, in: view)
+                }
+                window.alphaValue = 0
                 // The video's frame now, where it has landed, over WebKit's picture of the page: what stood there was
                 // the frame from going in, and WebKit's own picture of the video's spot is black.
                 self.grabFrame(controller) {
@@ -763,6 +776,7 @@ final class PageFullScreen: NSObject {
         stillLive = nil
         stillView?.removeFromSuperview()
         stillView = nil
+        stillPicture = nil
         shot = nil
         placeholder = nil
     }
@@ -853,6 +867,7 @@ final class LiveVideo: NSObject {
     private var link: CADisplayLink?
     private weak var source: CALayer?
     private var logged = false
+    private var lastSize = CGSize.zero
 
     /// The video's frames are drawn at the size its host had when this began, kept: WebKit changes the host's size a few
     /// frames before the frames come at the new size (the video's box went dark, or showed the old frames small, meanwhile).
@@ -924,7 +939,9 @@ final class LiveVideo: NSObject {
 
     @objc func tick() {
         guard let root = web?.layer else { return }
-        if source == nil || source?.superlayer == nil { source = Self.find(root, 0) }
+        // Looked for again at each frame: the page makes the host anew when its video's box changes, the old one left
+        // in a part of the tree no longer shown, its size stale (the video was fitted to it, and jumped; recorded).
+        source = Self.find(root, 0) ?? source
         guard let source, source.bounds.width > 0, source.bounds.height > 0,
               let context = source.value(forKey: "contextId") as? NSNumber, context.uint32Value != 0 else { return }
         CATransaction.begin()
@@ -944,6 +961,10 @@ final class LiveVideo: NSObject {
         mirror.transform = t
         CATransaction.commit()
         if !logged { logged = true; Debug.log("fullscreen", "live video: context \(context), host \(NSStringFromRect(source.bounds)), box \(NSStringFromRect(container.bounds))") }
+        if Debug.enabled, source.bounds.size != lastSize {
+            lastSize = source.bounds.size
+            Debug.log("fullscreen", "live video source now \(NSStringFromSize(source.bounds.size)), sublayers \((source.sublayers ?? []).map { NSStringFromRect($0.frame) }), transform \(source.transform.m11)")
+        }
     }
 
     func stop() {
@@ -974,6 +995,10 @@ final class Lead: NSObject {
     private var wait: FrameWait?
 
     init(_ web: WKWebView, box: NSRect, screen: NSScreen) {
+        self.web = web
+        // The page goes on drawing under this window, which covers it: taken for hidden, WebKit held its frames (and the
+        // page's own animation frames) until this one went, and the page's last layout change came after (a jump).
+        PiP.keepAwake(web, true)
         let frame = screen.frame
         window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
         from = box.offsetBy(dx: -frame.minX, dy: -frame.minY)
@@ -1050,11 +1075,55 @@ final class Lead: NSObject {
             whenGrown = { [weak self] in self?.handOver(to: full, then: then) }
             return
         }
-        wait = FrameWait(full, frames: 2) { [weak self] in self?.fade(then: then) }
+        // Once the page has its video where it stays, filling the screen, and has shown a frame there: YouTube lays
+        // its full screen out twice, the video smaller with its title and controls first (handed over then, the video
+        // shrank and grew again, reported as a jump at the end of going in).
+        guard let web else { wait = FrameWait(full, frames: 2) { [weak self] in self?.fade(then: then) }; return }
+        web.callAsyncJavaScript(Self.placedScript, arguments: [:], in: nil, in: .defaultClient) { [weak self] result in
+            MainActor.assumeIsolated {
+                guard let self, self.link == nil, !self.gone else { return }
+                if case .success(let value) = result { Debug.log("fullscreen", "video placed for full screen: \(value as? String ?? "?")") }
+                self.wait = FrameWait(full, frames: 2) { [weak self] in self?.fade(then: then) }
+            }
+        }
     }
+    private weak var web: WKWebView?
+    private var gone = false
+
+    /// Waits until the largest video fills the viewport one way (the other fitted) and has kept its box for three frames,
+    /// then for its next frame shown; a second and a half at most.
+    private static let placedScript = """
+    return await new Promise((resolve) => {
+      const start = performance.now();
+      let last = '', same = 0, over = false;
+      const done = (why) => { if (!over) { over = true; resolve(why + ' ' + Math.round(performance.now() - start) + ' ms'); } };
+      setTimeout(() => done('timer'), 1500);
+      const tick = () => {
+        if (over) return;
+        let v = null, seen = 0;
+        for (const e of document.querySelectorAll('video')) {
+          const r = e.getBoundingClientRect();
+          if (r.width * r.height > seen) { seen = r.width * r.height; v = e; }
+        }
+        if (!v) return done('none');
+        const r = v.getBoundingClientRect(), key = [r.left, r.top, r.width, r.height].map(Math.round).join(',');
+        const fills = r.width >= innerWidth - 2 || r.height >= innerHeight - 2;
+        same = key === last && fills ? same + 1 : 0;
+        last = key;
+        if (same >= 3) {
+          if (v.paused || !v.requestVideoFrameCallback) return done('placed');
+          v.requestVideoFrameCallback(() => done('placed, framed'));
+          return;
+        }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    """
 
     /// Gone, fading (watchdog and the page leaving before it is in).
     func fade(then: @escaping () -> Void = {}) {
+        gone = true
         link?.invalidate()
         link = nil
         whenGrown = nil
@@ -1071,6 +1140,7 @@ final class Lead: NSObject {
     }
 
     private func close() {
+        if let web { PiP.keepAwake(web, false) }
         live?.stop()
         live = nil
         window.orderOut(nil)

@@ -59,7 +59,12 @@ final class PageFullScreen: NSObject {
         PageFullScreen.active = true
         note("will enter", view)
     }
-    @objc func _webViewDidEnterFullscreen(_ view: NSView) { note("did enter", view) }
+    @objc func _webViewDidEnterFullscreen(_ view: NSView) {
+        note("did enter", view)
+        // Out of sight now, behind the page's full screen: the frame it shows stays (and is taken again on the way out).
+        stillLive?.stop()
+        stillLive = nil
+    }
     @objc func _webViewWillExitFullscreen(_ view: NSView) { note("will exit", view) }
     @objc func _webViewDidExitFullscreen(_ view: NSView) {
         PageFullScreen.active = false
@@ -282,6 +287,9 @@ final class PageFullScreen: NSObject {
         let controller: ObjectIdentifier
         var picture: NSRect?
         var still: NSImage?
+        /// The video's box (its layer's), and the page, known at once.
+        var box: NSRect?
+        weak var web: WKWebView?
     }
     private var shot: Shot?
     private weak var placeholder: NSView?
@@ -296,6 +304,12 @@ final class PageFullScreen: NSObject {
         }
         // Where the page's view is on the screen now: it is moved into WebKit's window before the answer comes.
         let onScreen = window.convertToScreen(web.convert(web.bounds, to: nil))
+        // The video's box from its layer, at once, for the live video over WebKit's picture of the page (showStill),
+        // which comes before the page answers.
+        if let rect = LiveVideo.videoRect(in: web) {
+            shot?.box = window.convertToScreen(web.convert(rect, to: nil))
+            shot?.web = web
+        }
         let asked = Date()
         web.evaluateJavaScript(Self.measureScript, in: nil, in: Self.world) { [weak self] result in
             if case .failure(let error) = result { Debug.log("fullscreen", "measuring failed: \(error)") }
@@ -327,14 +341,29 @@ final class PageFullScreen: NSObject {
     }
 
     private func showStill() {
-        guard stillView == nil, let placeholder, let window = placeholder.window, let picture = shot?.picture, let still = shot?.still else { return }
-        let view = NSImageView(frame: placeholder.convert(window.convertFromScreen(picture), from: nil))
-        view.image = still
-        view.imageScaling = .scaleAxesIndependently
-        view.wantsLayer = true
-        placeholder.addSubview(view)
-        stillView = view
+        guard let placeholder, let window = placeholder.window else { return }
+        if stillView == nil, let box = shot?.box {
+            // WebKit's picture of the page has the video's box empty: the video stands there, live, from the first frame.
+            let view = NSImageView(frame: placeholder.convert(window.convertFromScreen(box), from: nil))
+            view.imageScaling = .scaleProportionallyUpOrDown
+            view.wantsLayer = true
+            view.layer?.backgroundColor = NSColor.black.cgColor
+            placeholder.addSubview(view)
+            stillView = view
+            if let web = shot?.web { stillLive = LiveVideo(web, in: view) }
+        }
+        if let still = shot?.still {
+            if stillView == nil, let picture = shot?.picture {
+                let view = NSImageView(frame: placeholder.convert(window.convertFromScreen(picture), from: nil))
+                view.imageScaling = .scaleAxesIndependently
+                view.wantsLayer = true
+                placeholder.addSubview(view)
+                stillView = view
+            }
+            stillView?.image = still
+        }
     }
+    private var stillLive: LiveVideo?
 
     /// The rectangle the animation starts from: the video's picture, when it is in the element going full screen.
     private func startingFrame(for controller: AnyObject, initial: CGRect, final: CGRect) -> CGRect {
@@ -347,6 +376,10 @@ final class PageFullScreen: NSObject {
 
     // MARK: - Coming back
 
+    /// frameScript, smaller (taken and passed over quicker).
+    fileprivate static var liveFrameScript: String {
+        frameScript.replacingOccurrences(of: "Math.min(1, 1920 / best.videoWidth)", with: "Math.min(1, 1280 / best.videoWidth)")
+    }
     private static let frameScript = """
     (() => {
       let best = null, seen = 0;
@@ -666,6 +699,8 @@ final class PageFullScreen: NSObject {
 
     /// Done with this page's full screen: what was measured and put over WebKit's picture of the page goes.
     private func forget() {
+        stillLive?.stop()
+        stillLive = nil
         stillView?.removeFromSuperview()
         stillView = nil
         shot = nil
@@ -759,9 +794,17 @@ final class LiveVideo: NSObject {
     private weak var source: CALayer?
     private var logged = false
 
-    init?(_ web: WKWebView, in host: NSView) {
+    /// The video's frames are drawn at the size its host had when this began, kept: WebKit changes the host's size a few
+    /// frames before the frames come at the new size (the video's box went dark, or showed the old frames small, meanwhile).
+    private let keepsSize: Bool
+    private var kept: CGSize?
+    private weak var host: NSView?
+
+    init?(_ web: WKWebView, in host: NSView, keepsSize: Bool = false) {
         guard let kind = NSClassFromString("CALayerHost") as? CALayer.Type, let layer = host.layer else { return nil }
         self.web = web
+        self.host = host
+        self.keepsSize = keepsSize
         mirror = kind.init()
         super.init()
         mirror.anchorPoint = .zero
@@ -778,6 +821,39 @@ final class LiveVideo: NSObject {
         tick()
     }
 
+    /// The page's playing video's frame now (a picture, from the page), or nil within a tenth of a second (a watchdog
+    /// for a page that doesn't answer). Stands under a mirror of the video while the mirror's first frames come.
+    static func still(of web: WKWebView?, then: @escaping (CGImage?) -> Void) {
+        var done = false
+        let finish = { (image: CGImage?) in
+            guard !done else { return }
+            done = true
+            then(image)
+        }
+        guard let web else { finish(nil); return }
+        web.evaluateJavaScript(PageFullScreen.liveFrameScript, in: nil, in: .defaultClient) { result in
+            MainActor.assumeIsolated {
+                guard case .success(let value) = result, let url = value as? String, let comma = url.firstIndex(of: ","),
+                      let data = Data(base64Encoded: String(url[url.index(after: comma)...])) else { finish(nil); return }
+                finish(NSImage(data: data)?.cgImage(forProposedRect: nil, context: nil, hints: nil))
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { MainActor.assumeIsolated { finish(nil) } }
+    }
+
+    /// Where the page's video is, in its view's layer's coordinates (WebKit's `WebAVPlayerLayer`), if it has one.
+    static func videoRect(in web: WKWebView) -> CGRect? {
+        guard let root = web.layer else { return nil }
+        func player(_ layer: CALayer, _ depth: Int) -> CALayer? {
+            if layer.name == "WebAVPlayerLayer" { return layer }
+            guard depth < 40 else { return nil }
+            for sub in layer.sublayers ?? [] { if let found = player(sub, depth + 1) { return found } }
+            return nil
+        }
+        guard let found = player(root, 0), found.bounds.width > 1, found.bounds.height > 1 else { return nil }
+        return found.convert(found.bounds, to: root)
+    }
+
     /// WebKit's host of the video's frames: the `CALayerHost` under the `WebAVPlayerLayer`.
     private static func find(_ layer: CALayer, _ depth: Int) -> CALayer? {
         if layer.name == "WebAVPlayerLayer" { return layer.sublayers?.first { String(describing: type(of: $0)) == "CALayerHost" } }
@@ -786,19 +862,23 @@ final class LiveVideo: NSObject {
         return nil
     }
 
-    @objc private func tick() {
+    @objc func tick() {
         guard let root = web?.layer else { return }
         if source == nil || source?.superlayer == nil { source = Self.find(root, 0) }
         guard let source, source.bounds.width > 0, source.bounds.height > 0,
               let context = source.value(forKey: "contextId") as? NSNumber, context.uint32Value != 0 else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        // The host's size, which follows the view it is in (a layer's sublayers don't).
+        if let bounds = host?.layer?.bounds, container.frame != bounds { container.frame = bounds }
         if (mirror.value(forKey: "contextId") as? NSNumber)?.uint32Value != context.uint32Value { mirror.setValue(context, forKey: "contextId") }
         // The frames fill the host's bounds, fitted (the video's gravity); the same bounds here, scaled to the box.
-        mirror.bounds = source.bounds
+        let size = keepsSize ? (kept ?? source.bounds.size) : source.bounds.size
+        if kept == nil { kept = size }
+        mirror.bounds = CGRect(origin: .zero, size: size)
         mirror.position = .zero
-        let scale = min(container.bounds.width / source.bounds.width, container.bounds.height / source.bounds.height)
-        let fitted = CGSize(width: source.bounds.width * scale, height: source.bounds.height * scale)
+        let scale = min(container.bounds.width / size.width, container.bounds.height / size.height)
+        let fitted = CGSize(width: size.width * scale, height: size.height * scale)
         var t = CATransform3DMakeTranslation((container.bounds.width - fitted.width) / 2, (container.bounds.height - fitted.height) / 2, 0)
         t = CATransform3DScale(t, scale, scale, 1)
         mirror.transform = t

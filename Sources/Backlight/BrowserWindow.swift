@@ -2072,16 +2072,6 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         if window.edgeToEdge { leaveEdges(window) } else { growToEdges(window) }
     }
 
-    /// The window's content moved to another window (the anchor's, or back), its pages told nothing of it: told they had
-    /// left a window, for the moment between the two, a playing video's picture went dim for a frame and stood still for
-    /// a few (recorded). WebKit's own way of moving a page between windows (`_beginDeferringViewInWindowChanges`).
-    private func moveContent(_ move: () -> Void) {
-        let pages = shell.allTabs.compactMap(\.webView).filter { $0.isDescendant(of: root) }
-        for web in pages { web.perform(NSSelectorFromString("_beginDeferringViewInWindowChanges")) }
-        move()
-        for web in pages { web.perform(NSSelectorFromString("_endDeferringViewInWindowChanges")) }
-    }
-
     /// What waits for the window to stand on the anchor's desktop (windowDidChangeOcclusionState).
     private var onKept: (() -> Void)?
     private var frameWait: FrameWait?
@@ -2117,6 +2107,13 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     }
 
     private func moveToOwnDesktop(_ window: ShellWindow, screen: NSScreen) {
+        LiveVideo.still(of: shell.selected?.webView) { [weak self, weak window] still in
+            guard let self, let window else { return }
+            self.moveToOwnDesktop(window, screen: screen, still: still)
+        }
+    }
+
+    private func moveToOwnDesktop(_ window: ShellWindow, screen: NSScreen, still: CGImage?) {
         let anchor = SpaceAnchor(over: screen.frame)
         self.anchor = anchor
         // fn F or the menu while the anchor is the key window: the browser's request.
@@ -2126,13 +2123,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             guard let self, let anchor, self.anchor === anchor else { return }
             if self.edgeToEdge { self.toggleEdgeToEdge() } else { self.anchor = nil }
         }
-        // The page live in the anchor while macOS makes its desktop and goes there: macOS shows only the anchor then
-        // (the window, on every desktop or not, was left out of the slide and showed after it; recorded).
-        let screenFrame = window.frame
-        moveContent { window.contentView = NSView(); anchor.host(self.root, at: screenFrame) }
-        // The window, empty meanwhile, out of sight: WebKit had macOS hold a picture of it from before it grew, until the
-        // page drew, and with the page gone from it that picture stood over the screen, the page small in a corner and
-        // black around it, for a quarter of a second at times (recorded).
+        // What the window shows, the video live in it, in the anchor while macOS makes its desktop and goes there: macOS
+        // shows only the anchor then (the window, on every desktop or not, was left out of the switch; recorded).
+        let shownCover = ScaledContent.liveCover(of: window, into: anchor.nsWindow, page: shell.selected?.webView, still: still)
+        // The window out of sight meanwhile, its content where it is; shown again once it stands on the new desktop.
         window.alphaValue = 0
         anchor.enter { [weak self, weak window, weak anchor] in
             guard let self, let window, let anchor, self.anchor === anchor else { return }
@@ -2155,15 +2149,17 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             self.setOptions(BrowserWindow.hiddenOptions)
             // The content back in the window once the window stands on the anchor's desktop (unseen): moved back as it
             // was ordered in, the page faded up from black over a quarter of a second (recorded).
+            // The window, unseen but drawn there, shown once the screen has drawn it twice; the anchor's picture of it
+            // (the video live in it) goes after. Its content stays where it is all along: moved to the anchor and back,
+            // the video's box went dark for three frames each time (recorded).
             self.onKept = { [weak self, weak window] in
-                guard let self, let window, self.root.window !== window else { return }
-                self.moveContent {
-                    self.root.removeFromSuperview()
-                    self.root.autoresizingMask = [.width, .height]
-                    window.contentView = self.root
-                }
+                guard let self, let window else { return }
                 window.alphaValue = 1
-                Debug.log("edges", "content back in the window")
+                self.frameWait = FrameWait(window, frames: 2) { [weak self] in
+                    self?.frameWait = nil
+                    shownCover?.removeFromSuperview()
+                }
+                Debug.log("edges", "window shown on its own desktop")
             }
             window.makeKeyAndOrderFront(nil)
             // Once the screen has drawn it there twice.
@@ -2219,24 +2215,35 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         self.anchor = nil
         hideRowCover()
         rowCover.remove()
-        let screenFrame = window.frame
-        moveContent { window.contentView = NSView(); anchor.host(self.root, at: screenFrame) }
+        LiveVideo.still(of: shell.selected?.webView) { [weak self, weak window] still in
+            guard let self, let window else { return }
+            self.leaveAnchor(anchor, window: window, still: still, then: shrink)
+        }
+    }
+
+    private func leaveAnchor(_ anchor: SpaceAnchor, window: ShellWindow, still: CGImage?, then shrink: @escaping () -> Void) {
+        let shownCover = ScaledContent.liveCover(of: window, into: anchor.nsWindow, page: shell.selected?.webView, still: still)
+        // The window out of sight once the anchor, under it, has drawn what stands in for it.
+        frameWait = FrameWait(anchor.nsWindow, frames: 2) { [weak self, weak window, anchor] in
+            self?.frameWait = nil
+            guard let self, let window else { return }
+            self.leaveAnchor(anchor, window: window, cover: shownCover, then: shrink)
+        }
+    }
+
+    private func leaveAnchor(_ anchor: SpaceAnchor, window: ShellWindow, cover shownCover: NSView?, then shrink: @escaping () -> Void) {
         window.alphaValue = 0
         window.collectionBehavior = [.fullScreenPrimary, .moveToActiveSpace]
         anchor.closesItself = false
         // The anchor held until dismissed (letGo lets go of it once it is out of full screen).
         letGo(anchor) { [weak self, weak window, anchor] in
             guard let self, let window else { return }
-            self.moveContent {
-                self.root.removeFromSuperview()
-                self.root.autoresizingMask = [.width, .height]
-                window.contentView = self.root
-            }
             window.alphaValue = 1
             window.makeKeyAndOrderFront(nil)
             // The anchor goes once the screen has drawn the window over it.
             self.frameWait = FrameWait(window, frames: 2) { [weak self] in
                 self?.frameWait = nil
+                shownCover?.removeFromSuperview()
                 anchor.dismiss()
                 shrink()
             }
@@ -3038,95 +3045,151 @@ final class ScaledContent {
         view.setBoundsSize(base)
     }
 
-    /// Laid out for its size again. A page's view keeps showing what it drew at the old size, scaled to the new one,
-    /// until it has drawn at the new size (WebKit's next presentation update, 0.6 s at most): left as it was, it stood
-    /// at its old size in a corner, black beside it, for 0.1–0.35 s (recorded).
+    /// Laid out for its size again, behind what the screen shows now (a picture of the window, the video live in it) until
+    /// the page has been laid out and drawn at the new size, then crossfaded. Laid out in sight, the page stood at its old
+    /// size in a corner for a frame or two, black around it, and the video's box went dark for four or five while its
+    /// layer was made again (recorded).
     func end(then: @escaping () -> Void = {}) {
         let pages = Self.pages(in: view)
-        let before = pages.map { $0.frame.size }
-        // Smaller: WebKit clips what it drew to the new size at once, and the page scaled down showed black beside it
-        // (recorded). A picture of what is on the screen now stands over that until the page has drawn, then fades; not
-        // over the part still shown (the video in a picture of the window is empty).
-        var cover: NSView?
-        if let window = view.window, !pages.isEmpty, view.frame.width < view.bounds.width - 1,
-           let create = BrowserWindow.createImage {
-            let frame = window.frame, top = NSScreen.screens.first?.frame.maxY ?? frame.maxY
-            if let image = create(CGRect(x: frame.minX, y: top - frame.maxY, width: frame.width, height: frame.height), .optionIncludingWindow,
-                                  CGWindowID(window.windowNumber), [.bestResolution, .boundsIgnoreFraming])?.takeRetainedValue() {
-                let over = NSView(frame: view.bounds)
-                over.wantsLayer = true
-                over.layer?.contents = image
-                over.layer?.contentsGravity = .resize
-                over.autoresizingMask = [.width, .height]
-                view.addSubview(over, positioned: .above, relativeTo: nil)
-                cover = over
-            }
-        }
+        let cover = Self.cover(of: view, pages: pages)
         view.setBoundsSize(view.frame.size)
+        // Its frame is in the view's bounds, which have just changed: the whole view again, what is in it scaled along.
         cover?.frame = view.bounds
+        cover?.layoutSubtreeIfNeeded()
+        cover?.live?.tick()
         view.needsLayout = true
         view.layoutSubtreeIfNeeded()
-        var waiting = 0
-        for (web, old) in zip(pages, before) {
-            let new = web.frame.size
-            guard let layer = web.layer, old.width > 0, old.height > 0, new != old else { continue }
-            let sx = new.width / old.width, sy = new.height / old.height
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            // About the page's top left corner, where WebKit keeps what it drew.
-            let top: CGFloat = layer.isGeometryFlipped || web.isFlipped ? 0 : new.height
-            var t = CATransform3DMakeTranslation(0, top, 0)
-            t = CATransform3DScale(t, sx, sy, 1)
-            t = CATransform3DTranslate(t, 0, -top, 0)
-            layer.sublayerTransform = t
-            // Smaller: WebKit's clip is the new size, so only that much of what it drew shows, scaled down; the picture
-            // covers the rest and leaves that part (the video, live) through.
-            if let cover, let coverLayer = cover.layer, sx < 1 || sy < 1 {
-                let shown = NSRect(x: 0, y: web.isFlipped ? 0 : new.height - new.height * sy, width: new.width * sx, height: new.height * sy)
-                let hole = cover.convert(shown, from: web)
-                let path = CGMutablePath()
-                path.addRect(cover.bounds)
-                path.addRect(hole)
-                let mask = CAShapeLayer()
-                mask.frame = cover.bounds
-                mask.path = path
-                mask.fillRule = .evenOdd
-                coverLayer.mask = mask
-            }
-            CATransaction.commit()
-            waiting += 1
-            let started = Date()
-            var done = false
-            let release = {
-                guard !done else { return }
-                done = true
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                layer.sublayerTransform = CATransform3DIdentity
-                CATransaction.commit()
-                Debug.log("edges", "page drawn at its new size: \(Int(Date().timeIntervalSince(started) * 1000)) ms")
-                waiting -= 1
-                if waiting == 0 {
-                    if let cover { Self.fade(cover) }
-                    then()
+        guard let cover else { then(); return }
+        var waiting = pages.count
+        var done = false
+        let finish = {
+            guard !done else { return }
+            done = true
+            Self.fade(cover) { cover.live?.stop() }
+            then()
+        }
+        for web in pages {
+            Self.whenShown(web, width: web.frame.width) {
+                // Then a playing video's next frame at its new size (its layer is made again, dark until then: the cover
+                // went with the box still dark for three frames, recorded), and two frames of the screen more.
+                web.callAsyncJavaScript(Self.nextVideoFrame, arguments: [:], in: nil, in: .defaultClient) { _ in
+                    MainActor.assumeIsolated {
+                        guard let window = web.window else { waiting -= 1; if waiting <= 0 { finish() }; return }
+                        cover.waits.append(FrameWait(window, frames: 2) {
+                            waiting -= 1
+                            if waiting <= 0 { finish() }
+                        })
+                    }
                 }
             }
-            // Once what WebKit shows is laid out at the new width (its content layer, "content root"): its presentation
-            // update came at times before that showed (the page stood at its old size, black around it), and at times
-            // after (drawn at the new size and scaled again; recorded).
-            Self.whenShown(web, width: new.width) { release() }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { MainActor.assumeIsolated { release() } }
         }
-        if waiting == 0 {
-            if let cover { Self.fade(cover) }
-            then()
+        if pages.isEmpty { finish() }
+        // A watchdog for a page that doesn't draw.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MainActor.assumeIsolated { finish() } }
+    }
+
+    /// A picture of `window` over its content, and `page`'s video live in it where it is: what stands there for a moment
+    /// while the content moves to another window.
+    static func liveCover(over window: NSWindow, page web: WKWebView?) -> NSView? {
+        guard let content = window.contentView, let create = BrowserWindow.createImage else { return nil }
+        let frame = window.frame, top = NSScreen.screens.first?.frame.maxY ?? frame.maxY
+        guard let image = create(CGRect(x: frame.minX, y: top - frame.maxY, width: frame.width, height: frame.height), .optionIncludingWindow,
+                                 CGWindowID(window.windowNumber), [.bestResolution, .boundsIgnoreFraming])?.takeRetainedValue() else { return nil }
+        let cover = LiveCover(frame: content.bounds)
+        cover.wantsLayer = true
+        cover.layer?.contents = image
+        cover.layer?.contentsGravity = .resize
+        if let web, let rect = LiveVideo.videoRect(in: web), let layer = web.layer, let root = content.layer, web.window === window {
+            let box = NSView(frame: layer.convert(rect, to: root))
+            box.wantsLayer = true
+            box.layer?.backgroundColor = NSColor.black.cgColor
+            cover.addSubview(box)
+            cover.live = LiveVideo(web, in: box)
+        }
+        content.addSubview(cover, positioned: .above, relativeTo: nil)
+        return cover
+    }
+
+    /// A picture of `source` where it is on the screen, over `target`'s content, and `page`'s video live in it.
+    static func liveCover(of source: NSWindow, into target: NSWindow, page web: WKWebView?, still: CGImage? = nil) -> NSView? {
+        guard let content = target.contentView, let create = BrowserWindow.createImage else { return nil }
+        let frame = source.frame, top = NSScreen.screens.first?.frame.maxY ?? frame.maxY
+        guard let image = create(CGRect(x: frame.minX, y: top - frame.maxY, width: frame.width, height: frame.height), .optionIncludingWindow,
+                                 CGWindowID(source.windowNumber), [.bestResolution, .boundsIgnoreFraming])?.takeRetainedValue() else { return nil }
+        let cover = LiveCover(frame: content.convert(target.convertFromScreen(frame), from: nil))
+        cover.wantsLayer = true
+        cover.layer?.contents = image
+        cover.layer?.contentsGravity = .resize
+        if let web, web.window === source, let rect = LiveVideo.videoRect(in: web), let layer = web.layer,
+           let sourceRoot = source.contentView?.layer {
+            let inSource = layer.convert(rect, to: sourceRoot)
+            let box = NSView(frame: cover.convert(inSource, from: cover))
+            box.wantsLayer = true
+            box.layer?.backgroundColor = NSColor.black.cgColor
+            // The video's frame under the mirror, whose first frames come a few frames late in another window (the box
+            // was black for four, recorded).
+            box.layer?.contents = still
+            box.layer?.contentsGravity = .resizeAspect
+            cover.addSubview(box)
+            cover.live = LiveVideo(web, in: box)
+        }
+        content.addSubview(cover, positioned: .above, relativeTo: nil)
+        return cover
+    }
+
+    final class LiveCover: NSView {
+        var live: LiveVideo?
+        override func removeFromSuperview() {
+            live?.stop()
+            live = nil
+            super.removeFromSuperview()
         }
     }
 
-    private static func fade(_ view: NSView) {
-        guard let layer = view.layer else { view.removeFromSuperview(); return }
+    /// Waits for a playing video's next frame shown (0.5 s at most); at once without one.
+    private static let nextVideoFrame = """
+    const v = [...document.querySelectorAll('video')].find((v) => !v.paused && v.getBoundingClientRect().width > 0);
+    if (!v || !v.requestVideoFrameCallback) return 'none';
+    return await new Promise((resolve) => { v.requestVideoFrameCallback(() => resolve('frame')); setTimeout(() => resolve('timer'), 500); });
+    """
+
+    /// What is on the screen now over `view`: a picture of its window, and the shown page's video live where it is (a
+    /// picture of a window has a video's box empty).
+    private final class Cover: NSView {
+        var live: LiveVideo?
+        var waits: [FrameWait] = []
+    }
+
+    private static func cover(of view: NSView, pages: [WKWebView]) -> Cover? {
+        guard let window = view.window, let create = BrowserWindow.createImage else { return nil }
+        let frame = window.frame, top = NSScreen.screens.first?.frame.maxY ?? frame.maxY
+        guard let image = create(CGRect(x: frame.minX, y: top - frame.maxY, width: frame.width, height: frame.height), .optionIncludingWindow,
+                                 CGWindowID(window.windowNumber), [.bestResolution, .boundsIgnoreFraming])?.takeRetainedValue() else { return nil }
+        let cover = Cover(frame: view.bounds)
+        cover.autoresizesSubviews = true
+        cover.wantsLayer = true
+        cover.layer?.contents = image
+        cover.layer?.contentsGravity = .resize
+        cover.autoresizingMask = [.width, .height]
+        view.addSubview(cover, positioned: .above, relativeTo: nil)
+        // The video where it shows now (its layer, as WebKit hands it over, in the window's coordinates).
+        for web in pages {
+            guard let rect = LiveVideo.videoRect(in: web), let root = view.layer, let layer = web.layer else { continue }
+            let box = NSView(frame: cover.convert(layer.convert(rect, to: root), from: view))
+            box.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin, .maxYMargin, .width, .height]
+            box.wantsLayer = true
+            box.layer?.backgroundColor = NSColor.black.cgColor
+            cover.addSubview(box)
+            cover.live = LiveVideo(web, in: box, keepsSize: true)
+            break
+        }
+        return cover
+    }
+
+    private static func fade(_ view: NSView, then: @escaping () -> Void = {}) {
+        guard let layer = view.layer else { view.removeFromSuperview(); then(); return }
         CATransaction.begin()
-        CATransaction.setCompletionBlock { MainActor.assumeIsolated { view.removeFromSuperview() } }
+        CATransaction.setCompletionBlock { MainActor.assumeIsolated { view.removeFromSuperview(); then() } }
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 1
         fade.toValue = 0

@@ -30,6 +30,8 @@ final class SpaceAnchor: NSObject, NSWindowDelegate {
     }
 
     private let window: Window
+    /// Its window, for what stands over its content for a moment (BrowserWindow.handOver).
+    var nsWindow: NSWindow { window }
     /// A request for full screen the person made to the anchor, handed on (see Window).
     var onAsked: (() -> Void)? {
         get { window.asked }
@@ -60,16 +62,6 @@ final class SpaceAnchor: NSObject, NSWindowDelegate {
 
     /// Where it is on the screen: in full screen, the screen less the row beside the notch (above).
     var frame: NSRect { window.frame }
-
-    /// Shows `view` (the browser window's whole content, live) at `frame` in the screen's coordinates, kept at its size
-    /// whatever the anchor's: macOS shows only the anchor while it changes desktops, so the page goes on there, video
-    /// and all, rather than a picture of it. The browser's window takes it back once it stands there itself.
-    func host(_ view: NSView, at frame: NSRect) {
-        guard let content = window.contentView else { return }
-        view.autoresizingMask = []
-        content.addSubview(view)
-        view.frame = content.convert(window.convertFromScreen(frame), from: nil)
-    }
 
     /// Into full screen; `then` once its desktop is the one shown.
     func enter(then: @escaping () -> Void) {

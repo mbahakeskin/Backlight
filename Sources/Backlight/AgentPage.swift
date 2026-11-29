@@ -1185,7 +1185,35 @@ enum AgentPage {
   });
   document.addEventListener('load', tell, true); document.addEventListener('error', tell, true);
 
-  const animations = () => document.getAnimations().filter((a) => {
+  // The page's animations, found as they begin: WebKit's document.getAnimations() took the page's web process down
+  // on YouTube as it went on to the next video (a null element in its sort; 4 runs in 4, recorded), so each element
+  // that starts a CSS animation or transition is asked about its own, and the page script's own (animate) are kept
+  // as they are made.
+  const animEls = new Set(), scriptAnims = new Set();
+  for (const type of ['animationstart', 'transitionrun']) addEventListener(type, (e) => { if (e.target instanceof Element) animEls.add(e.target); }, true);
+  const animate0 = Element.prototype.animate;
+  if (animate0) Element.prototype.animate = wrap(animate0, (target, self, args) => {
+    const a = Reflect.apply(target, self, args);
+    try { scriptAnims.add(a); const out = () => scriptAnims.delete(a); a.finished.then(out, out); } catch (x) {}
+    return a;
+  });
+  const allAnimations = () => {
+    const out = [];
+    if (S.animMO) for (const r of S.animMO.takeRecords()) {
+      if (r.type === 'attributes') animEls.add(r.target);
+      else for (const n of r.addedNodes) if (n instanceof Element) animEls.add(n);
+    }
+    for (const a of scriptAnims) if (a.playState === 'finished' || a.playState === 'idle') scriptAnims.delete(a); else out.push(a);
+    for (const el of animEls) {
+      if (!el.isConnected) { animEls.delete(el); continue; }
+      let list = [];
+      try { list = el.getAnimations(); } catch (x) {}
+      if (!list.length) { animEls.delete(el); continue; }
+      for (const a of list) out.push(a);
+    }
+    return out;
+  };
+  const animations = () => allAnimations().filter((a) => {
     if (a.playState !== 'running' || S.bgAnimations.has(a)) return false;
     const end = a.effect && a.effect.getComputedTiming().endTime;
     return Number.isFinite(end);
@@ -1202,14 +1230,24 @@ enum AgentPage {
   const causes = (lazy) => count(S.timers) + count(S.raf) + liveNet() + animations().length + images(lazy).length;
   const watch = () => { for (const a of animations()) if (!S.watching.has(a)) { S.watching.add(a); a.finished.then(tell, tell); } };
   // Task turns, not frames: a window that is covered or in the background gets no frames, and a page is
-  // asked about its animations (document.getAnimations) with its styles brought up to date on the spot.
+  // asked about its animations (each element's getAnimations) with its styles brought up to date on the spot.
   const frames = (n) => new Promise((r) => { const go = () => { if (--n <= 0) r(); else st0(go, 0); }; st0(go, 0); });
 
   // The action is about to begin: all there is now is background.
   const begin = () => {
     S.active = true; S.cur = null;
+    // What the action changes (a class, a style, an element put in) may start a CSS transition or animation, whose
+    // event comes only with the next frame (none in a covered window): such elements are asked at once.
+    if (S.animMO) S.animMO.disconnect();
+    S.animMO = new MutationObserver((records) => {
+      for (const r of records) {
+        if (r.type === 'attributes') animEls.add(r.target);
+        else for (const n of r.addedNodes) if (n instanceof Element) animEls.add(n);
+      }
+    });
+    S.animMO.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style'] });
     for (const m of [S.timers, S.raf, S.net]) for (const k of m.keys()) m.set(k, 'bg');
-    for (const a of document.getAnimations()) S.bgAnimations.add(a);
+    for (const a of allAnimations()) S.bgAnimations.add(a);
     for (const i of document.images) if (!i.complete) S.bgImages.add(i);
     return true;
   };
@@ -1230,6 +1268,7 @@ enum AgentPage {
     const arm = (ms) => { ct0(timer); timer = st0(() => finish(S.noisy ? 'window' : 'quiet'), ms); };
     const finish = (why) => {
       if (done) return; done = true; S.listeners.delete(check); mo.disconnect(); ct0(timer); ct0(deadline);
+      if (S.animMO) { S.animMO.disconnect(); S.animMO = null; }
       if (why === 'quiet') S.strikes = 0;
       // A page that goes on being quiet quickly is forgiven its wasted waits, one for every five: a document that
       // lives for hours does not drift into the old window because of a few chance hits.
@@ -1255,14 +1294,16 @@ enum AgentPage {
       if (performance.now() - S.born < 300 && ++S.strikes >= 2) S.noisy = true;
       // What was still pending has shown it is long-lived: it is background from now on, and the next action need not wait for it.
       for (const m of [S.timers, S.raf, S.net]) for (const k of m.keys()) m.set(k, 'bg');
-      for (const a of document.getAnimations()) S.bgAnimations.add(a);
+      for (const a of allAnimations()) S.bgAnimations.add(a);
       for (const i of document.images) if (!i.complete) S.bgImages.add(i);
       finish('cap');
     }, cap);
     if (S.noisy) arm(win); else { S.listeners.add(check); st0(check, 0); }
   });
 
-  const api = { native: { st0, ct0, ra0 }, begin, settled, state: () => ({ timers: count(S.timers), raf: count(S.raf), net: count(S.net), anim: animations().length, imgs: images().length, noisy: S.noisy, waste: S.waste }) };
+  // Whether a finite animation is running, for the inspector's way of waiting (AgentQuiet).
+  const animating = () => allAnimations().some((a) => { const t = a.effect && a.effect.getComputedTiming(); return a.playState === 'running' && t && Number.isFinite(t.endTime); });
+  const api = { native: { st0, ct0, ra0 }, begin, settled, animating, state: () => ({ timers: count(S.timers), raf: count(S.raf), net: count(S.net), anim: animations().length, imgs: images().length, noisy: S.noisy, waste: S.waste }) };
   Object.defineProperty(window, KEY, { value: api, enumerable: false });
 })();
 """#

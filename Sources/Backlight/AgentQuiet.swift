@@ -207,7 +207,9 @@ final class InspectorWatch: NSObject, WKScriptMessageHandler {
     const animating = async () => {
       try {
         const r = await target.RuntimeAgent.evaluate.invoke({
-          expression: "document.getAnimations().some((a) => { const t = a.effect && a.effect.getComputedTiming(); return a.playState === 'running' && t && isFinite(t.endTime); })",
+          // Through the page's tracker (AgentPage.tracker), not document.getAnimations(): that took YouTube's web
+          // process down as it went on to the next video (recorded).
+          expression: "(() => { const q = window[Symbol.for('backlight.quiet')]; return !!(q && q.animating && q.animating()); })()",
           returnByValue: true, doNotPauseOnExceptionsAndMuteConsole: true, objectGroup: "bsQuiet" });
         return !!(r && r.result && r.result.value);
       } catch (e) { return false; }

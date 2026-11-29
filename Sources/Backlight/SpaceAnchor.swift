@@ -105,10 +105,10 @@ final class SpaceAnchor: NSObject, NSWindowDelegate {
 
     // MARK: - The browser's window, live
 
-    /// Shown in the anchor, live (a second host of its window's render context), where it stands on the screen, while
-    /// macOS makes the desktop and goes there: macOS shows only the anchor then. Taken out once the window stands there
-    /// itself (unmirror): left in, the row beside the notch went black for three frames each time the desktop was
-    /// come back to (recorded).
+    /// Shown in the anchor, live (a second host of its window's render context), where it stands on the screen, all
+    /// along: while macOS makes the desktop and goes there, macOS shows only the anchor; and coming back to the desktop
+    /// from another, macOS shows the anchor three or four frames before the browser's window, which then fades in over
+    /// it (the screen went black, reported; the anchor made red in a test, 2 returns in 6 showed it red).
     private var host: CALayer?
     private weak var mirrored: NSWindow?
 
@@ -139,15 +139,6 @@ final class SpaceAnchor: NSObject, NSWindowDelegate {
     }
 
     func windowDidResize(_ notification: Notification) { placeMirror() }
-
-    func unmirror() {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        host?.removeFromSuperlayer()
-        CATransaction.commit()
-        host = nil
-        mirrored = nil
-    }
 
     /// Nothing in it, clear: for macOS's own way out, which animates a picture of it along with the browser's window.
     func clear() {

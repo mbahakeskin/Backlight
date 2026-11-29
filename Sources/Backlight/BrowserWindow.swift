@@ -2172,9 +2172,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                 // a desktop a few frames late, and taken away sooner the anchor's black showed through it (5 frames
                 // later: a dim flash; 8: none; measured on 120 Hz). A count, not an event: none tells when the window
                 // is on the screen; the cover and the window look the same, so waiting longer costs nothing seen.
-                self.frameWait = FrameWait(window, frames: 12) { [weak self, weak anchor] in
+                self.frameWait = FrameWait(window, frames: 12) { [weak self] in
                     self?.frameWait = nil
-                    anchor?.unmirror()
                     rowHeld?.remove()
                     pages.forEach { Self.setOcclusionDetection($0, true) }
                 }

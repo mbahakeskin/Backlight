@@ -342,7 +342,11 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         let clockWidth: CGFloat = 64
         clock.frame = NSRect(x: bounds.maxX - clockWidth - 10, y: bounds.maxY - strip, width: clockWidth, height: strip)
         let change = {
-            self.clock.alphaValue = self.edgeToEdge && !self.shell.topBarOut ? 1 : 0
+            // Not while the window goes between its frames and desktops: shown at once as it began to grow, it came in
+            // through the crossfade of the page's two layouts, and coming out it stood in a strip of no height at the
+            // screen's top, half in sight, until the window had shrunk (reported as the clock flickering in and out).
+            // Faded in once full screen has settled (showClock).
+            self.clock.alphaValue = self.edgeToEdge && !self.shell.topBarOut && !self.inTransit && self.clockSettled ? 1 : 0
             self.topBar.frame = barFrame
             self.topBar.alphaValue = self.shell.topBarOut ? 1 : 0
             self.sidebar.frame = sideFrame
@@ -385,6 +389,17 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     }
 
     private var edgeToEdge: Bool { (window as? ShellWindow)?.edgeToEdge == true }
+
+    /// Full screen has settled on its own desktop: the clock may show.
+    private var clockSettled = false
+    private func showClock() {
+        clockSettled = true
+        guard edgeToEdge, !shell.topBarOut, !inTransit else { return }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.25
+            clock.animator().alphaValue = 1
+        }
+    }
 
     /// The room beside the notch in Backlight's own full screen, from what
     /// the screen says of the areas left and right of it; the halves keep
@@ -2087,6 +2102,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         behaviorBeforeAnchor = window.collectionBehavior
         // Over the menu bar from the start, growing over it: put up only once in full screen, the menu bar stood over
         // the page for half a second (reported).
+        clockSettled = false
         window.edgeToEdge = true
         shell.fullScreen = true
         resetMenuBar()
@@ -2151,6 +2167,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                 window.collectionBehavior = self.behaviorBeforeAnchor ?? [.fullScreenPrimary]
                 self.behaviorBeforeAnchor = nil
                 self.settleLevel()
+                self.showClock()
                 Debug.log("edges", "full screen on this desktop: macOS didn't make one")
                 return
             }
@@ -2179,6 +2196,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                 self.keepOnAnchorDesktop("shown")
                 self.frameWait = FrameWait(window, frames: 12) { [weak self] in
                     self?.frameWait = nil
+                    self?.showClock()
                     rowHeld?.remove()
                     pages.forEach { Self.setOcclusionDetection($0, true) }
                 }
@@ -2237,6 +2255,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 
     private func leaveEdges(_ window: ShellWindow) {
         inTransit = true
+        clockSettled = false
+        clock.alphaValue = 0
         shell.fullScreen = false
         resetMenuBar()
         window.isMovable = true
@@ -2279,8 +2299,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                 window?.makeKeyAndOrderFront(nil)
                 over()
             }
+        } else {
+            setOptions([])
         }
-        setOptions([])
+        // With the anchor, the menu bar comes back only once macOS has changed desktops (letGo, above): asked for before,
+        // macOS brought it down over the full-screen desktop, the clock half in sight at the top, and then slid
+        // desktops (reported as the clock flickering coming out; recorded).
         let scaled = ScaledContent(root, laidOutAt: window.contentRect(forFrameRect: frame).size)
         frameAnimation = FrameAnimation(window, to: frame, duration: anchor == nil ? 0.32 : 0.5, each: { scaled.follow() }) { [weak self] in
             self?.frameAnimation = nil

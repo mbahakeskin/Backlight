@@ -94,7 +94,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     var pageArea: NSView { page }
     let statusLine = StatusLine()
     /// The window's ground: the desktop, blurred, where no page is.
-    private let glass = NSVisualEffectView()
+    private let glass = NSGlassEffectView()
     /// The view the tabs' pages are in, for Split.swift.
     var pageView: NSView { page }
     // Split view (Split.swift).
@@ -224,9 +224,6 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         root.onLayout = { [weak self] in self?.layout(animated: false) }
         root.onExit = { [weak self] in self?.pointerLeft() }
 
-        glass.material = .underWindowBackground
-        glass.blendingMode = .behindWindow
-        glass.state = .active
         glass.autoresizingMask = [.width, .height]
         glass.frame = root.bounds
         root.addSubview(glass)
@@ -2211,6 +2208,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                 self.keepOnAnchorDesktop("shown")
                 self.frameWait = FrameWait(window, frames: 12) { [weak self] in
                     self?.frameWait = nil
+                    self?.anchor?.mirrorShown = false
                     self?.showClock()
                     rowHeld?.remove()
                     pages.forEach { Self.setOcclusionDetection($0, true) }
@@ -2387,6 +2385,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         // desktop once, with the anchor's own left black, when full screen was entered again right after leaving it).
         keepOnAnchorDesktop("in sight")
         followOcclusionWithEdges()
+        followWithMirror()
         guard let window, let tab = shell.selected else { return }
         // Out of sight by Backlight's own doing, not the person's: the window waiting unseen while the anchor is animated
         // into full screen or out (toggleEdgeToEdge), or covered by its page's own full screen (PageFullScreen.swift).
@@ -2431,11 +2430,37 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         }
     }
 
+    /// The anchor's live picture of the window (SpaceAnchor.mirrorShown) shown while the window is out of sight, ready
+    /// for a return to its desktop, where macOS shows the anchor a few frames before the window; hidden a dozen frames
+    /// after the window is back in sight there (the same count as on the way in: the window server shows a window that
+    /// has just come to a desktop a few frames late).
+    private var mirrorWait: FrameWait?
+    private func followWithMirror() {
+        // Left as it is on the way in or out (toggleEdgeToEdge has it then).
+        guard let anchor, let window, !inTransit else { return }
+        let inSight = edgeToEdge && window.alphaValue == 1 && window.isOnActiveSpace
+            && window.occlusionState.contains(.visible)
+        guard inSight else {
+            mirrorWait = nil
+            anchor.mirrorShown = true
+            return
+        }
+        guard anchor.mirrorShown, mirrorWait == nil, frameWait == nil else { return }
+        mirrorWait = FrameWait(window, frames: 12) { [weak self, weak anchor] in
+            guard let self else { return }
+            self.mirrorWait = nil
+            guard let window = self.window, self.edgeToEdge, !self.inTransit, window.isOnActiveSpace,
+                  window.occlusionState.contains(.visible) else { return }
+            anchor?.mirrorShown = false
+        }
+    }
+
     /// A move to another desktop is over (see windowDidChangeOcclusionState).
     @objc private func spaceChanged(_ notification: Notification) {
         if edgeToEdge { Debug.log("edges", "desktop changed: \(spaceState())") }
         rejoinAnchorIfApart("its own desktop shown without it")
         syncEdgeOptions()
+        followWithMirror()
         guard let window, let tab = shell.selected else { return }
         if window.isOnActiveSpace {
             if window.occlusionState.contains(.visible) { bringBackOnceSeen(tab) }
@@ -2877,24 +2902,11 @@ struct MenuBarClock: View {
             .monospacedDigit()
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            // Glass of what is under the clock's own window (ClockPanel): the page, or with the Dock touched the strip
-            // showing the page's row (RowCover), the same either way.
-            .background(BehindWindowBlur().clipShape(Capsule()))
-            .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+            // Apple's glass, of what is under the clock's own window (ClockPanel): the page, or with the Dock touched the
+            // strip showing the page's row (RowCover), the same either way.
+            .glassEffect(.regular, in: .capsule)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
     }
-}
-
-/// A blur of what is behind the clock's window.
-struct BehindWindowBlur: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.blendingMode = .behindWindow
-        view.material = .hudWindow
-        view.state = .active
-        return view
-    }
-    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
 }
 
 /// The time to the minute, for the clocks, moved on at each minute's start. It took the place of SwiftUI's

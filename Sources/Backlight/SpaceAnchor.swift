@@ -118,10 +118,11 @@ final class SpaceAnchor: NSObject, NSWindowDelegate {
 
     // MARK: - The browser's window, live
 
-    /// Shown in the anchor, live (a second host of its window's render context), where it stands on the screen, all
-    /// along: while macOS makes the desktop and goes there, macOS shows only the anchor; and coming back to the desktop
-    /// from another, macOS shows the anchor three or four frames before the browser's window, which then fades in over
-    /// it (the screen went black, reported; the anchor made red in a test, 2 returns in 6 showed it red).
+    /// Shown in the anchor, live (a second host of its window's render context), where it stands on the screen, while
+    /// the window is out of sight (mirrorShown): while macOS makes the desktop and goes there, macOS shows only the
+    /// anchor; and coming back to the desktop from another, macOS shows the anchor three or four frames before the
+    /// browser's window, which then fades in over it (the screen went black, reported; the anchor made red in a test,
+    /// 2 returns in 6 showed it red).
     private var host: CALayer?
     private weak var mirrored: NSWindow?
 
@@ -134,7 +135,7 @@ final class SpaceAnchor: NSObject, NSWindowDelegate {
         CATransaction.setDisableActions(true)
         host.setValue(id, forKey: "contextId")
         host.anchorPoint = .zero
-        if host.superlayer == nil { layer.addSublayer(host) }
+        if host.superlayer == nil, mirrorShown { layer.addSublayer(host) }
         CATransaction.commit()
         self.host = host
         placeMirror()
@@ -152,6 +153,24 @@ final class SpaceAnchor: NSObject, NSWindowDelegate {
     }
 
     func windowDidResize(_ notification: Notification) { placeMirror() }
+
+    /// Hidden while the browser's window is in sight over it: the window's glass (the sidebar's, the top bar's) is
+    /// drawn once for both hosts of its content, and the anchor, kept below the notch's row, has nothing there, so in
+    /// the row the glass came out black on the screen (reported; a screen recording showed it, a screenshot not; gone
+    /// with the mirror left out).
+    var mirrorShown = true {
+        didSet {
+            guard mirrorShown != oldValue else { return }
+            // Taken out, not hidden: hidden, it still took the glass's drawing, and the glass came out clear, no blur
+            // at all (recorded).
+            guard let host, let layer = window.contentView?.layer else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if mirrorShown { layer.addSublayer(host) } else { host.removeFromSuperlayer() }
+            CATransaction.commit()
+            if mirrorShown { placeMirror() }
+        }
+    }
 
     /// Nothing in it, clear: for macOS's own way out, which animates a picture of it along with the browser's window.
     func clear() {

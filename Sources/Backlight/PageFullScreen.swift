@@ -1118,7 +1118,9 @@ final class LiveVideo: NSObject {
         container.addSublayer(mirror)
         layer.addSublayer(container)
         CATransaction.commit()
-        let link = view.displayLink(target: self, selector: #selector(tick))
+        // The screen's frames, not the view's: a view's display link stopped once its window went into full screen
+        // (the anchor's), and the video stood at its old size in a box grown around it (recorded).
+        let link = (view.window?.screen ?? NSScreen.main)?.displayLink(target: self, selector: #selector(tick)) ?? view.displayLink(target: self, selector: #selector(tick))
         link.add(to: .main, forMode: .common)
         self.link = link
         tick()

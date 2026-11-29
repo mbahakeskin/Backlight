@@ -94,7 +94,11 @@ final class SpaceAnchor: NSObject, NSWindowDelegate {
 
     // Its own way in and out: it already stands over the whole screen (the browser's window grew there first, or will
     // shrink from there), so there is nothing to animate, and macOS changes desktops at once rather than sliding them.
-    func customWindowsToEnterFullScreen(for window: NSWindow) -> [NSWindow]? { [window] }
+    func customWindowsToEnterFullScreen(for window: NSWindow) -> [NSWindow]? { nativeEnter ? nil : [window] }
+
+    /// Into full screen macOS's own way: it grows a picture of the anchor from where it stands to the whole screen while
+    /// the desktops slide, as for any app's window. The anchor stands where the browser's window is, showing it.
+    var nativeEnter = false
     func customWindowsToExitFullScreen(for window: NSWindow) -> [NSWindow]? { nativeExit ? nil : [window] }
 
     /// Out of full screen macOS's own way: the desktop the browser's window goes back to slides in behind it while it

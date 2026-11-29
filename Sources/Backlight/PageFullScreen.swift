@@ -337,18 +337,42 @@ final class PageFullScreen: NSObject {
         }
     }
 
+    /// A press of fn F taken here and not yet let go.
+    private var globeFHeld = false
+
     private static func installGlobeF() {
-        _ = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+        _ = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { event in
+            if Debug.enabled, event.keyCode == 3 || event.keyCode == 63 {
+                let kind = event.type == .keyDown ? "down" : event.type == .keyUp ? "up" : "flags"
+                let window = event.window.map { String(describing: type(of: $0)) } ?? "none"
+                let key = NSApp.keyWindow.map { String(describing: type(of: $0)) } ?? "none"
+                let responder = NSApp.keyWindow?.firstResponder.map { String(describing: type(of: $0)) } ?? "none"
+                MainActor.assumeIsolated { Debug.log("keys", "\(event.keyCode) \(kind) flags \(event.modifierFlags.rawValue) repeat \(event.type == .keyDown && event.isARepeat) window \(window) key \(key) responder \(responder)") }
+            }
             let flags = event.modifierFlags.intersection([.function, .command, .control, .option, .shift])
-            guard event.keyCode == 3, flags == .function, !event.isARepeat else { return event }
+            // The rest of a press of fn F taken here (its repeats while held, its key up) is never the page's: passed on,
+            // the repeats reached YouTube as f, which took its video into full screen too (held half a second; recorded
+            // with real Globe key events).
+            if event.keyCode == 3, event.type == .keyUp || (event.type == .keyDown && event.isARepeat) {
+                let taken = MainActor.assumeIsolated { () -> Bool in
+                    guard shared.globeFHeld else { return false }
+                    if event.type == .keyUp { shared.globeFHeld = false }
+                    return true
+                }
+                return taken ? nil : event
+            }
+            guard event.type == .keyDown else { return event }
+            guard event.keyCode == 3, flags == .function else { return event }
             let handled = MainActor.assumeIsolated { () -> Bool in
                 let key = NSApp.keyWindow
                 if let window = shared.fullWindow, key === window, let controller = shared.controller {
+                    shared.globeFHeld = true
                     Debug.log("fullscreen", "fn F: the page leaves its full screen")
                     controller.perform(NSSelectorFromString("requestExitFullScreen"))
                     return true
                 }
                 guard let window = key as? ShellWindow else { return false }
+                shared.globeFHeld = true
                 Debug.log("fullscreen", "fn F: Backlight's full screen")
                 window.toggleFullScreen(nil)
                 return true

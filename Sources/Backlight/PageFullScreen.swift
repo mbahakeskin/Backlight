@@ -153,7 +153,11 @@ final class PageFullScreen: NSObject {
                     }
                     return (shared.startingFrame(for: controller, initial: initial, final: to), to)
                 }
-                original(controller, began, from, to, handler)
+                // Begun already (Lead): nothing left to grow. WebKit shrinks back to where it grew from, coming out, so
+                // that is set to the video's picture once it has begun (it came out with a cut, recorded).
+                let begun = MainActor.assumeIsolated { shared.lead != nil }
+                original(controller, began, begun ? to : from, to, handler)
+                if begun { setInitialFrame(controller, from) }
             }
             method_setImplementation(method, imp_implementationWithBlock(wrapper))
         }
@@ -350,7 +354,12 @@ final class PageFullScreen: NSObject {
             view.layer?.backgroundColor = NSColor.black.cgColor
             placeholder.addSubview(view)
             stillView = view
-            if let web = shot?.web { stillLive = LiveVideo(web, in: view) }
+            if let web = shot?.web {
+                stillLive = LiveVideo(web, in: view)
+                if Self.inPlace, lead == nil, let screen = window.screen ?? NSScreen.main {
+                    startLead(web, box: box, screen: screen)
+                }
+            }
         }
         if let still = shot?.still {
             if stillView == nil, let picture = shot?.picture {
@@ -360,10 +369,44 @@ final class PageFullScreen: NSObject {
                 placeholder.addSubview(view)
                 stillView = view
             }
-            stillView?.image = still
+            if let lead { lead.setStill(still) }
+            if stillLive != nil, let layer = stillView?.layer {
+                // Under the live video, for the frames before its first shows: NSImageView draws its image over its
+                // layer's sublayers, and the video stood still there until the animation began (0.5 s, recorded).
+                let picture = CALayer()
+                picture.frame = layer.bounds
+                picture.contents = still
+                picture.contentsGravity = .resizeAspect
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                layer.insertSublayer(picture, at: 0)
+                CATransaction.commit()
+            } else {
+                stillView?.image = still
+            }
         }
     }
     private var stillLive: LiveVideo?
+
+    /// Going in begun at once (Lead), until WebKit's window stands where it does.
+    private var lead: Lead?
+    private func startLead(_ web: WKWebView, box: NSRect, screen: NSScreen) {
+        let lead = Lead(web, box: box, screen: screen)
+        self.lead = lead
+        Debug.log("fullscreen", "going in at once from \(NSStringFromRect(box.integral))")
+        // A watchdog for a page that never goes in (refused, or slow beyond reason): what was begun goes.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self, weak lead] in
+            MainActor.assumeIsolated {
+                guard let self, let lead, self.lead === lead, self.fullWindow == nil else { return }
+                Debug.log("fullscreen", "the page didn't go in: what was begun goes")
+                self.dropLead()
+            }
+        }
+    }
+    private func dropLead() {
+        lead?.fade()
+        lead = nil
+    }
 
     /// The rectangle the animation starts from: the video's picture, when it is in the element going full screen.
     private func startingFrame(for controller: AnyObject, initial: CGRect, final: CGRect) -> CGRect {
@@ -593,12 +636,20 @@ final class PageFullScreen: NSObject {
         startWatching()
         Debug.log("fullscreen", "in place: \(NSStringFromRect(window.frame)) on \(NSStringFromRect(screen.frame))")
 
-        Self.setOpacity(backdrop, 1, animated: true)
-        let duration = Self.duration
+        // Begun already (Lead): WebKit's window comes in as it will stand, under it.
+        let lead = self.lead
+        Self.setOpacity(backdrop, 1, animated: lead == nil)
+        let duration = lead == nil ? Self.duration : 0.05
         CATransaction.begin()
         CATransaction.setCompletionBlock { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, let controller = self.controller else { return }
+                if let lead, lead === self.lead, let window = self.fullWindow {
+                    lead.handOver(to: window) { [weak self] in
+                        if self?.lead === lead { self?.lead = nil }
+                        Debug.log("fullscreen", "begun at once: WebKit's window shown")
+                    }
+                }
                 controller.perform(NSSelectorFromString("windowDidEnterFullScreen:"), with: Notification(name: NSWindow.didEnterFullScreenNotification, object: self.fullWindow))
                 // WebKit shows its window's title bar in full screen, for macOS's, which keeps it out of sight until
                 // the pointer goes to the top. Here it would stand over the video.
@@ -672,6 +723,14 @@ final class PageFullScreen: NSObject {
         unsafeBitCast(method_getImplementation(method), to: Set.self)(web, selector, on)
     }
 
+    /// WebKit's controller's `_initialFrame`, the rectangle it grew from and shrinks back to.
+    nonisolated private static func setInitialFrame(_ controller: AnyObject, _ frame: CGRect) {
+        guard let ivar = class_getInstanceVariable(type(of: controller), "_initialFrame"),
+              (ivar_getTypeEncoding(ivar).map { String(cString: $0) } ?? "").hasPrefix("{CGRect=") else { return }
+        let address = UnsafeMutableRawPointer(Unmanaged.passUnretained(controller).toOpaque()) + ivar_getOffset(ivar)
+        address.storeBytes(of: frame, as: CGRect.self)
+    }
+
     /// AppKit's (private) title bar opacity, the one WebKit sets.
     private static func setTitlebarAlpha(_ window: NSWindow, _ alpha: CGFloat) {
         typealias Set = @convention(c) (AnyObject, Selector, CGFloat) -> Void
@@ -699,6 +758,7 @@ final class PageFullScreen: NSObject {
 
     /// Done with this page's full screen: what was measured and put over WebKit's picture of the page goes.
     private func forget() {
+        dropLead()
         stillLive?.stop()
         stillLive = nil
         stillView?.removeFromSuperview()
@@ -890,5 +950,129 @@ final class LiveVideo: NSObject {
         link?.invalidate()
         link = nil
         container.removeFromSuperlayer()
+    }
+}
+
+/// A video's full screen begun at once, as the key is pressed: the video, live, grows from its box to the whole screen
+/// while black comes up behind it, over everything. WebKit only starts its own animation once the page has been laid
+/// out for full screen (0.4–0.5 s on YouTube, the video waiting in its box meanwhile: recorded), and then has nothing
+/// left to grow: its window comes in where this one already stands, and this one goes once WebKit's has been drawn.
+@MainActor
+final class Lead: NSObject {
+    let window: NSWindow
+    private let black = CALayer()
+    private let video = NSView()
+    private let picture = CALayer()
+    private var live: LiveVideo?
+    private var link: CADisplayLink?
+    private var start: CFTimeInterval?
+    private var held = 0
+    private let from: NSRect
+    private let to: NSRect
+    private var grown = false
+    private var whenGrown: (() -> Void)?
+    private var wait: FrameWait?
+
+    init(_ web: WKWebView, box: NSRect, screen: NSScreen) {
+        let frame = screen.frame
+        window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        from = box.offsetBy(dx: -frame.minX, dy: -frame.minY)
+        to = NSRect(origin: .zero, size: frame.size)
+        super.init()
+        window.isReleasedWhenClosed = false
+        window.backgroundColor = .clear
+        window.isOpaque = false
+        window.hasShadow = false
+        window.ignoresMouseEvents = true
+        window.animationBehavior = .none
+        window.collectionBehavior = [.fullScreenAuxiliary, .ignoresCycle]
+        window.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 3)
+        window.setFrame(frame, display: false)
+        let content = NSView(frame: to)
+        content.wantsLayer = true
+        window.contentView = content
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        black.frame = to
+        black.backgroundColor = NSColor.black.cgColor
+        black.opacity = 0
+        content.layer?.addSublayer(black)
+        video.frame = from
+        video.wantsLayer = true
+        content.addSubview(video)
+        picture.frame = video.bounds
+        picture.contentsGravity = .resizeAspect
+        video.layer?.addSublayer(picture)
+        CATransaction.commit()
+        live = LiveVideo(web, in: video)
+        window.orderFrontRegardless()
+        let link = window.displayLink(target: self, selector: #selector(step(_:)))
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    /// The video's frame as it was asked, under the live one while its first frames come.
+    func setStill(_ image: NSImage) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        picture.contents = image
+        CATransaction.commit()
+    }
+
+    @objc private func step(_ link: CADisplayLink) {
+        // The clock starts once the window is on the screen, the video where it was: a new window takes a frame or two
+        // to come, and the first one seen had the video a third of the way already (recorded).
+        if held < 2 { held += 1; return }
+        let start = self.start ?? link.timestamp
+        self.start = start
+        let t = min(1, max(0, (link.targetTimestamp - start) / PageFullScreen.duration))
+        let eased = 1 - pow(1 - t, 3)
+        func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * eased }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        video.frame = t >= 1 ? to : NSRect(x: mix(from.minX, to.minX), y: mix(from.minY, to.minY),
+                                          width: mix(from.width, to.width), height: mix(from.height, to.height))
+        picture.frame = video.bounds
+        black.opacity = Float(eased)
+        CATransaction.commit()
+        live?.tick()
+        guard t >= 1 else { return }
+        link.invalidate()
+        self.link = nil
+        grown = true
+        whenGrown?()
+        whenGrown = nil
+    }
+
+    /// WebKit's window is in, where this one stands: this one goes once it has grown and that one has been drawn.
+    func handOver(to full: NSWindow, then: @escaping () -> Void = {}) {
+        guard grown else {
+            whenGrown = { [weak self] in self?.handOver(to: full, then: then) }
+            return
+        }
+        wait = FrameWait(full, frames: 2) { [weak self] in self?.fade(then: then) }
+    }
+
+    /// Gone, fading (watchdog and the page leaving before it is in).
+    func fade(then: @escaping () -> Void = {}) {
+        link?.invalidate()
+        link = nil
+        whenGrown = nil
+        guard let layer = window.contentView?.layer else { close(); then(); return }
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { MainActor.assumeIsolated { self.close(); then() } }
+        let animation = CABasicAnimation(keyPath: "opacity")
+        animation.fromValue = 1
+        animation.toValue = 0
+        animation.duration = 0.12
+        layer.add(animation, forKey: "fade")
+        layer.opacity = 0
+        CATransaction.commit()
+    }
+
+    private func close() {
+        live?.stop()
+        live = nil
+        window.orderOut(nil)
     }
 }

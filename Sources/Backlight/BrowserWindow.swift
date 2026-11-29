@@ -2853,9 +2853,25 @@ struct MenuBarClock: View {
             .monospacedDigit()
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .glassEffect(.regular, in: .capsule)
+            // Blurred from the page under it only: glass looked at what is behind the window, which on the desktop of
+            // Backlight's full screen is macOS's hidden menu bar, black, and the capsule stood black on the screen (a
+            // picture of the screen showed it grey: reported with a photo of the screen).
+            .background(WithinWindowBlur().clipShape(Capsule()))
+            .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
     }
+}
+
+/// A blur of what the window itself shows under the view, nothing behind the window.
+struct WithinWindowBlur: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.blendingMode = .withinWindow
+        view.material = .hudWindow
+        view.state = .active
+        return view
+    }
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
 }
 
 /// The time to the minute, for the clocks, moved on at each minute's start. It took the place of SwiftUI's

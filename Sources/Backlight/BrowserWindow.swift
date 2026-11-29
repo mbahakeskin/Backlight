@@ -2144,9 +2144,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     private var anchorCover: NSView?
 
     private func moveToOwnDesktop(_ window: ShellWindow, screen: NSScreen, anchor: SpaceAnchor) {
-        // The row beside the notch, which the anchor leaves out once macOS takes it into full screen (it went black for
-        // 0.3–0.4 s, recorded): the window's own row, held over it on every desktop until the window is back.
-        let rowHeld = Self.holdRow(of: window, on: screen)
+        // No picture of the window's top row held over the screen's (as when it grew to the whole screen first): taken
+        // of the window where it stands, it put a copy of the page's header at the top of the screen, black around it
+        // (reported as the top going black and glitching at the start; seen in the person's recording, frame 164).
+        let rowHeld: RowCover? = nil
         // The window out of sight meanwhile (the anchor shows it), its pages drawing all the while: out of sight, WebKit
         // took them for hidden and stopped, and the window came back see-through for three frames (recorded).
         let pages = Self.pages(in: window)
@@ -2190,10 +2191,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                 // it): shown at once, YouTube's video stood small in a black box for a third of a second (recorded).
                 ScaledContent.whenSettled(pages, watchdog: 1.5) { [weak self, weak window] in
                     guard let self, let window, self.anchor === anchor else { return }
-                    NSAnimationContext.runAnimationGroup { context in
-                        context.duration = 0.15
-                        window.animator().alphaValue = 1
-                    }
+                    // At once: crossfaded, the picture stretched from the window and the page laid out anew showed
+                    // together, two headers, two videos (seen in the person's recording, frames 167–175).
+                    window.alphaValue = 1
                     self.keepOnAnchorDesktop("shown")
                     self.frameWait = FrameWait(window, frames: 24) { [weak self] in
                         self?.frameWait = nil
@@ -2205,29 +2205,51 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                     }
                 }
             }
-            window.makeKeyAndOrderFront(nil)
-            self.frameWait = FrameWait(window, frames: 2) { [weak self] in
-                self?.frameWait = nil
-                let kept = self?.onKept
-                self?.onKept = nil
-                kept?()
+            self.layOutForFullScreen(window, screen: screen) { [weak self, weak window] in
+                guard let self, let window else { return }
+                window.makeKeyAndOrderFront(nil)
+                self.frameWait = FrameWait(window, frames: 2) { [weak self] in
+                    self?.frameWait = nil
+                    let kept = self?.onKept
+                    self?.onKept = nil
+                    kept?()
+                }
+                self.settleLevel()
             }
-            self.settleLevel()
             let row = screen.safeAreaInsets.top > 0 ? screen.safeAreaInsets.top : (NSApp.mainMenu?.menuBarHeight ?? 24)
             self.rowCover.prepare(on: screen, row: (row + 2).rounded(.up))
             _ = self.rowImage(of: window, row: 1)
             Debug.log("edges", "on its own desktop: \(NSStringFromRect(window.frame)), on the desktop shown \(window.isOnActiveSpace)")
             self.rejoinAnchorIfApart("joined while another desktop was shown")
         }
-        // The window to the whole screen meanwhile, unseen, the page laid out at that size under a picture of it as it
-        // was (stretched, the video live in it), the same as what the anchor shows; then the page as laid out, crossfaded.
-        window.edgeToEdge = true
-        shell.fullScreen = true
-        resetMenuBar()
-        window.isMovable = false
-        window.level = .statusBar
-        window.setFrame(screen.frame, display: true)
-        settleToggle()
+    }
+
+    /// The window to the whole screen, unseen, once the anchor is in full screen; the video in the anchor's picture of it
+    /// held at its frame meanwhile: laid out anew before, while macOS grew the anchor, the page sized its video again and
+    /// the live copy in the picture stood small in a black box (recorded), its frames coming at a new size before its own.
+    private func layOutForFullScreen(_ window: ShellWindow, screen: NSScreen, then: @escaping () -> Void) {
+        LiveVideo.still(of: shell.selected?.webView) { [weak self, weak window] still in
+            guard let self, let window else { return }
+            if let cover = self.anchorCover as? ScaledContent.LiveCover {
+                if let still, let box = cover.subviews.first {
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    box.layer?.contents = still
+                    box.layer?.contentsGravity = .resizeAspect
+                    CATransaction.commit()
+                }
+                cover.live?.stop()
+                cover.live = nil
+            }
+            window.edgeToEdge = true
+            self.shell.fullScreen = true
+            self.resetMenuBar()
+            window.isMovable = false
+            window.level = .statusBar
+            window.setFrame(screen.frame, display: true)
+            self.settleToggle()
+            then()
+        }
     }
 
     /// The pages in a window.
@@ -2314,7 +2336,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         // With the anchor, the menu bar comes back only once macOS has changed desktops (letGo, above): asked for before,
         // macOS brought it down over the full-screen desktop, the clock half in sight at the top, and then slid
         // desktops (reported as the clock flickering coming out; recorded).
-        let scaled = ScaledContent(root, laidOutAt: window.contentRect(forFrameRect: frame).size)
+        // The page as it is in full screen, drawn smaller as the window shrinks, laid out once at the end: laid out at the
+        // small size as it began, it changed at once at full size (its header gone, its video larger), shrank so, and
+        // changed again at the end (seen in the person's recording, frames 36–56).
+        let scaled = ScaledContent(root)
         frameAnimation = FrameAnimation(window, to: frame, duration: anchor == nil ? 0.32 : 0.5, each: { scaled.follow() }) { [weak self] in
             self?.frameAnimation = nil
             scaled.end { over() }

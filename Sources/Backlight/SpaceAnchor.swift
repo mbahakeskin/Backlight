@@ -73,8 +73,17 @@ final class SpaceAnchor: NSObject, NSWindowDelegate {
         entered = then
         Debug.log("edges", "anchor: going into full screen")
         window.orderFront(nil)
-        window.toggleFullScreen(nil)
+        guard nativeEnter else { window.toggleFullScreen(nil); return }
+        // macOS's own way in once the screen has drawn it: asked at once, macOS began from a picture of it at the
+        // screen's bottom left corner, small (reported at the start; seen again in a recording here).
+        MainActor.assumeIsolated {
+            wait = FrameWait(window, frames: 3) { [weak self] in
+                self?.wait = nil
+                self?.window.toggleFullScreen(nil)
+            }
+        }
     }
+    @MainActor private var wait: FrameWait?
 
     /// Out of full screen; `then` once its desktop is gone and the one it came from is shown.
     func leave(then: @escaping () -> Void) {

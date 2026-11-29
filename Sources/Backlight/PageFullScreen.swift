@@ -1369,7 +1369,15 @@ final class Lead: NSObject {
             MainActor.assumeIsolated {
                 guard let self, self.link == nil, !self.gone else { return }
                 if case .success(let value) = result { Debug.log("fullscreen", "video placed for full screen: \(value as? String ?? "?")") }
-                self.wait = FrameWait(full, frames: 2) { [weak self] in self?.fade(then: then) }
+                // Then at once, two frames on, no crossfade: WebKit's own video is right from then on, while this one's
+                // is not (a second host of the video's frames gets them at their new size a few frames before its own
+                // size changes, and showed a frame of the video magnified), and crossfaded, the two showed together,
+                // one of them out of place (reported as a black flicker and a part of the video blown up going in;
+                // found frame by frame in the person's own recording; 0 such frames in 8 runs after, 6 in 6 before).
+                self.wait = FrameWait(full, frames: 2) { [weak self] in
+                    self?.remove()
+                    then()
+                }
             }
         }
     }

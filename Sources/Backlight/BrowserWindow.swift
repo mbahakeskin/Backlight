@@ -94,7 +94,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     var pageArea: NSView { page }
     let statusLine = StatusLine()
     /// The window's ground: the desktop, blurred, where no page is.
-    private let glass = NSGlassEffectView()
+    private let glass = Ground()
+    /// The handle for moving the window by its edges.
+    private let grab = GrabFrame()
     /// The view the tabs' pages are in, for Split.swift.
     var pageView: NSView { page }
     // Split view (Split.swift).
@@ -249,11 +251,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         root.addSubview(loading)
         clock.sizingOptions = []
         clock.safeAreaRegions = []
+        grab.frame = root.bounds
+        grab.autoresizingMask = [.width, .height]
+        root.addSubview(grab)
         clock.alphaValue = 0
         clock.autoresizingMask = [.width, .height]
         clockPanel.contentView = clock
-        window.addChildWindow(clockPanel, ordered: .above)
-        clockPanel.level = ClockPanel.over
     }
 
     /// `solid`: the panel is the one that takes a click on any part of it, a part that draws nothing included
@@ -347,6 +350,15 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         let clockWidth: CGFloat = 64
         clockRect = NSRect(x: bounds.maxX - clockWidth - 10, y: bounds.maxY - strip, width: clockWidth, height: strip)
         placeClock()
+        // The edges the window may be taken by: not where an edge brings a panel out (the left one the sidebar unless
+        // it is pinned, the top one the top bar unless the layout has none), and not in full screen.
+        var sides: Set<GrabFrame.Side> = []
+        if !edgeToEdge, !shell.fullScreen {
+            sides = [.right, .bottom]
+            if shell.sidebarOnly { sides.insert(.top) }
+            if shell.sidebarPinned { sides.insert(.left) }
+        }
+        grab.allowed = sides
         let change = {
             // Not while the window goes between its frames and desktops: shown at once as it began to grow, it came in
             // through the crossfade of the page's two layouts, and coming out it stood in a strip of no height at the
@@ -408,6 +420,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     private var clockSettled = false
     private func showClock() {
         clockSettled = true
+        // Its window is there only in full screen: left on in a window, empty and the size of nothing, it was the
+        // first window macOS's accessibility listed, before the browser's (measured).
+        if let window, clockPanel.parent == nil {
+            window.addChildWindow(clockPanel, ordered: .above)
+            clockPanel.level = ClockPanel.over
+        }
         guard clockOn, edgeToEdge, !shell.topBarOut, !inTransit else { return }
         placeClock()
         NSAnimationContext.runAnimationGroup { context in
@@ -629,6 +647,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     private func pointer(at point: NSPoint) {
         let bounds = root.bounds
         reach(point)
+        grab.follow(grab.convert(point, from: root))
         // While a scrolling screenshot is taken the bars stay away (they would come over the part chosen).
         if scrollShot != nil { return }
         if !shell.sidebarPinned {
@@ -729,6 +748,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     }
 
     private func pointerLeft() {
+        grab.follow(nil)
         if shell.sidebarShown { linger(.side) }
         // In full screen the pointer leaves for the menu bar above the bar;
         // the bar stays for it to come back down.
@@ -2273,6 +2293,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         inTransit = true
         clockSettled = false
         clock.alphaValue = 0
+        window.removeChildWindow(clockPanel)
+        clockPanel.orderOut(nil)
         shell.fullScreen = false
         resetMenuBar()
         window.isMovable = true
@@ -2802,6 +2824,139 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         Windows.closed(self)
         Session.touch()
     }
+}
+
+/// A handle for moving the window by its edges (asked for: in a window the edges were too thin to take it by). Near
+/// an edge free of other uses, a thin pill fades in along it after a moment's rest (so a quick reach for the page's
+/// scroll bar is not taken); while it shows, a wider strip than the pill (`grip`) takes the drag and moves the window.
+/// The outermost points stay macOS's, for resizing.
+final class GrabFrame: NSView {
+    enum Side: CaseIterable { case left, right, top, bottom }
+
+    /// The edges it may show at, chosen by the window's layout.
+    var allowed: Set<Side> = [] { didSet { if let side = shown, !allowed.contains(side) { show(nil) } } }
+    private(set) var shown: Side?
+    /// How near an edge the pointer comes before the pill shows.
+    static let reach: CGFloat = 14
+    /// How wide the strip that takes the drag is.
+    static let grip: CGFloat = 12
+    /// The pill: how thick, and how far in from the edge.
+    static let line: CGFloat = 4
+    static let gap: CGFloat = 4
+    private let pill = CALayer()
+    private var waiting: Timer?
+    private var pending: Side?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        pill.cornerRadius = Self.line / 2
+        pill.opacity = 0
+        layer?.addSublayer(pill)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var mouseDownCanMoveWindow: Bool { true }
+
+    /// The pointer is at `point` (in this view's coordinates), or gone (nil).
+    func follow(_ point: NSPoint?) {
+        guard let point, bounds.contains(point) else { return wait(for: nil) }
+        let near = allowed.first { distance(point, $0) <= Self.reach && along(point, $0) }
+        if near == shown { waiting?.invalidate(); waiting = nil; pending = nil; return }
+        if near == nil { return show(nil) }
+        wait(for: near)
+    }
+
+    private func wait(for side: Side?) {
+        guard side != pending || side == nil else { return }
+        waiting?.invalidate()
+        waiting = nil
+        pending = side
+        guard let side else { return show(nil) }
+        waiting = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.pending == side else { return }
+                self.pending = nil
+                self.waiting = nil
+                self.show(side)
+            }
+        }
+    }
+
+    private func distance(_ point: NSPoint, _ side: Side) -> CGFloat {
+        switch side {
+        case .left: point.x
+        case .right: bounds.maxX - point.x
+        case .bottom: point.y
+        case .top: bounds.maxY - point.y
+        }
+    }
+
+    /// Away from the corners, which are macOS's for resizing both ways.
+    private func along(_ point: NSPoint, _ side: Side) -> Bool {
+        let corner: CGFloat = 24
+        switch side {
+        case .left, .right: return point.y > corner && point.y < bounds.maxY - corner
+        case .top, .bottom: return point.x > corner && point.x < bounds.maxX - corner
+        }
+    }
+
+    private func show(_ side: Side?) {
+        guard side != shown else { return }
+        shown = side
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.15)
+        if let side {
+            // Grey with a light rim: seen on a white page and on a black one alike (the label colour of the
+            // window's appearance was lost on a page of the other brightness: measured).
+            pill.backgroundColor = CGColor(gray: 0.45, alpha: 0.75)
+            pill.borderColor = CGColor(gray: 1, alpha: 0.45)
+            pill.borderWidth = 0.5
+            let length: CGFloat = 0.3
+            switch side {
+            case .left: pill.frame = NSRect(x: Self.gap, y: bounds.midY - bounds.height * length / 2, width: Self.line, height: bounds.height * length)
+            case .right: pill.frame = NSRect(x: bounds.maxX - Self.gap - Self.line, y: bounds.midY - bounds.height * length / 2, width: Self.line, height: bounds.height * length)
+            case .bottom: pill.frame = NSRect(x: bounds.midX - bounds.width * length / 2, y: Self.gap, width: bounds.width * length, height: Self.line)
+            case .top: pill.frame = NSRect(x: bounds.midX - bounds.width * length / 2, y: bounds.maxY - Self.gap - Self.line, width: bounds.width * length, height: Self.line)
+            }
+            pill.opacity = 1
+        } else {
+            pill.opacity = 0
+        }
+        CATransaction.commit()
+    }
+
+    /// The strip that takes the drag while the pill shows.
+    private func strip(_ side: Side) -> NSRect {
+        let corner: CGFloat = 24
+        switch side {
+        case .left: return NSRect(x: 2, y: corner, width: Self.grip, height: bounds.height - corner * 2)
+        case .right: return NSRect(x: bounds.maxX - Self.grip - 2, y: corner, width: Self.grip, height: bounds.height - corner * 2)
+        case .bottom: return NSRect(x: corner, y: 2, width: bounds.width - corner * 2, height: Self.grip)
+        case .top: return NSRect(x: corner, y: bounds.maxY - Self.grip - 2, width: bounds.width - corner * 2, height: Self.grip)
+        }
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let side = shown, let superview else { return nil }
+        return strip(side).contains(convert(point, from: superview)) ? self : nil
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        NSCursor.closedHand.push()
+        window?.performDrag(with: event)
+        NSCursor.pop()
+    }
+
+    override func mouseMoved(with event: NSEvent) { NSCursor.openHand.set() }
+}
+
+/// The window's ground (the blurred desktop where no page is): taken by, it moves the window, as macOS's own
+/// windows' backgrounds do (in a layout with the page set in from the edges, that border was the one place to hold).
+final class Ground: NSGlassEffectView {
+    override var mouseDownCanMoveWindow: Bool { true }
 }
 
 /// The window's content view: lays its children out when resized and says

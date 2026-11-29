@@ -171,6 +171,11 @@ final class PageFullScreen: NSObject {
                                 setAutomaticInsets(web, false)
                                 Debug.log("fullscreen", "insets over the page were \(web.obscuredContentInsets)")
                                 web.obscuredContentInsets = NSEdgeInsetsZero
+                                // And none for WebKit to put back as it begins to come out: it put back the ones it had
+                                // kept from going in, and the page moved 32 points down, black above it, for two frames
+                                // before shrinking (recorded). The page's own come back once it is out (did exit),
+                                // under what covers it then.
+                                clearSavedInsets(controller)
                             }
                         }
                     }
@@ -201,6 +206,7 @@ final class PageFullScreen: NSObject {
                     Debug.log("fullscreen", "covered: the page's view back in Backlight's window")
                     (controller as? NSWindowController)?.window?.alphaValue = 0
                     shared.uncoverWhenSettled(cover, controller)
+                    shared.landExitLead()
                 }
             }
             method_setImplementation(method, imp_implementationWithBlock(wrapper))
@@ -224,7 +230,10 @@ final class PageFullScreen: NSObject {
                 }
                 let cover = MainActor.assumeIsolated { shared.coverForReturn(controller) }
                 original(controller, finish)
-                if let cover { MainActor.assumeIsolated { shared.uncoverWhenSettled(cover, controller) } }
+                MainActor.assumeIsolated {
+                    if let cover { shared.uncoverWhenSettled(cover, controller) }
+                    shared.landExitLead()
+                }
             }
             method_setImplementation(method, imp_implementationWithBlock(wrapper))
         }
@@ -831,7 +840,26 @@ final class PageFullScreen: NSObject {
             return true
         }
         let backdrop = self.backdrop
-        if let backdrop { Self.setOpacity(backdrop, 0, animated: true) }
+        // Coming out Backlight's way: the video, live, shrinks from the screen to its box in the page in a window of its
+        // own, the black going behind it, and WebKit's window, out of sight, does its part at once under it. WebKit's own
+        // animation went in steps, the video held two or three frames at a time while YouTube laid its page out again
+        // (100%, 80%, 70%, then its box: reported as the video going back and jumping at the end; recorded).
+        var lead: Lead?
+        if let picture = shot?.picture, let web = Self.webView(of: controller), let screen = window.screen ?? NSScreen.main {
+            let made = Lead(web, from: screen.frame, to: picture, screen: screen, darkening: false)
+            lead = made
+            exitLead = made
+            if let backdrop { Self.setOpacity(backdrop, 0, animated: false) }
+        } else if let backdrop {
+            Self.setOpacity(backdrop, 0, animated: true)
+        }
+        // The menu bar back as the video begins to shrink, macOS bringing it down over the page coming back: put back at
+        // the end, its row stood black (a hidden menu bar beside the notch) for the whole way out, then came at once
+        // (reported as the menu bar coming back oddly from black; recorded).
+        if let optionsBefore {
+            NSApp.presentationOptions = optionsBefore
+            self.optionsBefore = nil
+        }
         // WebKit fades its black from black to the colour its view has, which is black by now: the page came back at
         // once at the end (recorded). Clear, it fades in under the shrinking video.
         Debug.log("fullscreen", "coming out in place")
@@ -841,8 +869,7 @@ final class PageFullScreen: NSObject {
             background.layer?.backgroundColor = NSColor.clear.cgColor
             CATransaction.commit()
         }
-        CATransaction.begin()
-        CATransaction.setCompletionBlock { [weak self] in
+        let completion: () -> Void = { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, let controller = self.controller else { return }
                 // WebKit's window out of sight as soon as it has shrunk, the video live where it has landed in WebKit's
@@ -861,9 +888,35 @@ final class PageFullScreen: NSObject {
                 }
             }
         }
+        if let lead {
+            // WebKit's way out once this one stands over it.
+            lead.onStart = { [weak self, weak window] in
+                guard let self, let window else { return }
+                window.alphaValue = 0
+                CATransaction.begin()
+                CATransaction.setCompletionBlock(completion)
+                self.call(controller, "window:startCustomAnimationToExitFullScreenWithDuration:", window, duration: 0.05)
+                CATransaction.commit()
+            }
+            return true
+        }
+        CATransaction.begin()
+        CATransaction.setCompletionBlock(completion)
         call(controller, "window:startCustomAnimationToExitFullScreenWithDuration:", window, duration: Self.duration)
         CATransaction.commit()
         return true
+    }
+
+    /// Coming out Backlight's way (exitInPlace), until it has landed and the page is back under it.
+    private var exitLead: Lead?
+    private func landExitLead() {
+        guard let lead = exitLead else { return }
+        lead.whenLanded { [weak self, weak lead] in
+            guard let self, let lead, self.exitLead === lead else { return }
+            self.exitLead = nil
+            lead.remove()
+            Debug.log("fullscreen", "came out Backlight's way")
+        }
     }
 
     /// The page's view WebKit's controller is for, kept in a WeakObjCPtr (a C++ wrapper around a weak reference).
@@ -889,6 +942,14 @@ final class PageFullScreen: NSObject {
         let selector = NSSelectorFromString("_setAutomaticallyAdjustsContentInsets:")
         guard let method = class_getInstanceMethod(WKWebView.self, selector) else { return }
         unsafeBitCast(method_getImplementation(method), to: Set.self)(web, selector, on)
+    }
+
+    /// WebKit's controller's `_savedObscuredContentInsets` (a RectEdges<float>: four floats), set to none.
+    nonisolated private static func clearSavedInsets(_ controller: AnyObject) {
+        guard let ivar = class_getInstanceVariable(type(of: controller), "_savedObscuredContentInsets"),
+              (ivar_getTypeEncoding(ivar).map { String(cString: $0) } ?? "").hasPrefix("{RectEdges<float>") else { return }
+        let address = UnsafeMutableRawPointer(Unmanaged.passUnretained(controller).toOpaque()) + ivar_getOffset(ivar)
+        for i in 0..<4 { address.storeBytes(of: Float(0), toByteOffset: i * 4, as: Float.self) }
     }
 
     /// WebKit's controller's `_initialFrame`, the rectangle it grew from and shrinks back to.
@@ -927,6 +988,8 @@ final class PageFullScreen: NSObject {
     /// Done with this page's full screen: what was measured and put over WebKit's picture of the page goes.
     private func forget() {
         dropLead()
+        exitLead?.remove()
+        exitLead = nil
         stillLive?.stop()
         stillLive = nil
         stillView?.removeFromSuperview()
@@ -1028,12 +1091,18 @@ final class LiveVideo: NSObject {
     /// frames before the frames come at the new size (the video's box went dark, or showed the old frames small, meanwhile).
     private let keepsSize: Bool
     private var kept: CGSize?
-    private weak var host: NSView?
+    private weak var hostLayer: CALayer?
 
-    init?(_ web: WKWebView, in host: NSView, keepsSize: Bool = false) {
-        guard let kind = NSClassFromString("CALayerHost") as? CALayer.Type, let layer = host.layer else { return nil }
+    convenience init?(_ web: WKWebView, in host: NSView, keepsSize: Bool = false) {
+        guard let layer = host.layer else { return nil }
+        self.init(web, inLayer: layer, linkedTo: host, keepsSize: keepsSize)
+    }
+
+    /// In a layer of one's own (one AppKit doesn't lay out), the frames of the screen `view` is on driving it.
+    init?(_ web: WKWebView, inLayer layer: CALayer, linkedTo view: NSView, keepsSize: Bool = false) {
+        guard let kind = NSClassFromString("CALayerHost") as? CALayer.Type else { return nil }
         self.web = web
-        self.host = host
+        self.hostLayer = layer
         self.keepsSize = keepsSize
         mirror = kind.init()
         super.init()
@@ -1045,7 +1114,7 @@ final class LiveVideo: NSObject {
         container.addSublayer(mirror)
         layer.addSublayer(container)
         CATransaction.commit()
-        let link = host.displayLink(target: self, selector: #selector(tick))
+        let link = view.displayLink(target: self, selector: #selector(tick))
         link.add(to: .main, forMode: .common)
         self.link = link
         tick()
@@ -1102,8 +1171,11 @@ final class LiveVideo: NSObject {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         // The host's size, which follows the view it is in (a layer's sublayers don't).
-        if let bounds = host?.layer?.bounds, container.frame != bounds { container.frame = bounds }
-        if (mirror.value(forKey: "contextId") as? NSNumber)?.uint32Value != context.uint32Value { mirror.setValue(context, forKey: "contextId") }
+        if let bounds = hostLayer?.bounds, container.frame != bounds { container.frame = bounds }
+        if (mirror.value(forKey: "contextId") as? NSNumber)?.uint32Value != context.uint32Value {
+            if Debug.enabled, logged { Debug.log("fullscreen", "live video: context now \(context) (was \((mirror.value(forKey: "contextId") as? NSNumber)?.uint32Value ?? 0))") }
+            mirror.setValue(context, forKey: "contextId")
+        }
         // The frames fill the host's bounds, fitted (the video's gravity); the same bounds here, scaled to the box.
         let size = keepsSize ? (kept ?? source.bounds.size) : source.bounds.size
         if kept == nil { kept = size }
@@ -1137,27 +1209,38 @@ final class LiveVideo: NSObject {
 final class Lead: NSObject {
     let window: NSWindow
     private let black = CALayer()
-    private let video = NSView()
+    private let stage = CALayer()
     private let picture = CALayer()
     private var live: LiveVideo?
     private var link: CADisplayLink?
     private var start: CFTimeInterval?
     private var held = 0
+    /// Once it is on the screen, as its animation begins.
+    var onStart: (() -> Void)?
+    private var startWait: FrameWait?
+    private let darkening: Bool
     private let from: NSRect
     private let to: NSRect
     private var grown = false
     private var whenGrown: (() -> Void)?
     private var wait: FrameWait?
 
-    init(_ web: WKWebView, box: NSRect, screen: NSScreen) {
+    /// Going in: from the video's box to the whole screen, black coming up behind it.
+    convenience init(_ web: WKWebView, box: NSRect, screen: NSScreen) {
+        self.init(web, from: box, to: screen.frame, screen: screen, darkening: true)
+    }
+
+    /// `from`, `to`: on the screen. `darkening`: black comes up behind (going in), or goes (coming out).
+    init(_ web: WKWebView, from start: NSRect, to end: NSRect, screen: NSScreen, darkening: Bool) {
+        self.darkening = darkening
         self.web = web
         // The page goes on drawing under this window, which covers it: taken for hidden, WebKit held its frames (and the
         // page's own animation frames) until this one went, and the page's last layout change came after (a jump).
         PiP.keepAwake(web, true)
         let frame = screen.frame
         window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        from = box.offsetBy(dx: -frame.minX, dy: -frame.minY)
-        to = NSRect(origin: .zero, size: frame.size)
+        from = start.offsetBy(dx: -frame.minX, dy: -frame.minY)
+        to = end.offsetBy(dx: -frame.minX, dy: -frame.minY)
         super.init()
         window.isReleasedWhenClosed = false
         window.backgroundColor = .clear
@@ -1168,23 +1251,33 @@ final class Lead: NSObject {
         window.collectionBehavior = [.fullScreenAuxiliary, .ignoresCycle]
         window.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 3)
         window.setFrame(frame, display: false)
-        let content = NSView(frame: to)
+        let content = NSView(frame: NSRect(origin: .zero, size: frame.size))
         content.wantsLayer = true
         window.contentView = content
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        black.frame = to
+        black.frame = content.bounds
         black.backgroundColor = NSColor.black.cgColor
-        black.opacity = 0
+        black.opacity = darkening ? 0 : 1
         content.layer?.addSublayer(black)
-        video.frame = from
-        video.wantsLayer = true
-        content.addSubview(video)
-        picture.frame = video.bounds
+        let small = darkening ? from : to
+        let screenBounds = content.bounds
+        let scale = min(screenBounds.width / max(small.width, 1), screenBounds.height / max(small.height, 1))
+        let big = NSRect(x: (screenBounds.width - small.width * scale) / 2, y: (screenBounds.height - small.height * scale) / 2,
+                         width: small.width * scale, height: small.height * scale)
+        stage.anchorPoint = .zero
+        stage.bounds = CGRect(origin: .zero, size: big.size)
+        stage.position = big.origin
+        content.layer?.addSublayer(stage)
+        let s = small.width / big.width
+        smallTransform = CATransform3DConcat(CATransform3DMakeScale(s, s, 1),
+                                             CATransform3DMakeTranslation(small.minX - big.minX, small.minY - big.minY, 0))
+        stage.transform = darkening ? smallTransform : CATransform3DIdentity
+        picture.frame = stage.bounds
+        stage.addSublayer(picture)
         picture.contentsGravity = .resizeAspect
-        video.layer?.addSublayer(picture)
         CATransaction.commit()
-        live = LiveVideo(web, in: video)
+        live = LiveVideo(web, inLayer: stage, linkedTo: content)
         window.orderFrontRegardless()
         let link = window.displayLink(target: self, selector: #selector(step(_:)))
         link.add(to: .main, forMode: .common)
@@ -1200,29 +1293,60 @@ final class Lead: NSObject {
     }
 
     @objc private func step(_ link: CADisplayLink) {
-        // The clock starts once the window is on the screen, the video where it was: a new window takes a frame or two
-        // to come, and the first one seen had the video a third of the way already (recorded).
+        // Begun once the window is on the screen, the video where it was: a new window takes a frame or two to come, and
+        // the first one seen had the video a third of the way already (recorded).
         if held < 2 { held += 1; return }
-        let start = self.start ?? link.timestamp
-        self.start = start
-        let t = min(1, max(0, (link.targetTimestamp - start) / PageFullScreen.duration))
-        let eased = FrameAnimation.curve(t)
-        func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * eased }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        video.frame = t >= 1 ? to : NSRect(x: mix(from.minX, to.minX), y: mix(from.minY, to.minY),
-                                          width: mix(from.width, to.width), height: mix(from.height, to.height))
-        picture.frame = video.bounds
-        black.opacity = Float(eased)
-        CATransaction.commit()
-        live?.tick()
-        guard t >= 1 else { return }
         link.invalidate()
         self.link = nil
+        // What starts with it (WebKit's way out, which holds the main thread a tenth of a second) once the animation is in
+        // the render server's hands, a frame later: before, the animation reached it only after, and the video stood
+        // still six frames and then jumped (recorded).
+        if let started = onStart {
+            onStart = nil
+            startWait = FrameWait(window, frames: 1) { [weak self] in
+                self?.startWait = nil
+                started()
+            }
+        }
+        // Run by Core Animation, not stepped here: coming out, the page's view going back into Backlight's window held
+        // the main thread for a tenth of a second, and the video stood still and then jumped (recorded).
+        let layer = stage
+        let curve = CAMediaTimingFunction(controlPoints: 0.25, 0, 0, 1)
+        let target = darkening ? CATransform3DIdentity : smallTransform
+        CATransaction.begin()
+        // Only the animations added here: setting the end values with actions on added an implicit one of its own (a
+        // quarter of a second, the default) over each, and as it ended the stage went back to where the longer one was
+        // (16 pixels, then the last seven frames again: reported as the video going back and jumping at the end; seen
+        // in the layer's animation keys, "move,transform").
+        CATransaction.setDisableActions(true)
+        CATransaction.setCompletionBlock { MainActor.assumeIsolated { self.land() } }
+        let move = CABasicAnimation(keyPath: "transform")
+        move.fromValue = layer.transform
+        move.toValue = target
+        move.duration = PageFullScreen.duration
+        move.timingFunction = curve
+        layer.add(move, forKey: "move")
+        layer.transform = target
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = black.opacity
+        fade.toValue = darkening ? 1 : 0
+        fade.duration = PageFullScreen.duration
+        fade.timingFunction = curve
+        black.add(fade, forKey: "fade")
+        black.opacity = darkening ? 1 : 0
+        CATransaction.commit()
+    }
+
+    private func land() {
+        guard !gone, !grown else { return }
         grown = true
         whenGrown?()
         whenGrown = nil
     }
+
+    /// The video laid out once, large (fitted to the screen at the small box's shape), and drawn at the small box by a
+    /// transform (scaled about its corner, then moved): what Core Animation moves between.
+    private var smallTransform = CATransform3DIdentity
 
     /// WebKit's window is in, where this one stands: this one goes once it has grown and that one has been drawn.
     func handOver(to full: NSWindow, then: @escaping () -> Void = {}) {
@@ -1275,6 +1399,20 @@ final class Lead: NSObject {
       requestAnimationFrame(tick);
     });
     """
+
+    /// `then` once it has reached where it goes (at once if it has).
+    func whenLanded(_ then: @escaping () -> Void) {
+        if grown { then() } else { whenGrown = then }
+    }
+
+    /// Gone at once (what is under it shows the same).
+    func remove() {
+        gone = true
+        link?.invalidate()
+        link = nil
+        whenGrown = nil
+        close()
+    }
 
     /// Gone, fading (watchdog and the page leaving before it is in).
     func fade(then: @escaping () -> Void = {}) {

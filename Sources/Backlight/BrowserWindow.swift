@@ -2490,7 +2490,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     /// the way out. So they are on only while the window is on the desktop
     /// shown, and taken off while it is not.
     private func syncEdgeOptions() {
-        guard edgeToEdge, let window else { return }
+        // Not while the window goes between its frames and desktops (its full screen is set up or put away then):
+        // coming out, the desktop change put the hidden options back for a moment, and the Dock came out and went again
+        // (reported; seen in the log, options 0, 10, 0).
+        guard edgeToEdge, !inTransit, let window else { return }
         if window.isOnActiveSpace {
             resetMenuBar()
             setOptions(BrowserWindow.hiddenOptions)

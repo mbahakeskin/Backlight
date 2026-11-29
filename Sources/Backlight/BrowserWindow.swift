@@ -2205,6 +2205,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                 self.frameWait = FrameWait(window, frames: 12) { [weak self] in
                     self?.frameWait = nil
                     self?.showClock()
+                    DesktopSlide.askOnce()
                     rowHeld?.remove()
                     pages.forEach { Self.setOcclusionDetection($0, true) }
                 }
@@ -2315,8 +2316,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                 self?.frameWait = FrameWait(window ?? anchor.nsWindow, frames: 2) {
                     anchor.dismiss()
                     slide.whenDone {
-                        slide.remove()
-                        over()
+                        slide.finish { over() }
                     }
                 }
                 over()
@@ -3579,6 +3579,7 @@ final class DesktopSlide {
     private let strip = CALayer()
     private let picture = CALayer()
     private let black = CALayer()
+    private var hasPicture = false
     private var done = false
     private var whenOver: (() -> Void)?
 
@@ -3589,18 +3590,20 @@ final class DesktopSlide {
         // A test copy without the permission takes the picture from a file (a debug default), to see the slide.
         if Debug.enabled, let path = UserDefaults.standard.string(forKey: "edges.pictureFile"),
            let image = NSImage(contentsOfFile: path)?.cgImage(forProposedRect: nil, context: nil, hints: nil) { return image }
-        guard CGPreflightScreenCaptureAccess(), let create = BrowserWindow.createImage else {
-            // Asked for once (macOS shows its request only the first time; the setting is in System Settings then).
-            if !UserDefaults.standard.bool(forKey: "edges.askedScreenCapture") {
-                UserDefaults.standard.set(true, forKey: "edges.askedScreenCapture")
-                Debug.log("edges", "asking for the permission to picture the desktop")
-                CGRequestScreenCaptureAccess()
-            }
-            return nil
-        }
+        guard CGPreflightScreenCaptureAccess(), let create = BrowserWindow.createImage else { return nil }
         let frame = screen.frame, top = NSScreen.screens.first?.frame.maxY ?? frame.maxY
         return create(CGRect(x: frame.minX, y: top - frame.maxY, width: frame.width, height: frame.height), .optionOnScreenBelowWindow,
                       CGWindowID(window.windowNumber), [.bestResolution, .boundsIgnoreFraming])?.takeRetainedValue()
+    }
+
+    /// The permission to picture the desktop asked for, once, at rest (macOS's request is a window of its own; asked
+    /// as full screen began, it stood over the growing window, recorded). macOS asks only the first time; the setting is
+    /// in System Settings after that.
+    static func askOnce() {
+        guard !CGPreflightScreenCaptureAccess(), !UserDefaults.standard.bool(forKey: "edges.askedScreenCapture") else { return }
+        UserDefaults.standard.set(true, forKey: "edges.askedScreenCapture")
+        Debug.log("edges", "asking for the permission to picture the desktop")
+        CGRequestScreenCaptureAccess()
     }
 
     init(below other: NSWindow, frame: NSRect, picture image: CGImage?, entering: Bool, duration: TimeInterval) {
@@ -3639,6 +3642,10 @@ final class DesktopSlide {
         picture.contents = image
         picture.contentsGravity = .resize
         strip.addSublayer(picture)
+        // Coming out with no picture of the desktop (no permission): black where it would come, faded once macOS has
+        // gone back (fadeOut); slid in, the full-screen desktop showed through where the desktop should have been.
+        hasPicture = image != nil
+        if !entering, image == nil { picture.backgroundColor = NSColor.black.cgColor }
         let from = CGPoint(x: entering ? 0 : -width, y: 0), to = CGPoint(x: entering ? -width : 0, y: 0)
         strip.position = to
         content.layer?.addSublayer(strip)
@@ -3652,6 +3659,9 @@ final class DesktopSlide {
         move.toValue = NSValue(point: to)
         move.duration = duration
         move.timingFunction = CAMediaTimingFunction(controlPoints: 0.25, 0, 0, 1)
+        // Two frames from now (see Lead in PageFullScreen.swift: begun at once, its first frame came late and the next jumped).
+        move.beginTime = strip.convertTime(CACurrentMediaTime(), from: nil) + 2.0 / 60
+        move.fillMode = .backwards
         strip.add(move, forKey: "slide")
         CATransaction.commit()
     }
@@ -3683,4 +3693,18 @@ final class DesktopSlide {
     }
 
     func remove() { window.orderOut(nil) }
+
+    /// Gone: at once with a picture (what is under it is the same), faded without (it was black).
+    func finish(then: @escaping () -> Void) {
+        guard !hasPicture, let layer = window.contentView?.layer else { remove(); then(); return }
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { MainActor.assumeIsolated { self.remove(); then() } }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        fade.duration = 0.25
+        layer.add(fade, forKey: "fade")
+        layer.opacity = 0
+        CATransaction.commit()
+    }
 }

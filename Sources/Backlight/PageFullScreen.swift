@@ -943,10 +943,13 @@ final class PageFullScreen: NSObject {
             }
         }
         if let lead {
-            // WebKit's way out once this one stands over it.
-            lead.onStart = { [weak self, weak window] in
+            // WebKit's window out of sight once this one stands over it, and WebKit's way out once this one has landed:
+            // begun with it, WebKit's work (the page's view going back into Backlight's window) held the screen's
+            // drawing for two or three frames and the shrinking video jumped (recorded); after, it happens under a
+            // video standing still where it belongs.
+            lead.onStart = { [weak window] in window?.alphaValue = 0 }
+            lead.whenLanded { [weak self, weak window] in
                 guard let self, let window else { return }
-                window.alphaValue = 0
                 CATransaction.begin()
                 CATransaction.setCompletionBlock(completion)
                 self.call(controller, "window:startCustomAnimationToExitFullScreenWithDuration:", window, duration: 0.05)
@@ -1271,7 +1274,6 @@ final class Lead: NSObject {
     private var held = 0
     /// Once it is on the screen, as its animation begins.
     var onStart: (() -> Void)?
-    private var startWait: FrameWait?
     private let darkening: Bool
     private let from: NSRect
     private let to: NSRect
@@ -1349,19 +1351,13 @@ final class Lead: NSObject {
     @objc private func step(_ link: CADisplayLink) {
         // Begun once the window is on the screen, the video where it was: a new window takes a frame or two to come, and
         // the first one seen had the video a third of the way already (recorded).
-        if held < 2 { held += 1; return }
+        // What goes with it (WebKit's window out of sight, coming out) once it is on the screen, standing as that one
+        // does, and the animation two frames after: done as the animation began, the window server held the screen
+        // for a frame and the shrinking video jumped two frames' worth (recorded, 3 runs in 3).
+        if held == 1, let started = onStart { onStart = nil; started() }
+        if held < 3 { held += 1; return }
         link.invalidate()
         self.link = nil
-        // What starts with it (WebKit's way out, which holds the main thread a tenth of a second) once the animation is in
-        // the render server's hands, a frame later: before, the animation reached it only after, and the video stood
-        // still six frames and then jumped (recorded).
-        if let started = onStart {
-            onStart = nil
-            startWait = FrameWait(window, frames: 1) { [weak self] in
-                self?.startWait = nil
-                started()
-            }
-        }
         // Run by Core Animation, not stepped here: coming out, the page's view going back into Backlight's window held
         // the main thread for a tenth of a second, and the video stood still and then jumped (recorded).
         let layer = stage
@@ -1379,6 +1375,12 @@ final class Lead: NSObject {
         move.toValue = target
         move.duration = PageFullScreen.duration
         move.timingFunction = curve
+        // Begun two frames from now, standing at its start until then: begun at once, its first frame reached the screen
+        // a frame late, with the time gone by already counted, and the second frame jumped twice as far (measured
+        // from the recording's own frame times, 3 runs in 3).
+        let begin = layer.convertTime(CACurrentMediaTime(), from: nil) + 2.0 / 60
+        move.beginTime = begin
+        move.fillMode = .backwards
         layer.add(move, forKey: "move")
         layer.transform = target
         let fade = CABasicAnimation(keyPath: "opacity")
@@ -1386,6 +1388,8 @@ final class Lead: NSObject {
         fade.toValue = darkening ? 1 : 0
         fade.duration = PageFullScreen.duration
         fade.timingFunction = curve
+        fade.beginTime = black.convertTime(CACurrentMediaTime(), from: nil) + 2.0 / 60
+        fade.fillMode = .backwards
         black.add(fade, forKey: "fade")
         black.opacity = darkening ? 1 : 0
         CATransaction.commit()
@@ -1456,7 +1460,9 @@ final class Lead: NSObject {
 
     /// `then` once it has reached where it goes (at once if it has).
     func whenLanded(_ then: @escaping () -> Void) {
-        if grown { then() } else { whenGrown = then }
+        if grown { then(); return }
+        let before = whenGrown
+        whenGrown = { before?(); then() }
     }
 
     /// Gone at once (what is under it shows the same).

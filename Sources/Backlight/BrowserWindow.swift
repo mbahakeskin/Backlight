@@ -2149,6 +2149,11 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         let pages = Self.pages(in: window)
         pages.forEach { Self.setOcclusionDetection($0, false) }
         window.alphaValue = 0
+        // No options of Backlight's as macOS takes the anchor into full screen: given the hidden ones then (set as the
+        // window began to grow), macOS kept them as the anchor's desktop's own, and its menu bar there came down black
+        // and empty, the Dock never (reported; found by building each step of the day's work: the first with the live
+        // growing broke it). The window, at the status bar's level, covers the menu bar meanwhile.
+        NSApp.presentationOptions = []
         anchor.enter { [weak self, weak window, weak anchor] in
             guard let self, let window, let anchor, self.anchor === anchor else { return }
             self.inTransit = false

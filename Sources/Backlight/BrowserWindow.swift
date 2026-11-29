@@ -2103,9 +2103,6 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         // Over the menu bar from the start, growing over it: put up only once in full screen, the menu bar stood over
         // the page for half a second (reported).
         clockSettled = false
-        // The desktop as it is, under the window, before anything changes: it slides away as the window grows (and back
-        // in, coming out), as macOS's own full screen does it.
-        desktopPicture = DesktopSlide.picture(below: window, on: screen)
         window.edgeToEdge = true
         shell.fullScreen = true
         resetMenuBar()
@@ -2115,12 +2112,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         settleToggle()
         Debug.log("edges", "growing to the screen from \(NSStringFromRect(window.frame))")
         let scaled = ScaledContent(root, laidOutAt: window.contentRect(forFrameRect: screen.frame).size)
-        // The desktop slides away to the left as the window grows, black coming in from the right, as macOS's own full
-        // screen goes to a desktop of its own: the desktop stayed around it, and it seemed to grow on the same desktop
-        // (reported). A picture of it, moved by Core Animation: macOS's own slide (the anchor's way in, not its own)
-        // stopped the window's growing while it ran, the window going on in steps (recorded); the anchor then comes in at
-        // once, unseen, the screen black around the window either way.
-        edgeSlide = DesktopSlide(below: window, frame: screen.frame, picture: desktopPicture, entering: true, duration: 0.32)
+        // Black comes up behind it as it grows, as in macOS's own full screen: the desktop stayed around it, and it
+        // seemed to grow on the same desktop (reported).
+        edgeBackdrop = EdgeBackdrop(below: window, over: screen.frame, duration: 0.32)
         frameAnimation = FrameAnimation(window, to: screen.frame, each: { scaled.follow() }) { [weak self, weak window] in
             guard let self, let window else { return }
             self.frameAnimation = nil
@@ -2132,9 +2126,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     }
 
     /// Black behind the window while it grows into Backlight's full screen, on the desktop it grows on.
-    private var edgeSlide: DesktopSlide?
-    /// The desktop the window went into full screen from, as it was then (DesktopSlide).
-    private var desktopPicture: CGImage?
+    private var edgeBackdrop: EdgeBackdrop?
 
     private func moveToOwnDesktop(_ window: ShellWindow, screen: NSScreen) {
         let anchor = SpaceAnchor(over: screen.frame)
@@ -2151,8 +2143,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         anchor.mirror(window)
         // The black behind it goes as the anchor comes over it (the same moment, one transaction): left until macOS had
         // changed desktops, the screen went black for a frame as it did (recorded).
-        edgeSlide?.remove()
-        edgeSlide = nil
+        edgeBackdrop?.remove()
+        edgeBackdrop = nil
         // The row beside the notch, which the anchor leaves out once macOS takes it into full screen (it went black for
         // 0.3–0.4 s, recorded): the window's own row, held over it on every desktop until the window is back.
         let rowHeld = Self.holdRow(of: window, on: screen)
@@ -2205,7 +2197,6 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                 self.frameWait = FrameWait(window, frames: 12) { [weak self] in
                     self?.frameWait = nil
                     self?.showClock()
-                    DesktopSlide.askOnce()
                     rowHeld?.remove()
                     pages.forEach { Self.setOcclusionDetection($0, true) }
                 }
@@ -2290,35 +2281,22 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         let anchor = self.anchor
         if anchor == nil { waiting = 1 }
         Debug.log("edges", "shrinking back to \(NSStringFromRect(frame))")
-        if let anchor, let screen = window.screen ?? NSScreen.main {
-            // Out at once: the desktop it came from slides in from the left as the window shrinks (a picture of it, as it
-            // was going in, moved by Core Animation, and put right from the desktop itself once macOS is there), while
-            // macOS changes desktops at once under it, half a second on, unseen. macOS's own way out (a slide of its own)
-            // stopped the window shrinking for eleven frames and then let it go in steps (recorded); and before that,
-            // macOS took half a second to change desktops and the window shrank after (reported as a pointless wait).
+        if let anchor {
+            // Out with macOS's own way, at once: the desktop it came from slides in behind the window as it shrinks
+            // (macOS animates a picture of the window, which goes along as the anchor's auxiliary, to where it ends).
+            // Before, macOS took half a second to change desktops and the window shrank after (reported).
             self.anchor = nil
             hideRowCover()
             rowCover.remove()
-            waiting += 1
-            let slide = DesktopSlide(below: window, frame: screen.frame, picture: desktopPicture, entering: false, duration: 0.4)
-            edgeSlide = nil
-            window.collectionBehavior = [.fullScreenPrimary, .moveToActiveSpace]
-            anchor.closesItself = false
+            anchor.clear()
+            anchor.nativeExit = true
+            window.collectionBehavior = [.fullScreenAuxiliary]
             letGo(anchor) { [weak self, weak window] in
                 // The menu bar back: macOS puts back, as its full screen ends, the options from before it, which were
                 // Backlight's own hidden ones (set while the window grew), and the menu bar stood black on the desktop
                 // gone back to (reported). Set before, while the anchor was in full screen, macOS kept its own.
                 if self?.edgeToEdge == false || self?.inTransit == true { self?.setOptions([]) }
                 window?.makeKeyAndOrderFront(nil)
-                if let window { slide.follow(below: window) }
-                // The desktop as it is now, under the picture of it, then the picture goes once the slide is over.
-                slide.refresh()
-                self?.frameWait = FrameWait(window ?? anchor.nsWindow, frames: 2) {
-                    anchor.dismiss()
-                    slide.whenDone {
-                        slide.finish { over() }
-                    }
-                }
                 over()
             }
         } else {
@@ -2328,7 +2306,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         // macOS brought it down over the full-screen desktop, the clock half in sight at the top, and then slid
         // desktops (reported as the clock flickering coming out; recorded).
         let scaled = ScaledContent(root, laidOutAt: window.contentRect(forFrameRect: frame).size)
-        frameAnimation = FrameAnimation(window, to: frame, duration: anchor == nil ? 0.32 : 0.4, each: { scaled.follow() }) { [weak self] in
+        frameAnimation = FrameAnimation(window, to: frame, duration: anchor == nil ? 0.32 : 0.5, each: { scaled.follow() }) { [weak self] in
             self?.frameAnimation = nil
             scaled.end { over() }
         }
@@ -3569,144 +3547,42 @@ final class ScaledContent {
 }
 
 
-/// The desktop sliding away to the left behind a window going into Backlight's full screen, black coming in from the
-/// right (entering), or back in from the left, the black going (leaving), as macOS's own full screen goes between
-/// desktops: a picture of the desktop (taken below the window) moved by Core Animation, over the whole screen, just
-/// under the window, on every desktop (so it stays as macOS changes desktops under it).
+/// Black over the whole screen behind a window, coming up over `duration` (WebKit's curve for full screen).
 @MainActor
-final class DesktopSlide {
+final class EdgeBackdrop {
     private let window: NSWindow
-    private let strip = CALayer()
-    private let picture = CALayer()
-    private let black = CALayer()
-    private var hasPicture = false
-    private var done = false
-    private var whenOver: (() -> Void)?
 
-    /// The desktop on `screen`, below `window` (that window and those above it, the menu bar and the Dock, left out).
-    static func picture(below window: NSWindow, on screen: NSScreen) -> CGImage? {
-        // Other apps' windows can be pictured only with the permission to record the screen; without, the picture
-        // comes back blank (measured: a flat grey), and the desktop's own picture (its wallpaper) stands in.
-        // A test copy without the permission takes the picture from a file (a debug default), to see the slide.
-        if Debug.enabled, let path = UserDefaults.standard.string(forKey: "edges.pictureFile"),
-           let image = NSImage(contentsOfFile: path)?.cgImage(forProposedRect: nil, context: nil, hints: nil) { return image }
-        let allowed = CGPreflightScreenCaptureAccess()
-        Debug.log("edges", "picture of the desktop: \(allowed ? "allowed" : "not allowed (no permission to record the screen)")")
-        guard allowed, let create = BrowserWindow.createImage else { return nil }
-        let frame = screen.frame, top = NSScreen.screens.first?.frame.maxY ?? frame.maxY
-        return create(CGRect(x: frame.minX, y: top - frame.maxY, width: frame.width, height: frame.height), .optionOnScreenBelowWindow,
-                      CGWindowID(window.windowNumber), [.bestResolution, .boundsIgnoreFraming])?.takeRetainedValue()
-    }
-
-    /// The permission to picture the desktop asked for, once, at rest (macOS's request is a window of its own; asked
-    /// as full screen began, it stood over the growing window, recorded). macOS asks only the first time; the setting is
-    /// in System Settings after that.
-    static func askOnce() {
-        guard !CGPreflightScreenCaptureAccess(), !UserDefaults.standard.bool(forKey: "edges.askedScreenCapture") else { return }
-        UserDefaults.standard.set(true, forKey: "edges.askedScreenCapture")
-        Debug.log("edges", "asking for the permission to picture the desktop")
-        CGRequestScreenCaptureAccess()
-    }
-
-    init(below other: NSWindow, frame: NSRect, picture image: CGImage?, entering: Bool, duration: TimeInterval) {
+    init(below other: NSWindow, over frame: NSRect, duration: TimeInterval) {
         window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        // Clear where there is no picture of the desktop (no permission to take one): the desktop itself shows there,
-        // and the black comes over it from the right as a curtain.
         window.backgroundColor = .clear
         window.isOpaque = false
         window.hasShadow = false
         window.ignoresMouseEvents = true
         window.animationBehavior = .none
-        // Going in, on every desktop (it stays as macOS goes to the anchor's). Coming out, on the full-screen desktop it
-        // is made on (a window on every desktop isn't shown there: the slide went unseen until macOS had changed
-        // desktops, recorded), and brought along as macOS goes back (follow).
-        window.collectionBehavior = entering ? [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .transient]
-            : [.fullScreenAuxiliary, .moveToActiveSpace, .ignoresCycle, .transient]
-        // A level below the window's (ordered below it at the same level, it came over it on the full-screen desktop
-        // and the window was unseen while it shrank, recorded).
-        window.level = NSWindow.Level(rawValue: other.level.rawValue - 1)
+        // On the desktop it is on only: as an auxiliary of full screen it went along to the anchor's, over it, black,
+        // and the window came in over it dim (recorded).
+        window.collectionBehavior = [.ignoresCycle, .transient]
+        window.level = other.level
         window.setFrame(frame, display: false)
         let content = NSView(frame: NSRect(origin: .zero, size: frame.size))
         content.wantsLayer = true
+        content.layer?.backgroundColor = NSColor.black.cgColor
         window.contentView = content
-        let width = frame.width
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        strip.anchorPoint = .zero
-        strip.bounds = CGRect(x: 0, y: 0, width: width * 2, height: frame.height)
-        black.backgroundColor = NSColor.black.cgColor
-        // The desktop on the left, black on the right: going in, the strip moves left (the desktop goes, the black
-        // comes); coming out, it moves back from there.
-        black.frame = CGRect(x: width, y: 0, width: width, height: frame.height)
-        strip.addSublayer(black)
-        picture.frame = CGRect(x: 0, y: 0, width: width, height: frame.height)
-        picture.contents = image
-        picture.contentsGravity = .resize
-        strip.addSublayer(picture)
-        // Coming out with no picture of the desktop (no permission): black where it would come, faded once macOS has
-        // gone back (fadeOut); slid in, the full-screen desktop showed through where the desktop should have been.
-        hasPicture = image != nil
-        if !entering, image == nil { picture.backgroundColor = NSColor.black.cgColor }
-        let from = CGPoint(x: entering ? 0 : -width, y: 0), to = CGPoint(x: entering ? -width : 0, y: 0)
-        strip.position = to
-        content.layer?.addSublayer(strip)
-        CATransaction.commit()
+        if let layer = content.layer {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.toValue = 1
+            fade.duration = duration
+            fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.25, 0, 0, 1)
+            layer.add(fade, forKey: "fade")
+            layer.opacity = 1
+            CATransaction.commit()
+        }
         window.order(.below, relativeTo: other.windowNumber)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        CATransaction.setCompletionBlock { MainActor.assumeIsolated { self.finished() } }
-        let move = CABasicAnimation(keyPath: "position")
-        move.fromValue = NSValue(point: from)
-        move.toValue = NSValue(point: to)
-        move.duration = duration
-        move.timingFunction = CAMediaTimingFunction(controlPoints: 0.25, 0, 0, 1)
-        // Two frames from now (see Lead in PageFullScreen.swift: begun at once, its first frame came late and the next jumped).
-        move.beginTime = strip.convertTime(CACurrentMediaTime(), from: nil) + 2.0 / 60
-        move.fillMode = .backwards
-        strip.add(move, forKey: "slide")
-        CATransaction.commit()
-    }
-
-    private func finished() {
-        done = true
-        let then = whenOver
-        whenOver = nil
-        then?()
-    }
-
-    /// `then` once the slide is over (at once if it is).
-    func whenDone(_ then: @escaping () -> Void) {
-        if done { then() } else { whenOver = then }
-    }
-
-    /// Onto the desktop shown now, under `other`.
-    func follow(below other: NSWindow) {
-        window.order(.below, relativeTo: other.windowNumber)
-    }
-
-    /// The picture taken again, from the desktop shown now (under this window).
-    func refresh() {
-        guard let screen = window.screen ?? NSScreen.main, let image = Self.picture(below: window, on: screen) else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        picture.contents = image
-        CATransaction.commit()
     }
 
     func remove() { window.orderOut(nil) }
-
-    /// Gone: at once with a picture (what is under it is the same), faded without (it was black).
-    func finish(then: @escaping () -> Void) {
-        guard !hasPicture, let layer = window.contentView?.layer else { remove(); then(); return }
-        CATransaction.begin()
-        CATransaction.setCompletionBlock { MainActor.assumeIsolated { self.remove(); then() } }
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 1
-        fade.toValue = 0
-        fade.duration = 0.25
-        layer.add(fade, forKey: "fade")
-        layer.opacity = 0
-        CATransaction.commit()
-    }
 }

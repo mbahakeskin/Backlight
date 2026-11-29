@@ -200,6 +200,7 @@ struct DuskButton: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
+        .hoverPlate()
         .foregroundStyle(paused ? Color.secondary : tab.dusked ? Color.accentColor : Color.primary)
         .help(paused ? "Dark pages are paused" : tab.dusked ? "This page is darkened" : "Dark pages")
     }
@@ -315,6 +316,7 @@ struct DownloadsButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
+        .hoverPlate()
         .help(progress == nil ? "Downloads" : paused ? "Downloads, paused at \(Int(fraction * 100)) percent" : "Downloads, \(running) running, \(Int(fraction * 100)) percent")
         .accessibilityLabel("Downloads")
         .accessibilityValue(progress == nil ? "" : paused ? "Paused, \(Int(fraction * 100)) percent" : "\(running) running, \(Int(fraction * 100)) percent")
@@ -397,6 +399,7 @@ struct ExtensionButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
+        .hoverPlate()
         .help(action?.label ?? context.webExtension.displayName ?? "Extension")
         .background {
             GeometryReader { geometry in

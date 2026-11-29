@@ -421,6 +421,7 @@ struct TranslateButton: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
+            .hoverPlate()
             .help(tab.isTranslated ? "Show the Original Page" : "Translate This Page")
         }
     }

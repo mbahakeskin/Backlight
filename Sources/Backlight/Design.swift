@@ -38,7 +38,33 @@ struct IconButton: View {
         }
         .buttonStyle(.borderless)
         .disabled(!enabled)
+        .hoverPlate(enabled)
     }
+}
+
+/// A faint round plate under a bar's icon button while the pointer is on it, as macOS's toolbars have: without, the
+/// icons in the sidebar gave no sign of being buttons (reported).
+struct HoverPlate: ViewModifier {
+    var enabled = true
+    // State spelled out: the @State macro's plugin is not found by this build (as elsewhere here).
+    private var _hovering = State(initialValue: false)
+    private var hovering: Bool {
+        get { _hovering.wrappedValue }
+        nonmutating set { _hovering.wrappedValue = newValue }
+    }
+
+    init(enabled: Bool = true) { self.enabled = enabled }
+
+    func body(content: Content) -> some View {
+        content
+            .background(Circle().fill(Color.primary.opacity(hovering && enabled ? 0.1 : 0)))
+            .onHover { hovering = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovering)
+    }
+}
+
+extension View {
+    func hoverPlate(_ enabled: Bool = true) -> some View { modifier(HoverPlate(enabled: enabled)) }
 }
 
 /// A tab's icon, or its first letter until there is one.

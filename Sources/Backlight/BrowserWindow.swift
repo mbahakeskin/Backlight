@@ -108,6 +108,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     private var sidebar: NSHostingView<SidebarView>!
     private var topBar: NSHostingView<TopBarView>!
     /// The time, beside the notch, while full screen hides the menu bar.
+    /// Shown unless turned off in Settings (asked for).
+    static let clockKey = "fullscreen.clock"
+    private var clockOn: Bool { UserDefaults.standard.object(forKey: Self.clockKey) as? Bool ?? true }
     private let clock = ClockHost(rootView: MenuBarClock())
     /// The clock's own window, over this one (ClockPanel).
     private let clockPanel = ClockPanel()
@@ -349,7 +352,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             // through the crossfade of the page's two layouts, and coming out it stood in a strip of no height at the
             // screen's top, half in sight, until the window had shrunk (reported as the clock flickering in and out).
             // Faded in once full screen has settled (showClock).
-            self.clock.alphaValue = self.edgeToEdge && !self.shell.topBarOut && !self.inTransit && self.clockSettled ? 1 : 0
+            self.clock.alphaValue = self.clockOn && self.edgeToEdge && !self.shell.topBarOut && !self.inTransit && self.clockSettled ? 1 : 0
             self.topBar.frame = barFrame
             self.topBar.alphaValue = self.shell.topBarOut ? 1 : 0
             self.sidebar.frame = sideFrame
@@ -405,7 +408,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     private var clockSettled = false
     private func showClock() {
         clockSettled = true
-        guard edgeToEdge, !shell.topBarOut, !inTransit else { return }
+        guard clockOn, edgeToEdge, !shell.topBarOut, !inTransit else { return }
         placeClock()
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.25

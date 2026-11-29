@@ -63,6 +63,7 @@ struct SiteInfoButton: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .hoverPlate()
             .help("Site Information")
             .popover(isPresented: open, arrowEdge: edge) {
                 if let tab { SiteInfoView(tab: tab, window: window) { open.wrappedValue = false } }

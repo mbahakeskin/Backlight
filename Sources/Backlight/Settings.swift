@@ -65,6 +65,7 @@ private struct GeneralSettings: View {
     @AppStorage("engine.region") private var region = true
     @AppStorage("debug.enabled") private var debug = false
     @AppStorage("fullscreen.notch") private var notch = true
+    @AppStorage(BrowserWindow.clockKey) private var clock = true
     @AppStorage(Features.highRefreshKey) private var highRefresh = true
     @AppStorage(Dusk.onKey) private var dusk = false
     @AppStorage("layout.sidebarOnly") private var sidebarOnly = false
@@ -141,6 +142,11 @@ private struct GeneralSettings: View {
                     Text("Full screen uses the space beside the notch")
                     Text("The page goes to the top of the screen. Off, full screen is a desktop of its own.")
                 }
+                Toggle(isOn: $clock) {
+                    Text("Show the time in full screen")
+                    Text("At the top right, where the menu bar's clock is while full screen hides it.")
+                }
+                .onChange(of: clock) { _, _ in Windows.all.forEach { $0.layout(animated: true) } }
                 Toggle(isOn: $escapeTwice) {
                     Text("Press Esc twice to leave a video's full screen")
                     Text("The first Esc stays with the page, for its own menus; a second within a moment leaves.")

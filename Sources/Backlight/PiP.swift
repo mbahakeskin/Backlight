@@ -47,7 +47,21 @@ enum PiP {
       // A site may swap the video's source while it is in Picture in
       // Picture (YouTube going to the next video), which ends it without
       // that event; so whenever a video starts loading, where things stand.
-      for (const name of ["loadstart", "emptied", "loadedmetadata", "playing"]) addEventListener(name, () => say(!!document.pictureInPictureElement), true);
+      // WebKit may also drop the floating window as the source changes and
+      // still name the video as the one in Picture in Picture, the video
+      // itself back in the page ("inline"): then the page refused every way
+      // in and out until it was reloaded (reported: YouTube going on to the
+      // next video). Said as such, so Backlight can take it back in.
+      const stale = () => { const p = document.pictureInPictureElement; return !!p && p.webkitPresentationMode === "inline"; };
+      for (const name of ["loadstart", "emptied", "loadedmetadata", "playing"]) addEventListener(name, (e) => {
+        if (name === "playing" && stale() && e.target === document.pictureInPictureElement) {
+          try { webkit.messageHandlers.backlightPiP.postMessage({ stale: true }); } catch (x) {}
+          return;
+        }
+        // Stale counts as in here: said out, the tab's page left the window (it is not shown) and the mark that it
+        // was in, which taking it back in goes by, was gone (measured).
+        say(!!document.pictureInPictureElement);
+      }, true);
       // A site that writes captions into a track from its script (YouTube)
       // keeps the same track for the next video and leaves the last line
       // of the old one in it; Picture in Picture shows that line until a
@@ -229,6 +243,12 @@ enum PiP {
             guard let web = message.webView, let tab = web.navigationDelegate as? Tab else { return }
             let body = message.body as? [String: Any]
             if let tracks = body?["tracks"] as? String { return Debug.log("pip", "\(tab.name): tracks \(tracks)") }
+            if body?["stale"] as? Bool == true {
+                // The next video started with the floating window dropped by WebKit: back in, as Safari keeps it.
+                Debug.log("pip", "\(tab.name): the floating window was dropped as the video changed\(tab.inPictureInPicture ? ", taken back in" : "")")
+                if tab.inPictureInPicture { PiP.reenter(tab) }
+                return
+            }
             guard let inside = (message.body as? Bool) ?? (body?["inside"] as? Bool) else { return }
             let was = tab.inPictureInPicture
             tab.inPictureInPicture = inside
@@ -270,7 +290,7 @@ enum PiP {
     /// says it is now (what Backlight last heard can be out of date).
     static func toggle(_ tab: Tab) {
         guard let web = tab.webView else { return }
-        call(web, "return !!document.pictureInPictureElement;", [:]) { result, _ in
+        call(web, "const p = document.pictureInPictureElement; return !!p && p.webkitPresentationMode !== \"inline\";", [:]) { result, _ in
             if (result as? Bool) == true {
                 automatic.remove(ObjectIdentifier(tab))
                 leave(tab)
@@ -345,7 +365,15 @@ enum PiP {
     }
     const video = playing ||(playingOnly ? null : videos.sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0]);
     if (!video) return "no video";
-    if (document.pictureInPictureElement === video) return "already";
+    // The video named as in Picture in Picture while it is back in the page (WebKit dropped the window as its source
+    // changed): the standard request then answers yes and does nothing, the older call takes it in (measured).
+    const staleNow = document.pictureInPictureElement === video && video.webkitPresentationMode === "inline";
+    if (document.pictureInPictureElement === video && !staleNow) return "already";
+    if (staleNow && typeof video.webkitSetPresentationMode === "function") {
+      video.webkitSetPresentationMode("picture-in-picture");
+      for (let i = 0; i < 30 && video.webkitPresentationMode !== "picture-in-picture"; i++) await new Promise((r) => setTimeout(r, 50));
+      return video.webkitPresentationMode === "picture-in-picture" ? "in" : "refused: still inline";
+    }
     // The window went to another desktop: the video, unseen, is moved a
     // screen's width the way the desktop went, where the system's animation
     // starts from. Put back once it is in.
@@ -396,7 +424,9 @@ enum PiP {
     }
     """
 
-    private static func enter(_ tab: Tab, playingOnly: Bool, automatic byItself: Bool, slide: Int = 0) {
+    /// `retries`: asked again a second later while the video is still back in the page (taken back in as the next
+    /// video starts, a live one refused at first: measured).
+    private static func enter(_ tab: Tab, playingOnly: Bool, automatic byItself: Bool, slide: Int = 0, retries: Int = 0) {
         guard let web = tab.webView else { return }
         let key = ObjectIdentifier(tab)
         if byItself { automatic.insert(key) }
@@ -407,6 +437,12 @@ enum PiP {
                 answer += " (\(message), line \(info["WKJavaScriptExceptionLineNumber"] ?? "?"))"
             }
             Debug.log("pip", "\(tab.name): \(byItself ? "by itself" : "asked"): \(answer)")
+            if answer == "refused: still inline", retries > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    enter(tab, playingOnly: playingOnly, automatic: byItself, slide: slide, retries: retries - 1)
+                }
+                return
+            }
             if answer == "in" || answer == "already" {
                 tab.inPictureInPicture = true
                 // The page's own events on the way in (a paused picture
@@ -420,6 +456,12 @@ enum PiP {
                 if !byItself { (tab.host as? BrowserWindow)?.say("No video to put in Picture in Picture") }
             }
         }
+    }
+
+    /// Back into Picture in Picture after WebKit dropped the floating window as the video's source changed (see the
+    /// page script's "stale").
+    static func reenter(_ tab: Tab) {
+        enter(tab, playingOnly: false, automatic: automatic.contains(ObjectIdentifier(tab)), retries: 3)
     }
 
     /// Tabs whose video Backlight is bringing back itself.

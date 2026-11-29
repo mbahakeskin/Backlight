@@ -2209,41 +2209,26 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             }
         }
         guard let anchor else { shrink(); return }
-        // Back to the desktop it came from first, the page live in the anchor while macOS goes there (it shows only the
-        // anchor then: the window, left out, showed the empty desktop and then slid in already shrinking; recorded),
-        // then the window shrinks there.
+        // Back to the desktop it came from first, then the window shrinks there. The window stays in sight, live, while
+        // macOS changes desktops (half a second, whatever the anchor's way out says: measured), and goes along: shown
+        // only in the anchor meanwhile (below the row beside the notch), that row went black and the page under it
+        // moved for that half second (recorded).
         self.anchor = nil
         hideRowCover()
         rowCover.remove()
-        LiveVideo.still(of: shell.selected?.webView) { [weak self, weak window] still in
-            guard let self, let window else { return }
-            self.leaveAnchor(anchor, window: window, still: still, then: shrink)
-        }
+        leaveAnchor(anchor, window: window, then: shrink)
     }
 
-    private func leaveAnchor(_ anchor: SpaceAnchor, window: ShellWindow, still: CGImage?, then shrink: @escaping () -> Void) {
-        let shownCover = ScaledContent.liveCover(of: window, into: anchor.nsWindow, page: shell.selected?.webView, still: still)
-        // The window out of sight once the anchor, under it, has drawn what stands in for it.
-        frameWait = FrameWait(anchor.nsWindow, frames: 2) { [weak self, weak window, anchor] in
-            self?.frameWait = nil
-            guard let self, let window else { return }
-            self.leaveAnchor(anchor, window: window, cover: shownCover, then: shrink)
-        }
-    }
-
-    private func leaveAnchor(_ anchor: SpaceAnchor, window: ShellWindow, cover shownCover: NSView?, then shrink: @escaping () -> Void) {
-        window.alphaValue = 0
+    private func leaveAnchor(_ anchor: SpaceAnchor, window: ShellWindow, then shrink: @escaping () -> Void) {
         window.collectionBehavior = [.fullScreenPrimary, .moveToActiveSpace]
         anchor.closesItself = false
         // The anchor held until dismissed (letGo lets go of it once it is out of full screen).
         letGo(anchor) { [weak self, weak window, anchor] in
             guard let self, let window else { return }
-            window.alphaValue = 1
             window.makeKeyAndOrderFront(nil)
-            // The anchor goes once the screen has drawn the window over it.
+            // The anchor goes once the screen has drawn the window on the desktop shown.
             self.frameWait = FrameWait(window, frames: 2) { [weak self] in
                 self?.frameWait = nil
-                shownCover?.removeFromSuperview()
                 anchor.dismiss()
                 shrink()
             }

@@ -35,14 +35,12 @@ tablet's size, in a frame, with the user agent to match.
 
 ## Install
 
-**Download.** Get `Backlight-<version>.zip` from the
+**Download.** Get `Backlight-<version>.dmg` from the
 [latest release](https://github.com/mbahakeskin/Backlight/releases/latest),
-unzip it and drag Backlight to Applications. The app is signed but not
-notarized, so macOS may refuse it at first: System Settings › Privacy &
-Security has an Open Anyway button, or use the Terminal install below.
+open it and drag Backlight to Applications. The app is signed with Developer ID
+and notarized by Apple, so macOS opens it without a warning.
 
-**Terminal.** `curl` does not mark what it fetches as downloaded from the
-internet, so macOS has nothing to ask about:
+**Terminal.** Or fetch the zip and put it in Applications in one go:
 
 ```sh
 curl -s https://api.github.com/repos/mbahakeskin/Backlight/releases/latest \

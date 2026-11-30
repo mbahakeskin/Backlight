@@ -3,6 +3,10 @@
 #
 #   ./build.sh            release build into build/Backlight.app
 #   ./build.sh debug      same, from a debug build
+#   ./build.sh notarize   release build, signed with Developer ID, sent to Apple's notary service and stapled, then
+#                         build/Backlight-<version>.zip and .dmg (both notarized): what a release is made from. Needs the "Developer ID Application" identity in the keychain and the
+#                         notarytool profile "backlight" (or $NOTARY_PROFILE), made once with
+#                         `xcrun notarytool store-credentials backlight --apple-id … --team-id SAHKB3XB2W`.
 #
 # There is one build: the agent tools (Sources/Backlight/Agent*.swift) are
 # always in it, off until Settings › Agents turns them on. "agent" is still
@@ -12,13 +16,15 @@ set -euo pipefail
 cd "$(dirname "$0")"
 CONFIG="release"
 SCRATCH=".build"
+NOTARIZE=""
 for arg in "$@"; do
   case "$arg" in
     debug|release) CONFIG="$arg" ;;
+    notarize) NOTARIZE=1 ;;
     # Its own build folder, so going between the two doesn't build
     # everything again.
     agent|claude) ;;
-    *) echo "usage: ./build.sh [debug]" >&2; exit 2 ;;
+    *) echo "usage: ./build.sh [debug] [notarize]" >&2; exit 2 ;;
   esac
 done
 NAME="Backlight"
@@ -26,7 +32,7 @@ APP="build/$NAME.app"
 # The bundle identifier BasicShell had was com.mbahakeskin.basicshell; what it kept under that is brought
 # over at the first launch of this one (Sources/Backlight/Legacy.swift).
 ID="com.mbahakeskin.backlight"
-VERSION="0.9.11"
+VERSION="1.0.0"
 BUILD="$(date +%Y%m%d%H%M)"
 
 swift build -c "$CONFIG" --scratch-path "$SCRATCH"
@@ -101,14 +107,68 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Signed with "Backlight Local Signing" when that identity is in the keychain (or "BasicShell Local
-# Signing", the one the app had under its old name): a self-signed certificate that stays the same from
-# build to build, so macOS keeps what it was told about the app (location, camera, microphone) instead of
-# asking again after every build. Otherwise ad-hoc, which runs just as well but is a new app to macOS each time.
-IDENTITY=""
-for certificate in "Backlight Local Signing" "BasicShell Local Signing"; do
-  IDENTITY="$( (security find-certificate -c "$certificate" -Z 2>/dev/null || true) | awk '/SHA-1/ {print $3; exit}')"
-  [ -n "$IDENTITY" ] && break
-done
-codesign --force --options runtime --entitlements "$NAME.entitlements" --sign "${IDENTITY:--}" "$APP"
+# Signed with Developer ID ("Developer ID Application: …", Apple's certificate for apps given outside the App Store)
+# when it is in the keychain: macOS opens such an app, once notarized, with no warning, and knows it from build to
+# build by its team, so what it was told about the app (location, camera, microphone) is kept.
+# Without it, "Backlight Local Signing" (or "BasicShell Local Signing", the one the app had under its old name): a
+# self-signed certificate that also stays the same from build to build, but that no other Mac trusts. Otherwise
+# ad-hoc, which runs just as well but is a new app to macOS each time.
+IDENTITY="$( (security find-identity -v -p codesigning 2>/dev/null || true) | awk -F'"' '/"Developer ID Application: / {print $2; exit}')"
+if [ -z "$IDENTITY" ]; then
+  [ -n "$NOTARIZE" ] && { echo "notarize: no valid Developer ID Application identity in the keychain" >&2; exit 1; }
+  for certificate in "Backlight Local Signing" "BasicShell Local Signing"; do
+    IDENTITY="$( (security find-certificate -c "$certificate" -Z 2>/dev/null || true) | awk '/SHA-1/ {print $3; exit}')"
+    [ -n "$IDENTITY" ] && break
+  done
+fi
+# A notarized app must carry a secure timestamp, which asks Apple's server; an everyday build goes without, so it
+# needs no network.
+STAMP="--timestamp=none"
+[ -n "$NOTARIZE" ] && STAMP="--timestamp"
+codesign --force --options runtime $STAMP --entitlements "$NAME.entitlements" --sign "${IDENTITY:--}" "$APP"
+echo "Signed with ${IDENTITY:-ad-hoc}"
+
+if [ -n "$NOTARIZE" ]; then
+  PROFILE="${NOTARY_PROFILE:-backlight}"
+  # Sends a file to Apple's notary service and waits for its answer; on anything but Accepted, prints Apple's log.
+  notarize() {
+    local file="$1" result="build/$NAME-notarize.plist" status submission
+    echo "Sending $(basename "$file") to Apple's notary service (a few minutes)…"
+    xcrun notarytool submit "$file" --keychain-profile "$PROFILE" --wait --output-format plist > "$result"
+    status="$(/usr/libexec/PlistBuddy -c 'Print :status' "$result" 2>/dev/null || true)"
+    submission="$(/usr/libexec/PlistBuddy -c 'Print :id' "$result" 2>/dev/null || true)"
+    rm -f "$result"
+    if [ "$status" != "Accepted" ]; then
+      echo "notarize: ${status:-no answer}. Apple's log:" >&2
+      [ -n "$submission" ] && xcrun notarytool log "$submission" --keychain-profile "$PROFILE" >&2 || true
+      exit 1
+    fi
+  }
+
+  SUBMIT="build/$NAME-notarize.zip"
+  rm -f "$SUBMIT"
+  ditto -c -k --keepParent "$APP" "$SUBMIT"
+  notarize "$SUBMIT"
+  rm -f "$SUBMIT"
+  # The ticket goes into the app, so it opens without asking Apple first (offline too).
+  xcrun stapler staple "$APP"
+  spctl --assess --type execute --verbose=2 "$APP"
+
+  # What a release carries: the zip, which the updater takes, and a disk image for a first download, with the app
+  # and a link to Applications to drag it onto; the image signed, notarized and stapled too.
+  ZIP="build/$NAME-$VERSION.zip"
+  DMG="build/$NAME-$VERSION.dmg"
+  rm -f "$ZIP" "$DMG"
+  ditto -c -k --keepParent "$APP" "$ZIP"
+  STAGE="$(mktemp -d)"
+  ditto "$APP" "$STAGE/$NAME.app"
+  ln -s /Applications "$STAGE/Applications"
+  hdiutil create -quiet -volname "$NAME" -srcfolder "$STAGE" -fs HFS+ -format UDZO -imagekey zlib-level=9 "$DMG"
+  rm -rf "$STAGE"
+  codesign --force --timestamp --sign "$IDENTITY" "$DMG"
+  notarize "$DMG"
+  xcrun stapler staple "$DMG"
+  spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
+  echo "Release files: $ZIP $DMG"
+fi
 echo "Built $APP"

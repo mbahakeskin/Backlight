@@ -1,5 +1,6 @@
 import AppKit
 import CryptoKit
+import Security
 import Observation
 
 // Updates. A release is Backlight built with `./build.sh` and put on GitHub as a zip; this checks the latest release and,
@@ -10,7 +11,9 @@ import Observation
 //
 // What is trusted: the release is on github.com (https), and the zip must match the SHA-256 that GitHub gives for the
 // file; the app in it must have this app's identifier and the version the release says, and its signature must hold
-// together (it is self-signed, so that says nothing of who signed it, only that nothing was changed after).
+// together. From the first release signed with Developer ID, it must also be signed by Apple's certificate for this
+// team (`team`): an app that runs signed so takes no update signed otherwise, so a self-signed one put in a release
+// would be refused. A build still self-signed (from before, or made on a Mac without the identity) takes either.
 @Observable
 final class Updater: NSObject {
     static let shared = Updater()
@@ -22,6 +25,8 @@ final class Updater: NSObject {
     /// Where the latest release is asked for. Another address (any http or https one) is for trying the updater.
     static let feedKey = "update.feed"
     static let feed = "https://api.github.com/repos/mbahakeskin/Backlight/releases/latest"
+    /// The Apple Developer team whose Developer ID signs releases.
+    nonisolated static let team = "SAHKB3XB2W"
 
     struct Release {
         let version: String
@@ -266,7 +271,20 @@ final class Updater: NSObject {
         guard info["CFBundleIdentifier"] as? String == Bundle.main.bundleIdentifier else { throw Failure(message: "the app in it is not Backlight.") }
         guard info["CFBundleShortVersionString"] as? String == release.version else { throw Failure(message: "the app in it is not version \(release.version).") }
         try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path], failure: "the app in it has been changed since it was signed.")
+        if !signedByTeam(app) && signedByTeam(Bundle.main.bundleURL) {
+            throw Failure(message: "the app in it is not signed by Backlight's developer.")
+        }
         return app
+    }
+
+    /// Whether the app at `url` is signed with a certificate Apple gave to `team`, and holds together.
+    nonisolated private static func signedByTeam(_ url: URL) -> Bool {
+        var code: SecStaticCode?
+        var requirement: SecRequirement?
+        let text = "anchor apple generic and certificate leaf[subject.OU] = \"\(team)\"" as CFString
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code,
+              SecRequirementCreateWithString(text, [], &requirement) == errSecSuccess, let requirement else { return false }
+        return SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSCheckAllArchitectures), requirement) == errSecSuccess
     }
 
     nonisolated private static func run(_ tool: String, _ arguments: [String], failure: String) throws {

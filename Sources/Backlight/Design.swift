@@ -23,31 +23,29 @@ enum Motion {
     static let afterMenuBar: TimeInterval = 0.5
 }
 
-/// How the bars' controls sit on their glass (Settings › General › Controls): as they were, plain on the bar; in
-/// groups on capsules of Apple's glass, as Finder's toolbar has them (asked for: next to macOS's own, the bars looked
-/// touched up); the same on its clear glass; or each button on glass of its own.
+/// How the bars' controls sit on their glass (Settings › General › Controls): in groups on capsules of Apple's glass,
+/// as Finder's toolbar has them (the default: chosen from four tried, asked for as next to macOS's own the bars looked
+/// touched up), or plain on the bar as they were.
 enum ControlGlass: String, CaseIterable {
-    case plain, capsules, clear, each
+    case capsules, plain
     static let key = "design.controls"
+    static let standard = ControlGlass.capsules
     var title: String {
         switch self {
-        case .plain: "Plain on the bar"
         case .capsules: "In glass capsules, as Finder"
-        case .clear: "In clear glass capsules"
-        case .each: "Each button on glass"
+        case .plain: "Plain on the bar"
         }
     }
 }
 
 /// A group of the bars' buttons (back and forward, the site's tools): on a capsule of glass when the controls are.
 struct BarGroup: ViewModifier {
-    @AppStorage(ControlGlass.key) private var style = ControlGlass.plain.rawValue
+    @AppStorage(ControlGlass.key) private var style = ControlGlass.standard.rawValue
 
     func body(content: Content) -> some View {
-        switch ControlGlass(rawValue: style) ?? .plain {
+        switch ControlGlass(rawValue: style) ?? .standard {
         case .capsules: content.padding(.horizontal, 3).glassEffect(.regular.interactive(), in: .capsule)
-        case .clear: content.padding(.horizontal, 3).glassEffect(.clear.interactive(), in: .capsule)
-        case .plain, .each: content
+        case .plain: content
         }
     }
 }
@@ -55,13 +53,12 @@ struct BarGroup: ViewModifier {
 /// The address field's ground: a faint fill, or glass with the controls.
 struct BarField: ViewModifier {
     var fill: Double
-    @AppStorage(ControlGlass.key) private var style = ControlGlass.plain.rawValue
+    @AppStorage(ControlGlass.key) private var style = ControlGlass.standard.rawValue
 
     func body(content: Content) -> some View {
-        switch ControlGlass(rawValue: style) ?? .plain {
+        switch ControlGlass(rawValue: style) ?? .standard {
         case .plain: content.background(Capsule().fill(Color.primary.opacity(fill)))
-        case .capsules, .each: content.glassEffect(.regular.interactive(), in: .capsule)
-        case .clear: content.glassEffect(.clear.interactive(), in: .capsule)
+        case .capsules: content.glassEffect(.regular.interactive(), in: .capsule)
         }
     }
 }
@@ -76,10 +73,9 @@ struct IconButton: View {
     let symbol: String
     var enabled = true
     let action: () -> Void
-    @AppStorage(ControlGlass.key) private var style = ControlGlass.plain.rawValue
 
     var body: some View {
-        let button = Button(action: action) {
+        Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 13, weight: .medium))
                 .frame(width: 28, height: 28)
@@ -87,11 +83,7 @@ struct IconButton: View {
         }
         .buttonStyle(.borderless)
         .disabled(!enabled)
-        if style == ControlGlass.each.rawValue {
-            button.glassEffect(.regular.interactive(), in: .circle)
-        } else {
-            button.hoverPlate(enabled)
-        }
+        .hoverPlate(enabled)
     }
 }
 

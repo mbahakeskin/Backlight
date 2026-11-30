@@ -350,15 +350,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         let clockWidth: CGFloat = 64
         clockRect = NSRect(x: bounds.maxX - clockWidth - 10, y: bounds.maxY - strip, width: clockWidth, height: strip)
         placeClock()
-        // The edges the window may be taken by: not where an edge brings a panel out (the left one the sidebar unless
-        // it is pinned, the top one the top bar unless the layout has none), and not in full screen.
-        var sides: Set<GrabFrame.Side> = []
-        if !edgeToEdge, !shell.fullScreen {
-            sides = [.right, .bottom]
-            if shell.sidebarOnly { sides.insert(.top) }
-            if shell.sidebarPinned { sides.insert(.left) }
-        }
-        grab.allowed = sides
+        // The window is taken by its top where nothing else comes out of it (with the top bar, that is held instead),
+        // and not in full screen.
+        grab.allowed = !edgeToEdge && !shell.fullScreen && shell.sidebarOnly ? [.top] : []
         let change = {
             // Not while the window goes between its frames and desktops: shown at once as it began to grow, it came in
             // through the crossfade of the page's two layouts, and coming out it stood in a strip of no height at the
@@ -2826,33 +2820,40 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     }
 }
 
-/// A handle for moving the window by its edges (asked for: in a window the edges were too thin to take it by). Near
-/// an edge free of other uses, a thin pill fades in along it after a moment's rest (so a quick reach for the page's
-/// scroll bar is not taken); while it shows, a wider strip than the pill (`grip`) takes the drag and moves the window.
-/// The outermost points stay macOS's, for resizing.
+/// A handle for moving the window by its top (asked for: in a window the edges were too thin to take it by). Near the top
+/// edge, where nothing else comes out of it, a line fades in along the window's top and round its upper corners,
+/// fading down the sides, as a frame round the part that is held (a pill along one edge looked like something else:
+/// reported); while it shows, a 12-point strip there moves the window. The outermost points stay macOS's, for resizing.
 final class GrabFrame: NSView {
-    enum Side: CaseIterable { case left, right, top, bottom }
+    enum Side { case top }
 
     /// The edges it may show at, chosen by the window's layout.
     var allowed: Set<Side> = [] { didSet { if let side = shown, !allowed.contains(side) { show(nil) } } }
     private(set) var shown: Side?
-    /// How near an edge the pointer comes before the pill shows.
+    /// How near the edge the pointer comes before the line shows.
     static let reach: CGFloat = 14
     /// How wide the strip that takes the drag is.
     static let grip: CGFloat = 12
-    /// The pill: how thick, and how far in from the edge.
-    static let line: CGFloat = 4
-    static let gap: CGFloat = 4
-    private let pill = CALayer()
+    /// The window's corner radius (measured from a picture of the window: 16 points).
+    static let corner: CGFloat = 16
+    /// How far down the sides the line goes before it has faded out.
+    static let drop: CGFloat = 44
+    private let rim = CAShapeLayer()
+    private let fade = CAGradientLayer()
     private var waiting: Timer?
     private var pending: Side?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        pill.cornerRadius = Self.line / 2
-        pill.opacity = 0
-        layer?.addSublayer(pill)
+        rim.fillColor = nil
+        rim.lineWidth = 3
+        rim.lineCap = .round
+        rim.strokeColor = CGColor(gray: 0.5, alpha: 0.8)
+        rim.opacity = 0
+        fade.colors = [CGColor(gray: 0, alpha: 1), CGColor(gray: 0, alpha: 1), CGColor(gray: 0, alpha: 0)]
+        rim.mask = fade
+        layer?.addSublayer(rim)
     }
 
     @available(*, unavailable)
@@ -2863,7 +2864,7 @@ final class GrabFrame: NSView {
     /// The pointer is at `point` (in this view's coordinates), or gone (nil).
     func follow(_ point: NSPoint?) {
         guard let point, bounds.contains(point) else { return wait(for: nil) }
-        let near = allowed.first { distance(point, $0) <= Self.reach && along(point, $0) }
+        let near = allowed.contains(.top) && bounds.maxY - point.y <= Self.reach ? Side.top : nil
         if near == shown { waiting?.invalidate(); waiting = nil; pending = nil; return }
         if near == nil { return show(nil) }
         wait(for: near)
@@ -2875,7 +2876,7 @@ final class GrabFrame: NSView {
         waiting = nil
         pending = side
         guard let side else { return show(nil) }
-        waiting = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: false) { [weak self] _ in
+        waiting = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.pending == side else { return }
                 self.pending = nil
@@ -2885,73 +2886,63 @@ final class GrabFrame: NSView {
         }
     }
 
-    private func distance(_ point: NSPoint, _ side: Side) -> CGFloat {
-        switch side {
-        case .left: point.x
-        case .right: bounds.maxX - point.x
-        case .bottom: point.y
-        case .top: bounds.maxY - point.y
-        }
-    }
-
-    /// Away from the corners, which are macOS's for resizing both ways.
-    private func along(_ point: NSPoint, _ side: Side) -> Bool {
-        let corner: CGFloat = 24
-        switch side {
-        case .left, .right: return point.y > corner && point.y < bounds.maxY - corner
-        case .top, .bottom: return point.x > corner && point.x < bounds.maxX - corner
-        }
+    /// The window's top and upper corners, a little in from the edge, down the sides as far as `drop`.
+    private func outline() -> CGPath {
+        let inset = rim.lineWidth / 2 + 0.5
+        let r = Self.corner - inset
+        let left = inset, right = bounds.maxX - inset, top = bounds.maxY - inset
+        let bottom = top - r - Self.drop
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: left, y: bottom))
+        path.addLine(to: CGPoint(x: left, y: top - r))
+        path.addArc(tangent1End: CGPoint(x: left, y: top), tangent2End: CGPoint(x: left + r, y: top), radius: r)
+        path.addLine(to: CGPoint(x: right - r, y: top))
+        path.addArc(tangent1End: CGPoint(x: right, y: top), tangent2End: CGPoint(x: right, y: top - r), radius: r)
+        path.addLine(to: CGPoint(x: right, y: bottom))
+        return path
     }
 
     private func show(_ side: Side?) {
         guard side != shown else { return }
         shown = side
-        Debug.log("grab", "\(side.map { "\($0)" } ?? "none") (allowed \(allowed.map { "\($0)" }.sorted()))")
+        Debug.log("grab", side == nil ? "none" : "top")
         CATransaction.begin()
         CATransaction.setAnimationDuration(0.15)
-        if let side {
-            // Grey with a light rim: seen on a white page and on a black one alike (the label colour of the
-            // window's appearance was lost on a page of the other brightness: measured).
-            pill.backgroundColor = CGColor(gray: 0.45, alpha: 0.75)
-            pill.borderColor = CGColor(gray: 1, alpha: 0.45)
-            pill.borderWidth = 0.5
-            let length: CGFloat = 0.3
-            switch side {
-            case .left: pill.frame = NSRect(x: Self.gap, y: bounds.midY - bounds.height * length / 2, width: Self.line, height: bounds.height * length)
-            case .right: pill.frame = NSRect(x: bounds.maxX - Self.gap - Self.line, y: bounds.midY - bounds.height * length / 2, width: Self.line, height: bounds.height * length)
-            case .bottom: pill.frame = NSRect(x: bounds.midX - bounds.width * length / 2, y: Self.gap, width: bounds.width * length, height: Self.line)
-            case .top: pill.frame = NSRect(x: bounds.midX - bounds.width * length / 2, y: bounds.maxY - Self.gap - Self.line, width: bounds.width * length, height: Self.line)
-            }
-            pill.opacity = 1
+        if side != nil {
+            CATransaction.setDisableActions(true)
+            rim.frame = bounds
+            rim.path = outline()
+            fade.frame = bounds
+            // Whole along the top and round the corners, gone by the end of the sides.
+            let height = max(bounds.height, 1)
+            let cornerEnd = Double(1 - Self.corner / height), sideEnd = Double(1 - (Self.corner + Self.drop) / height)
+            fade.startPoint = CGPoint(x: 0.5, y: 1)
+            fade.endPoint = CGPoint(x: 0.5, y: 0)
+            fade.locations = [0, NSNumber(value: 1 - cornerEnd), NSNumber(value: 1 - sideEnd)]
+            CATransaction.commit()
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.15)
+            rim.opacity = 1
         } else {
-            pill.opacity = 0
+            rim.opacity = 0
         }
         CATransaction.commit()
     }
 
-    /// The strip that takes the drag while the pill shows.
-    private func strip(_ side: Side) -> NSRect {
-        let corner: CGFloat = 24
-        switch side {
-        case .left: return NSRect(x: 2, y: corner, width: Self.grip, height: bounds.height - corner * 2)
-        case .right: return NSRect(x: bounds.maxX - Self.grip - 2, y: corner, width: Self.grip, height: bounds.height - corner * 2)
-        case .bottom: return NSRect(x: corner, y: 2, width: bounds.width - corner * 2, height: Self.grip)
-        case .top: return NSRect(x: corner, y: bounds.maxY - Self.grip - 2, width: bounds.width - corner * 2, height: Self.grip)
-        }
-    }
+    /// The strip that takes the drag while the line shows.
+    private var strip: NSRect { NSRect(x: 3, y: bounds.maxY - Self.grip - 2, width: bounds.width - 6, height: Self.grip) }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        guard let side = shown, let superview else { return nil }
-        return strip(side).contains(convert(point, from: superview)) ? self : nil
+        guard shown != nil, let superview else { return nil }
+        return strip.contains(convert(point, from: superview)) ? self : nil
     }
 
-    override func mouseDown(with event: NSEvent) {
-        NSCursor.closedHand.push()
-        window?.performDrag(with: event)
-        NSCursor.pop()
+    /// A press in the strip while the line shows, which moves the window. Asked by the window before AppKit sees the
+    /// press: at the window's top, in the title bar's place, AppKit kept it for itself and the view never had it
+    /// (measured: hit, no mouseDown, the window still).
+    func takes(_ event: NSEvent) -> Bool {
+        shown != nil && strip.contains(convert(event.locationInWindow, from: nil))
     }
-
-    override func mouseMoved(with event: NSEvent) { NSCursor.openHand.set() }
 }
 
 /// The window's ground (the blurred desktop where no page is): taken by, it moves the window, as macOS's own
@@ -3020,6 +3011,18 @@ final class ShellWindow: NSWindow {
     /// Dock out took it under the strip, the clock gone (measured).
     override var level: NSWindow.Level {
         didSet { childWindows?.forEach { if let clock = $0 as? ClockPanel { clock.level = ClockPanel.over } } }
+    }
+
+    /// A press on the handle at the window's top (GrabFrame) moves the window.
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown, let grab = contentView?.subviews.lazy.compactMap({ $0 as? GrabFrame }).first,
+           grab.takes(event) {
+            NSCursor.closedHand.push()
+            performDrag(with: event)
+            NSCursor.pop()
+            return
+        }
+        super.sendEvent(event)
     }
 
     // Without a title bar a window would no longer take the keyboard.

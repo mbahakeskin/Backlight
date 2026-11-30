@@ -69,7 +69,7 @@ private struct GeneralSettings: View {
     @AppStorage(Features.highRefreshKey) private var highRefresh = true
     @AppStorage(Dusk.onKey) private var dusk = false
     @AppStorage("layout.sidebarOnly") private var sidebarOnly = false
-    @AppStorage(ControlGlass.key) private var controls = ControlGlass.plain.rawValue
+    @AppStorage(ControlGlass.key) private var controls = ControlGlass.standard.rawValue
     @AppStorage("translate.engine") private var translateEngine = TranslateEngine.online.rawValue
     @AppStorage(Develop.developKey) private var develop = false
     @AppStorage(Develop.debugKey) private var debugMenu = false

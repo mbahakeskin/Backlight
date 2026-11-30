@@ -2847,7 +2847,7 @@ final class GrabFrame: NSView {
         super.init(frame: frame)
         wantsLayer = true
         rim.fillColor = nil
-        rim.lineWidth = 3
+        rim.lineWidth = 4.5
         rim.lineCap = .round
         rim.strokeColor = CGColor(gray: 0.5, alpha: 0.8)
         rim.opacity = 0

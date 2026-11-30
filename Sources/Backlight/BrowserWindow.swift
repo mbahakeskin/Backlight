@@ -2142,9 +2142,13 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         Debug.log("edges", "growing to the screen from \(NSStringFromRect(window.frame))")
         // Laid out at every size on the way, as when the window is dragged by its corner: drawn scaled instead (laid out
         // once at the end, or once at the start), the page looked stretched while it grew (reported, twice).
-        frameAnimation = FrameAnimation(window, to: screen.frame) { [weak self, weak window] in
+        // What shows of the window follows the page as WebKit shows it, so that the window's ground never shows past a
+        // page a frame behind the window's size (PageClip).
+        let clip = shell.selected?.webView.flatMap { PageClip(root: root, page: $0) }
+        frameAnimation = FrameAnimation(window, to: screen.frame, each: { clip?.windowMoved() }) { [weak self, weak window] in
             guard let self, let window else { return }
             self.frameAnimation = nil
+            clip?.end()
             // Its own desktop once the page has drawn itself at the screen's size.
             ScaledContent.whenSettled(Self.pages(in: window), watchdog: 1) { [weak self, weak window] in
                 guard let self, let window else { return }
@@ -2820,6 +2824,117 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     }
 }
 
+/// While the window grows into full screen, what shows of it is cut to the page as WebKit has shown it: WebKit lays
+/// the page out at the new size in its own process and shows it a frame or more after the window has taken that size,
+/// and meanwhile the window's ground showed past the page's edge, the page growing behind the window in steps
+/// (reported as a staircase; recorded: 3–5 of 12–19 frames of the growth moved the window with the page's size
+/// unchanged; waiting for the page before each step, by WebKit's presentation callback, by its content layer's width
+/// or in AppKit's live resize, changed nothing measurable). The size comes from WebKit's "frame clipping" layer, which
+/// it sets in the transaction that shows the page at that size: the cut follows in that same transaction.
+@MainActor
+final class PageClip {
+    private let root: NSView
+    private let mask = CALayer()
+    private var watch: NSKeyValueObservation?
+    private let zoom: CGFloat
+    /// The window's frames on the way (on the screen) with the page size each made, newest last.
+    private var frames: [(frame: NSRect, size: CGSize)] = []
+    private var shown = CGSize.zero
+
+    init?(root: NSView, page: WKWebView) {
+        guard let rootLayer = root.layer, let window = root.window, let layer = page.layer,
+              let clipping = Self.find("frame clipping", in: layer, depth: 0),
+              abs(page.frame.width - root.bounds.width) <= 1, abs(page.frame.height - root.bounds.height) <= 1 else { return nil }
+        self.root = root
+        zoom = max(page.pageZoom, 0.1)
+        mask.backgroundColor = .black
+        frames = [(window.frame, root.bounds.size)]
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        mask.frame = rootLayer.bounds
+        rootLayer.mask = mask
+        CATransaction.commit()
+        watch = clipping.observe(\.bounds, options: [.new]) { [weak self] clipping, _ in
+            let size = clipping.bounds.size
+            MainActor.assumeIsolated { self?.cut(to: size) }
+        }
+        shown = CGSize(width: clipping.bounds.width * zoom, height: clipping.bounds.height * zoom)
+    }
+
+    /// The window has taken a new size.
+    func windowMoved() {
+        guard let window = root.window else { return }
+        frames.append((window.frame, root.bounds.size))
+        if frames.count > 120 { frames.removeFirst(frames.count - 120) }
+        place()
+    }
+
+    private func cut(to size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        shown = CGSize(width: size.width * zoom, height: size.height * zoom)
+        place()
+        if ending, caughtUp { finish() }
+    }
+
+    private var ending = false
+    private var caughtUp: Bool {
+        guard let bounds = root.layer?.bounds else { return true }
+        return abs(shown.width - bounds.width) <= 1.5 && abs(shown.height - bounds.height) <= 1.5
+    }
+
+    /// The page as WebKit has shown it is the size the window had at some step on the way: it is put, and the cut, where
+    /// the window was at that step, so what shows is that step's window whole, never the page at one size where the
+    /// window had another (the page's far edges went back a frame now and then: recorded, 3–5 times in a growth;
+    /// none with this).
+    private func place() {
+        guard let rootLayer = root.layer, let window = root.window, shown.width > 0 else { return }
+        let index = frames.lastIndex { abs($0.size.width - shown.width) <= 1.5 && abs($0.size.height - shown.height) <= 1.5 }
+        // A page far behind (more than two steps: YouTube laid itself out at two or three of the twenty sizes) is not
+        // waited for: held where it was, it stood still for a quarter of a second and then leapt (recorded). The
+        // window then shows whole, the page catching up in it, as before.
+        let match = index.flatMap { frames.count - 1 - $0 <= 2 ? frames[$0] : nil }
+        var rect = rootLayer.bounds
+        if let match {
+            // That frame, in the window's coordinates now (the root fills the window).
+            let now = window.frame
+            rect = CGRect(x: match.frame.minX - now.minX, y: match.frame.minY - now.minY, width: match.frame.width, height: match.frame.height)
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        mask.frame = rect
+        // The page, drawn from the root's top left, moved to the top left of that frame.
+        rootLayer.sublayerTransform = CATransform3DMakeTranslation(rect.minX, rect.maxY - rootLayer.bounds.height, 0)
+        CATransaction.commit()
+    }
+
+    /// The window is at its last size: the cut goes once the page shows itself at it (half a second at most), so the
+    /// last frames show no ground past a page not yet there.
+    func end() {
+        guard !caughtUp else { return finish() }
+        ending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.finish() }
+    }
+
+    private func finish() {
+        guard watch != nil else { return }
+        ending = false
+        watch?.invalidate()
+        watch = nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if root.layer?.mask === mask { root.layer?.mask = nil }
+        root.layer?.sublayerTransform = CATransform3DIdentity
+        CATransaction.commit()
+    }
+
+    static func find(_ name: String, in layer: CALayer, depth: Int) -> CALayer? {
+        if layer.name == name { return layer }
+        guard depth < 8 else { return nil }
+        for sub in layer.sublayers ?? [] { if let found = find(name, in: sub, depth: depth + 1) { return found } }
+        return nil
+    }
+}
+
 /// A handle for moving the window by its top (asked for: in a window the edges were too thin to take it by). Near the top
 /// edge, where nothing else comes out of it, a line fades in along the window's top and round its upper corners,
 /// fading down the sides, as a frame round the part that is held (a pill along one edge looked like something else:
@@ -3280,7 +3395,6 @@ final class FrameAnimation: NSObject {
     private var link: CADisplayLink?
 
     private let step: () -> Void
-
     init(_ window: NSWindow, to: NSRect, duration: CFTimeInterval = 0.32, each step: @escaping () -> Void = {}, then done: @escaping () -> Void) {
         self.window = window
         self.step = step
@@ -3290,6 +3404,7 @@ final class FrameAnimation: NSObject {
         self.duration = duration
         self.done = done
         super.init()
+
         let link = window.displayLink(target: self, selector: #selector(step(_:)))
         link.add(to: .main, forMode: .common)
         self.link = link

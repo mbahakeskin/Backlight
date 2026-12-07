@@ -57,6 +57,14 @@ enum AgentPage {
         return /cc-|one-time-code|password|card.?number|cvv|cvc|security.?code/.test(hint);
       };
 
+      // A password field and nothing else of the kind (not a card or a one-time code): the one the person may let the
+      // agent fill on a local development address. Reading it stays refused whatever is let.
+      const passwordOnly = (e) => {
+        if (!secret(e)) return false;
+        const hint = [e.getAttribute("autocomplete"), e.name, e.id].join(" ").toLowerCase();
+        return !/cc-|one-time-code|card.?number|cvv|cvc|security.?code/.test(hint);
+      };
+
       const inputRole = { checkbox: "checkbox", radio: "radio", range: "slider", button: "button", submit: "button", reset: "button", image: "button", search: "searchbox", file: "file" };
       const tagRole = { BUTTON: "button", TEXTAREA: "textbox", SELECT: "combobox", SUMMARY: "button", IMG: "img", NAV: "navigation", MAIN: "main",
         HEADER: "banner", FOOTER: "contentinfo", ASIDE: "complementary", FORM: "form", DIALOG: "dialog", IFRAME: "frame", VIDEO: "video", AUDIO: "audio" };
@@ -631,7 +639,7 @@ enum AgentPage {
           e.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
         }
         const b = box(e);
-        const what = { what: describe(e), secret: secret(e), disabled: !!e.disabled, file: e.tagName === "INPUT" && e.type === "file" };
+        const what = { what: describe(e), secret: secret(e), password: passwordOnly(e), disabled: !!e.disabled, file: e.tagName === "INPUT" && e.type === "file" };
         if (b.w < 1 || b.h < 1) return { ...what, hidden: true };
         const own = () => {
           const b = box(e);
@@ -670,10 +678,10 @@ enum AgentPage {
         e.dispatchEvent(new Event("input", { bubbles: true }));
         e.dispatchEvent(new Event("change", { bubbles: true }));
       };
-      const fill = (r, value) => {
+      const fill = (r, value, passwordsLet) => {
         const e = byRef(r);
         if (!e) return "That ref is no longer on the page; read the page again.";
-        if (secret(e)) return "refused";
+        if (secret(e) && !(passwordsLet && passwordOnly(e))) return passwordOnly(e) ? "refused-password" : "refused";
         if (e.disabled) return "It is disabled.";
         const tag = e.tagName;
         if (tag === "SELECT") {
@@ -705,10 +713,10 @@ enum AgentPage {
       };
 
       // Text put where the keyboard is, as typing would.
-      const insert = (value) => {
+      const insert = (value, passwordsLet) => {
         const e = focused();
         if (!typable(e)) return "nowhere";
-        if (secret(e)) return "refused";
+        if (secret(e) && !(passwordsLet && passwordOnly(e))) return passwordOnly(e) ? "refused-password" : "refused";
         const d = e.ownerDocument;
         if (d.execCommand("insertText", false, value)) return "typed";
         if ("value" in e) {
@@ -1017,7 +1025,7 @@ enum AgentPage {
       const guarded = () => [...document.querySelectorAll("input")].some(secret);
 
 
-      const focusNow = () => { const e = focused(); return { typable: typable(e), secret: secret(e), frame: !!e && e.tagName === "IFRAME", what: e && e !== document.body ? describe(e) : "" }; };
+      const focusNow = () => { const e = focused(); return { typable: typable(e), secret: secret(e), password: passwordOnly(e), frame: !!e && e.tagName === "IFRAME", what: e && e !== document.body ? describe(e) : "" }; };
       // Where the keyboard is once the page has finished moving it: a site may hand a clicked field's focus
       // to another element of its own a moment later. Answers at once when it is in a field already; else
       // at the first focus that lands in one, or after `ms` (the watchdog).

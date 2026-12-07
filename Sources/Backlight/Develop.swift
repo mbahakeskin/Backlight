@@ -147,7 +147,8 @@ enum Develop {
     }
 
     static func crash(_ web: WKWebView?) -> Bool {
-        guard let web, web.responds(to: NSSelectorFromString("_killWebContentProcess")) else { return false }
+        guard let web, web.responds(to: NSSelectorFromString("_killWebContentProcess")),
+              Freeze.wake(web, for: "ending the page") else { return false }
         _ = web.perform(NSSelectorFromString("_killWebContentProcess"))
         return true
     }

@@ -156,7 +156,7 @@ enum AgentTools {
             "modifiers": ["type": "string", "description": "Keys held meanwhile: any of cmd, shift, alt, ctrl, joined with +."],
             "observe": observe, "expect": expect,
         ]),
-        tool("type", "Types text where the keyboard is in the page, or into `ref` (clicked first). Never into a password or card field.", [
+        tool("type", "Types text where the keyboard is in the page, or into `ref` (clicked first). Never into a card or one-time-code field, nor a password field except on a local development address the person has allowed (Settings › Agents).", [
             "text": ["type": "string", "description": "What to type."],
             "ref": ref, "label": label, "selector": selector,
             "submit": ["type": "boolean", "description": "Press Return after."],
@@ -179,7 +179,7 @@ enum AgentTools {
             "value": ["type": "string", "description": "The text, the choice, or \"true\" or \"false\" for a checkbox or a radio."],
             "observe": observe, "expect": expect,
         ], required: ["value"]),
-        tool("fill_form", "Fills several fields in one go (a text field's text, a menu's choice, a checkbox on or off), then, if asked, presses Return in the last one or clicks a button: a whole form in one call instead of one call a field. Never a password or card field.", [
+        tool("fill_form", "Fills several fields in one go (a text field's text, a menu's choice, a checkbox on or off), then, if asked, presses Return in the last one or clicks a button: a whole form in one call instead of one call a field. Never a card or one-time-code field, nor a password field except on a local development address the person has allowed (Settings › Agents).", [
             "fields": ["type": "array", "items": ["type": "object", "properties": [
                 "ref": ["type": "integer", "description": "The field's number from `read_page` or `find`."],
                 "label": ["type": "string", "description": "Instead of a ref: the field's name, as it is on the page."],
@@ -616,6 +616,14 @@ enum AgentTools {
         return nil
     }
 
+    /// What to say of a number no tab answers to. One not yet given out in this run comes from before:
+    /// the numbers start again when Backlight does, and the bridge sends a call it lost to the new one.
+    static func missing(_ number: Int) -> AgentAccess.Refusal {
+        .init(message: number > lastNumber
+            ? "There is no tab \(number): Backlight has given out no such number since it started, so it has quit or crashed and been opened again since you got it, or the number is mistaken. Numbers from before are gone; `tabs` lists the tabs there are, or `open` the address again. If you didn't expect a restart, tell the person."
+            : "There is no tab \(number) now (it has been closed); `tabs` lists the ones there are.")
+    }
+
     static func tab(numbered number: Int) -> Tab? {
         guard let id = numbered[number] else { return nil }
         for window in Windows.all {
@@ -651,7 +659,7 @@ private struct Call {
     /// that is the person's, and a call that forgot the number would have read it.
     private func target() throws -> Tab {
         if let number = integer("tab") {
-            guard let tab = AgentTools.tab(numbered: number) else { throw Refusal(message: "There is no tab \(number) now; `tabs` lists the ones there are.") }
+            guard let tab = AgentTools.tab(numbered: number) else { throw AgentTools.missing(number) }
             return tab
         }
         guard let tab = AgentTools.lastOpenedTab() else {
@@ -1083,7 +1091,7 @@ private struct Call {
                 for window in Windows.all { for tab in window.shell.allTabs where !tab.isPrivate && tab.agentOpened { chosen.append(tab) } }
             }
             for number in (arguments["tabs"] as? [Any] ?? []).compactMap({ ($0 as? NSNumber)?.intValue ?? ($0 as? String).flatMap(Int.init) }) {
-                guard let tab = AgentTools.tab(numbered: number) else { throw Refusal(message: "There is no tab \(number) now; `tabs` lists the ones there are.") }
+                guard let tab = AgentTools.tab(numbered: number) else { throw AgentTools.missing(number) }
                 if !chosen.contains(where: { $0 === tab }) { chosen.append(tab) }
             }
             guard !chosen.isEmpty else { return .text("No tab to close: none is yours yet.") }
@@ -1367,7 +1375,10 @@ private struct Call {
             }
             if spot["gone"] as? Bool == true { throw Refusal(message: "That ref is no longer on the page; read the page again.") }
             let what = spot["what"] as? String ?? "it"
-            if typing, spot["secret"] as? Bool == true { throw Refusal(message: secretRefusal) }
+            if typing, spot["secret"] as? Bool == true {
+                guard spot["password"] as? Bool == true else { throw Refusal(message: secretRefusal) }
+                guard await LocalPasswords.allows(tab, url: web.url, client: client) else { throw Refusal(message: LocalPasswords.refusal) }
+            }
             if spot["disabled"] as? Bool == true { throw Refusal(message: "\(what) is disabled.") }
             let file = spot["file"] as? Bool ?? false
             if spot["hidden"] as? Bool == true {
@@ -1446,7 +1457,10 @@ private struct Call {
         guard let focus = try await script(asked, ["ms": settle * 1000], in: web, timeout: settle + 5) as? [String: Any] else {
             throw Refusal(message: "The page didn't say where the keyboard is.")
         }
-        if focus["secret"] as? Bool == true { throw Refusal(message: secretRefusal) }
+        if focus["secret"] as? Bool == true {
+            guard focus["password"] as? Bool == true else { throw Refusal(message: secretRefusal) }
+            guard await LocalPasswords.allows(tab, url: web.url, client: client) else { throw Refusal(message: LocalPasswords.refusal) }
+        }
         guard focus["frame"] as? Bool == true else { return focus }
         guard !tab.frames.isEmpty else {
             throw Refusal(message: "The keyboard is inside a frame from another site, which Backlight can't look into here (the page was opened before the agent was let in). Reload the page, then try again.")
@@ -1617,8 +1631,13 @@ private struct Call {
         }
         try stillOn(tab, site)
         if !text.isEmpty {
-            let done = try await script("return __agent.insert(text);", ["text": text], in: web) as? String
-            if done == "refused" { throw Refusal(message: secretRefusal) }
+            var done = try await script("return __agent.insert(text, false);", ["text": text], in: web) as? String
+            if done == "refused-password" {
+                // The keyboard is in a password field: let on a local development address, when the person has said so.
+                guard await LocalPasswords.allows(tab, url: web.url, client: client) else { throw Refusal(message: LocalPasswords.refusal) }
+                done = try await script("return __agent.insert(text, true);", ["text": text], in: web) as? String
+            }
+            if done?.hasPrefix("refused") == true { throw Refusal(message: secretRefusal) }
             if done != "typed" { AgentInput.insert(text, in: web); await behind(web) }
             AgentCursor.play(.typing, in: web)
         }
@@ -1684,17 +1703,23 @@ private struct Call {
         guard hasTarget, let value = arguments["value"] else { throw Refusal(message: "`fill` wants a field (a ref, a label or a selector) and a value.") }
         let marked = await mark(web)
         guard let meant = try await meant(in: web, fields: true) else { throw Refusal(message: "`fill` wants a field (a ref, a label or a selector).") }
-        let said = try await filled(meant.ref, value, in: web)
+        let said = try await filled(meant.ref, value, in: web, tab: tab)
+        if said == "refused-password" { throw Refusal(message: LocalPasswords.refusal) }
         if said == "refused" { throw Refusal(message: secretRefusal) }
         AgentRecorder.note(tab)
         return .text(said + meant.note + (await after(tab, web, observing: marked)))
     }
 
     /// A field filled, and its box asked for in the same call, so that the pointer can be shown there for nothing.
-    private func filled(_ ref: Int, _ value: Any, in web: WKWebView) async throws -> String {
-        let answer = try await script("const said = __agent.fill(ref, value); return [said, said === \"refused\" ? null : __agent.boxOf(ref)];",
-                                      ["ref": ref, "value": value], in: web) as? [Any]
+    private func filled(_ ref: Int, _ value: Any, in web: WKWebView, tab: Tab) async throws -> String {
+        let ask = "const said = __agent.fill(ref, value, let); return [said, said.startsWith(\"refused\") ? null : __agent.boxOf(ref)];"
+        var answer = try await script(ask, ["ref": ref, "value": value, "let": false], in: web) as? [Any]
+        // A password field: let on a local development address, when the person has said so.
+        if answer?.first as? String == "refused-password", await LocalPasswords.allows(tab, url: web.url, client: client) {
+            answer = try await script(ask, ["ref": ref, "value": value, "let": true], in: web) as? [Any]
+        }
         let said = answer?.first as? String ?? ""
+
         if let box = answer?.last as? [String: Any], let x = box["x"] as? Double, let y = box["y"] as? Double,
            let w = box["w"] as? Double, let h = box["h"] as? Double, w >= 1, h >= 1 {
             let zoom = web.pageZoom
@@ -1717,9 +1742,9 @@ private struct Call {
                 throw Refusal(message: "Field \(index + 1) wants a `ref`, a `label` or a `selector`, and a `value`." + (done.isEmpty ? "" : " Done before it: \(done.joined(separator: " "))"))
             }
             let ref = meant.ref
-            let said = try await filled(ref, value, in: web)
-            if said == "refused" {
-                throw Refusal(message: "Field \(index + 1) ([\(ref)]) is a password, card or one-time-code field, which Backlight doesn't let the agent fill: ask the person to do it themselves, then carry on." + (done.isEmpty ? "" : " Filled before it: \(done.joined(separator: " "))"))
+            let said = try await filled(ref, value, in: web, tab: tab)
+            if said.hasPrefix("refused") {
+                throw Refusal(message: "Field \(index + 1) ([\(ref)]) is a password, card or one-time-code field, which Backlight doesn't let the agent fill here (a password only on a local development address, with the person's yes): ask the person to do it themselves, then carry on." + (done.isEmpty ? "" : " Filled before it: \(done.joined(separator: " "))"))
             }
             done.append("[\(ref)] \(said)")
             last = ref
@@ -1771,8 +1796,8 @@ private struct Call {
         }
         // What was in it goes.
         _ = try await script("return __agent.fill(ref, \"\");", ["ref": ref], in: web)
-        let done = try await script("return __agent.insert(text);", ["text": query], in: web) as? String
-        if done == "refused" { throw Refusal(message: secretRefusal) }
+        let done = try await script("return __agent.insert(text, false);", ["text": query], in: web) as? String
+        if done?.hasPrefix("refused") == true { throw Refusal(message: secretRefusal) }
         if done != "typed" { AgentInput.insert(query, in: web); await behind(web) }
         AgentCursor.play(.typing, in: web)
         if choice("submit") != false {
@@ -3395,4 +3420,38 @@ extension Call {
     if (sections.length > 120) lines.push('… and ' + (sections.length - 120) + ' more sections.');
     return lines.join('\\n');
     """
+}
+
+
+// MARK: - passwords on a local development address
+
+/// An agent filling a password field is refused everywhere but on the person's own development server (localhost,
+/// 127.0.0.1, ::1, *.localhost, *.test), and there only when they have turned it on (Settings › Agents) and said yes for
+/// that site; with nothing asked (bypass) the yes is not asked for. Cards and one-time codes stay refused, and so does
+/// reading what is in a password field.
+@MainActor
+enum LocalPasswords {
+    static let key = "agent.localPasswords"
+    private static var allowed = Set<String>()
+
+    static let refusal = "That is a password field. Backlight lets an agent fill one only on a local development address (localhost, 127.0.0.1, *.localhost, *.test), when the person has turned that on in Settings › Agents and said yes for the site: ask them to do it themselves, then carry on."
+
+    static func isLocal(_ url: URL?) -> Bool {
+        guard let host = url?.host()?.lowercased(), ["http", "https"].contains(url?.scheme?.lowercased() ?? "") else { return false }
+        let bare = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        return bare == "localhost" || bare == "127.0.0.1" || bare == "::1" || bare.hasSuffix(".localhost") || bare.hasSuffix(".test")
+    }
+
+    static func allows(_ tab: Tab, url: URL?, client: String) async -> Bool {
+        guard UserDefaults.standard.bool(forKey: key), isLocal(url), let site = AgentAccess.site(url) else { return false }
+        if AgentAccess.bypass || allowed.contains(site) { return true }
+        let alert = NSAlert()
+        alert.messageText = "Let \(client.isEmpty ? "the agent" : client) fill passwords on \(site)?"
+        alert.informativeText = "It is your own development server. The agent types the password itself, so it knows it. It is asked again next time Backlight starts."
+        alert.addButton(withTitle: "Don't Allow")
+        alert.addButton(withTitle: "Allow")
+        guard await AgentAccess.show(alert, over: (tab.host as? BrowserWindow)?.window) == .alertSecondButtonReturn else { return false }
+        allowed.insert(site)
+        return true
+    }
 }

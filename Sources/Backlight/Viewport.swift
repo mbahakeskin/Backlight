@@ -102,7 +102,7 @@ enum Viewport {
     /// `nil` is the browser's own. Sites are told once the page loads again.
     static func setAgent(_ agent: String?, for tab: Tab) {
         tab.userAgent = agent
-        tab.webView?.customUserAgent = agent
+        if !tab.isFrozen { tab.webView?.customUserAgent = agent }
         SiteDevelop.shared.changed(tab)
     }
 

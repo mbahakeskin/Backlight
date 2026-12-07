@@ -263,6 +263,11 @@ extension Tab: WKUIDelegate {
             Toast.Action(title: "Reload", symbol: "arrow.clockwise", help: "Start the page again in a fresh process", label: "Reload the page") { [weak self, weak webView] in
                 guard let self, let webView, self.webView === webView else { return }
                 self.hungSaid = false
+                if self.isFrozen {
+                    self.lostWhileFrozen()
+                    if let url = self.url { self.load(url) }
+                    return
+                }
                 let kill = NSSelectorFromString("_killWebContentProcessAndResetState")
                 if webView.responds(to: kill) { webView.perform(kill) } else { webView.reload() }
             }

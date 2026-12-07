@@ -335,7 +335,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 
         let strip = menuBarAllowance
         let lineWidth: CGFloat = 160
-        loading.frame = NSRect(x: (bounds.width - lineWidth) / 2, y: bounds.maxY - top - 4.5, width: lineWidth, height: 3)
+        // Five points lower than it was (asked for: it stood too near the top).
+        loading.frame = NSRect(x: (bounds.width - lineWidth) / 2, y: bounds.maxY - top - 9.5, width: lineWidth, height: 3)
         // The window's own gray behind a page that hasn't drawn yet (see Tab).
         root.effectiveAppearance.performAsCurrentDrawingAppearance {
             // No tab: the ground shows (the empty page); else the window's gray behind a page that hasn't drawn.

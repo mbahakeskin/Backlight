@@ -253,6 +253,8 @@ final class Dusk {
 
     func reapply(_ tab: Tab) {
         guard let web = tab.webView, !tab.isUnloaded else { return }
+        if tab.isFrozen { tab.duskStale = true; return }
+        tab.duskStale = false
         arm(tab, for: web.url)
         let host = Dusk.host(of: web.url)
         if unsure(host) { look(tab) } else { web.evaluateJavaScript(update(for: host), in: nil, in: Dusk.world) { _ in } }
@@ -263,7 +265,7 @@ final class Dusk {
     /// page of the site after it from its first frame; dark, and it is left
     /// with nothing in it.
     func look(_ tab: Tab) {
-        guard let web = tab.webView, let url = web.url, let host = Dusk.host(of: url), unsure(host), !tab.dusked else { return }
+        guard let web = tab.webView, !tab.isFrozen, let url = web.url, let host = Dusk.host(of: url), unsure(host), !tab.dusked else { return }
         Dusk.look(at: web) { [weak self, weak tab] dark in
             MainActor.assumeIsolated {
                 guard let self, let tab, let dark, tab.webView === web, web.url == url, self.unsure(host) else { return }

@@ -176,6 +176,11 @@ enum MemoryCeiling {
 
     private static func stop(_ tab: Tab, bytes: UInt64) {
         guard let web = tab.webView else { return }
+        if tab.isFrozen {
+            Debug.log("memory", "\(tab.name): \(bytes >> 20) MB, past the ceiling of \(ceiling >> 20) MB; frozen page unloaded")
+            tab.lostWhileFrozen()
+            return
+        }
         let kill = NSSelectorFromString("_killWebContentProcessAndResetState")
         guard web.responds(to: kill) else { return }
         Debug.log("memory", "\(tab.name): \(bytes >> 20) MB, past the ceiling of \(ceiling >> 20) MB; its page ended")

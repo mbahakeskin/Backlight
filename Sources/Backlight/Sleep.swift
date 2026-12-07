@@ -259,12 +259,18 @@ enum Freeze {
             let selector = NSSelectorFromString(name)
             return class_getInstanceMethod(WKWebView.self, selector).map { ($0, selector) }
         }
+        func fail(_ completion: AnyObject?) {
+            guard let completion else { return }
+            typealias Completion = @convention(block) (AnyObject?, NSError?) -> Void
+            let error = NSError(domain: "Backlight", code: 2, userInfo: [NSLocalizedDescriptionKey: "The page was unloaded while suspended."])
+            unsafeBitCast(completion, to: Completion.self)(nil, error)
+        }
         for name in ["evaluateJavaScript:completionHandler:", "_evaluateJavaScriptWithoutUserGesture:completionHandler:",
                      "takeSnapshotWithConfiguration:completionHandler:"] {
             guard let (found, selector) = method(name) else { continue }
             let original = unsafeBitCast(method_getImplementation(found), to: Two.self)
             let wrapper: @convention(block) (AnyObject, AnyObject?, AnyObject?) -> Void = { view, a, b in
-                wake(view, for: name)
+                guard wake(view, for: name) else { return fail(b) }
                 original(view, selector, a, b)
             }
             method_setImplementation(found, imp_implementationWithBlock(wrapper))
@@ -273,7 +279,7 @@ enum Freeze {
             guard let (found, selector) = method(name) else { continue }
             let original = unsafeBitCast(method_getImplementation(found), to: Four.self)
             let wrapper: @convention(block) (AnyObject, AnyObject?, AnyObject?, AnyObject?, AnyObject?) -> Void = { view, a, b, c, d in
-                wake(view, for: name)
+                guard wake(view, for: name) else { return fail(d) }
                 original(view, selector, a, b, c, d)
             }
             method_setImplementation(found, imp_implementationWithBlock(wrapper))
@@ -284,7 +290,7 @@ enum Freeze {
             guard let (found, selector) = method(name) else { continue }
             let original = unsafeBitCast(method_getImplementation(found), to: Five.self)
             let wrapper: @convention(block) (AnyObject, AnyObject?, AnyObject?, AnyObject?, AnyObject?, AnyObject?) -> Void = { view, a, b, c, d, e in
-                wake(view, for: name)
+                guard wake(view, for: name) else { return fail(e) }
                 original(view, selector, a, b, c, d, e)
             }
             method_setImplementation(found, imp_implementationWithBlock(wrapper))
@@ -294,23 +300,34 @@ enum Freeze {
             guard let (found, selector) = method(name) else { continue }
             let original = unsafeBitCast(method_getImplementation(found), to: FourFlag.self)
             let wrapper: @convention(block) (AnyObject, AnyObject?, AnyObject?, AnyObject?, AnyObject?, Bool, AnyObject?) -> Void = { view, a, b, c, d, flag, e in
-                wake(view, for: name)
+                guard wake(view, for: name) else { return fail(e) }
                 original(view, selector, a, b, c, d, flag, e)
             }
             method_setImplementation(found, imp_implementationWithBlock(wrapper))
         }
     }
 
-    /// Wakes whichever tab this frozen view belongs to.
-    private static func wake(_ view: AnyObject, for reason: String) {
-        guard let web = view as? WKWebView else { return }
-        MainActor.assumeIsolated {
+    /// Views let go while still suspended (Tab.lostWhileFrozen). They go on
+    /// throwing, closed or not, so whoever still holds one must leave it be.
+    @MainActor private static let dropped = NSHashTable<WKWebView>.weakObjects()
+
+    @MainActor static func drop(_ web: WKWebView) { dropped.add(web) }
+
+    /// Wakes whichever tab this frozen view belongs to, before anything that
+    /// throws on a frozen one (the scripts above, a download started or gone
+    /// on with). False when the view was dropped while suspended.
+    static func wake(_ view: AnyObject, for reason: String) -> Bool {
+        guard let web = view as? WKWebView else { return true }
+        return MainActor.assumeIsolated {
+            if dropped.contains(web) { return false }
             for window in Windows.all {
                 for tab in window.shell.allTabs where tab.isFrozen && tab.webView === web {
                     Debug.log("sleep", "waking \(tab.name) for \(reason)")
                     thaw(tab)
+                    if tab.webView !== web { return false }
                 }
             }
+            return true
         }
     }
 
@@ -341,7 +358,12 @@ enum Freeze {
                 answered = true
                 if !worked, tab.webView === web { tab.lostWhileFrozen() }
                 // A page that couldn't be reached, frozen before its next try: tried now (NetRetry).
-                else if worked, tab.retrying != nil { NetRetry.again(tab) }
+                else if worked, tab.webView === web {
+                    tab.applyMute()
+                    if !tab.isFrozen, web.customUserAgent != tab.userAgent { web.customUserAgent = tab.userAgent }
+                    if tab.duskStale { Dusk.shared.reapply(tab) }
+                    if tab.retrying != nil { NetRetry.again(tab) }
+                }
             }
         }
         web.perform(resume, with: done)

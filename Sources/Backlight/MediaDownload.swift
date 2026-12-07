@@ -138,6 +138,11 @@ final class MediaDownload: NSObject, WKScriptMessageHandler {
     private func download(_ url: URL, page: URL?, in web: WKWebView, window: BrowserWindow?) {
         var request = URLRequest(url: url)
         if let page { request.setValue(page.absoluteString, forHTTPHeaderField: "Referer") }
+        // The tab may have been frozen, or let go while frozen, since the page was asked.
+        guard Freeze.wake(web, for: "a download") else {
+            window?.say("The page was unloaded; try again")
+            return
+        }
         web.startDownload(using: request) { download in
             MainActor.assumeIsolated { Downloads.shared.adopt(download) }
         }

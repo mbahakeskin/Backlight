@@ -242,7 +242,11 @@ struct SiteInfoView: View {
         store.fetchDataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes()) { records in
             let mine = records.filter { SiteInfoView.matches($0.displayName, site) }
             store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: mine) {
-                MainActor.assumeIsolated { _ = web.reload() }
+                MainActor.assumeIsolated { [weak tab] in
+                    guard let tab, tab.webView === web else { return }
+                    Freeze.thaw(tab)
+                    if tab.webView === web, !tab.isFrozen { _ = web.reload() }
+                }
             }
         }
     }

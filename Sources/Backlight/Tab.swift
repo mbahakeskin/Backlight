@@ -35,6 +35,8 @@ final class Tab: NSObject, Identifiable {
     @ObservationIgnored var insteadTried: URL?
     /// Its page was ended for growing past the memory ceiling (MemoryCeiling), and how big it was then.
     @ObservationIgnored var stoppedForMemory: UInt64?
+    /// Dusk settings changed while this tab was frozen; reapplied on thaw.
+    @ObservationIgnored var duskStale = false
     /// Its first load waits its turn behind other pages loading out of sight (LoadTurns).
     @ObservationIgnored var waitingTurn: (() -> Void)?
     /// Where the page says its site's search is described (OpenSearch), for Tab › Add This Site's Search (Keywords).
@@ -387,6 +389,7 @@ final class Tab: NSObject, Identifiable {
     func load(_ url: URL) {
         self.url = url
         navigationIntents += 1
+        Freeze.thaw(self)
         let web = makeWebView()
         if url.isFileURL {
             // A file may read only what sits beside it.
@@ -399,7 +402,10 @@ final class Tab: NSObject, Identifiable {
     /// Lets the page go but keeps what it takes to bring it back: its history,
     /// its scroll position and its cookie jar.
     func unload() {
-        Freeze.thaw(self)
+        if isFrozen {
+            lostWhileFrozen()
+            return
+        }
         guard let web = webView, !isUnloaded else { return }
         savedState = web.interactionState
         configuration = nil
@@ -407,21 +413,27 @@ final class Tab: NSObject, Identifiable {
         isUnloaded = true
     }
 
-    /// The page's process ended while it was frozen. WebKit can't resume a
-    /// view without its process and keeps it suspended for good, and
-    /// nearly everything done to it then throws, reload included: that
-    /// crashed Backlight (a frozen tab macOS ended for its memory). The
-    /// view is let go, keeping its history (reading that doesn't throw), and
-    /// the tab comes back like an unloaded one when next shown.
+    /// The page's process ended while it was frozen (or a frozen view had to
+    /// be dropped without waking it). WebKit can't resume a view without its
+    /// process and keeps it suspended for good, and nearly everything done to
+    /// it then throws, reload included: that crashed Backlight. The view is
+    /// let go without calling throwing methods, keeping its history (reading
+    /// `interactionState` and `_close` don't throw), and the tab comes back
+    /// like an unloaded one when next shown.
     func lostWhileFrozen() {
         guard let web = webView else { return }
-        Debug.log("tab", "\(name): its process ended while frozen; unloaded")
+        Debug.log("tab", "\(name): frozen view unloaded")
+        Freeze.drop(web)
+        AgentPage.watch(self, false)
         savedState = web.interactionState
         isFrozen = false
+        duskStale = false
         watching = []
         stopWatchingAudio()
         web.navigationDelegate = nil
         web.uiDelegate = nil
+        let close = Selector(("_close"))
+        if web.responds(to: close) { web.perform(close) }
         web.removeFromSuperview()
         webView = nil
         configuration = nil
@@ -434,7 +446,7 @@ final class Tab: NSObject, Identifiable {
     /// 3-4 seconds after the tab is closed", reported). A source taken away ends the player there and then, what it
     /// had queued with it; muted and paused only, a player may unmute and play its video again by itself.
     func silence() {
-        guard !silenced, let web = webView else { return }
+        guard !silenced, !isFrozen, let web = webView else { return }
         silenced = true
         let mute = Selector(("_setPageMuted:"))
         if web.responds(to: mute) {
@@ -453,6 +465,10 @@ final class Tab: NSObject, Identifiable {
 
     /// Lets the page go: its process ends.
     func discard() {
+        if isFrozen {
+            lostWhileFrozen()
+            return
+        }
         // Counted off the controller of scripts it may share with its opener (AgentPage.applyWatch).
         AgentPage.watch(self, false)
         watching = []
@@ -547,7 +563,7 @@ extension Tab: WKNavigationDelegate {
         // only not loaded (after Search 66808d3).
         if response.isForMainFrame, response.response.url == nil {
             decisionHandler(.cancel)
-            if let address = webView.url, emptyAnswerRetried != address {
+            if !isFrozen, let address = webView.url, emptyAnswerRetried != address {
                 emptyAnswerRetried = address
                 Debug.log("tab", "\(name): an answer with no address; loading \(address.host() ?? "it") again")
                 webView.load(URLRequest(url: address))
@@ -557,7 +573,7 @@ extension Tab: WKNavigationDelegate {
         // A file on this Mac that reads as text: shown, not saved (PageSmalls.text).
         if response.isForMainFrame, !response.canShowMIMEType, let file = response.response.url, let data = PageSmalls.text(at: file) {
             decisionHandler(.cancel)
-            webView.load(data, mimeType: "text/plain", characterEncodingName: "utf-8", baseURL: file)
+            if !isFrozen { webView.load(data, mimeType: "text/plain", characterEncodingName: "utf-8", baseURL: file) }
             return
         }
         let attachment = (response.response as? HTTPURLResponse)?
@@ -597,6 +613,7 @@ extension Tab: WKNavigationDelegate {
     /// A site has the zoom it was given (see SiteZoom): put on when the tab
     /// goes to another site, not at every page of the same one.
     private func applySiteZoom(_ web: WKWebView) {
+        guard !isFrozen else { return }
         let site = web.url?.host()
         guard site != zoomedFor else { return }
         zoomedFor = site
@@ -609,11 +626,13 @@ extension Tab: WKNavigationDelegate {
         // script may reach it until it is woken (see Freeze).
         // Where it was, the window's scroll and its boxes' and frames' (Keepsake.swift); put back from within the page,
         // again while it is still growing.
-        if !isFrozen { finishKeepsake(webView) }
+        if !isFrozen {
+            finishKeepsake(webView)
+            // Dark pages: once it has all come in, for a page that drew its look late.
+            Dusk.shared.look(self)
+            refreshAudio()
+        }
         host?.painted(self)
-        // Dark pages: once it has all come in, for a page that drew its look late.
-        Dusk.shared.look(self)
-        refreshAudio()
         if (host as? BrowserWindow)?.shell.selected === self { probeReader() }
         // Not Backlight's own page saying it couldn't be opened.
         if let shown = errorShown, webView.url == shown { errorShown = nil; return }
@@ -628,7 +647,7 @@ extension Tab: WKNavigationDelegate {
     /// ends the camera and the microphone (after Search's RecordingIndicator). A site's own page is left to the
     /// speaker and camera marks every page has.
     func captureChanged(_ web: WKWebView) {
-        guard let url = web.url, url.scheme == Extensions.scheme, let window = Windows.front else { return }
+        guard !isFrozen, let url = web.url, url.scheme == Extensions.scheme, let window = Windows.front else { return }
         let camera = web.cameraCaptureState == .active, microphone = web.microphoneCaptureState == .active
         let said = window.shell.toast?.text.hasPrefix("● ") == true
         guard camera || microphone else {

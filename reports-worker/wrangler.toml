@@ -1,0 +1,8 @@
+name = "backlight-reports"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[[kv_namespaces]]
+binding = "REPORTS"
+id = "418a509926df425b9d931f101dbe27d9"

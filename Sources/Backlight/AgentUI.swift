@@ -151,6 +151,7 @@ struct AgentSettings: View {
     @AppStorage(Weighty.Kind.delete.key) private var confirmDelete = true
     @AppStorage(Weighty.Kind.send.key) private var confirmSend = false
     @AppStorage("agent.passwordFill") private var passwordFill = false
+    @AppStorage(LocalPasswords.key) private var localPasswords = false
     // `@State` is a macro in the macOS 27 SDK whose plugin ships only with
     // Xcode, so the State it would expand to is stored by hand.
     private var _status = State(initialValue: "")
@@ -358,6 +359,10 @@ struct AgentSettings: View {
                     Toggle(isOn: $passwordFill) {
                         Text("Sign in with my password manager")
                         Text("An agent may ask Bitwarden (or another manager extension) to fill a sign-in form: it sees the accounts' names, never a password. Asked each time.")
+                    }
+                    Toggle(isOn: $localPasswords) {
+                        Text("Let it fill passwords on my local server")
+                        Text("Only on localhost, 127.0.0.1, .localhost and .test addresses, for testing your own app: the agent types a password itself into the page's password field. Asked once for each address; never on any other site, never cards or one-time codes.")
                     }
                 } header: {
                     Text("Signing in")

@@ -69,7 +69,9 @@ without your say (Settings › General turns the check off).
   the whole page, or a part you scroll through), a reload without the cache (⇧⌘R),
   downloads you can pause, a button for photos and videos on the sites you list.
 - **Privacy.** Nothing leaves but the pages you open. Ads and trackers are
-  blocked by uBlock Origin Lite; tracking parameters are cut from links.
+  blocked by uBlock Origin Lite; tracking parameters are cut from links. After
+  a crash Backlight asks whether to send an anonymous report, showing all of it
+  first; nothing is sent unless you say so.
 - **Extensions.** Chrome Web Store, an unpacked folder, or a Safari extension
   from its app. Bitwarden works, Touch ID included.
 - **For developers.** Develop and Debug menus as in Safari, any user agent or

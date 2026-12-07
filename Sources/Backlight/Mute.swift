@@ -57,7 +57,7 @@ extension Tab {
 
     /// What WebKit is told, whenever what decides it may have changed: a page made, an address that went to another site, a site muted.
     func applyMute() {
-        guard let web = webView else { return }
+        guard !isFrozen, let web = webView else { return }
         Tab.mute(web, isMuted)
     }
 

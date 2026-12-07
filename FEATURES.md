@@ -5,7 +5,9 @@ The short version, with screenshots, is the [README](README.md). This is the lon
 A small, quiet web browser for macOS 27, written in Swift on the WebKit that
 ships with the Mac. No dependencies, no telemetry, nothing sent anywhere but
 the pages you open (and, in a release build, a once-a-day look at GitHub for a
-newer version, which Settings turns off).
+newer version, which Settings turns off; and, after a crash, an anonymous report
+only if you say yes to the question that shows all of it first, or turn on
+Settings › General › Send crash reports without asking).
 
 Website: https://mbahakeskin.github.io/Backlight/ (built from `site/`, served from `docs/`: run `python3 site/build.py`, commit, push).
 
@@ -670,7 +672,10 @@ What keeps it yours:
   there; an answer can be remembered, and Settings › Agents lists those.
 - What is in a password, card or one-time-code field is never given, and
   nothing is typed into one, a card form in a frame from another site
-  included. Signing in and paying stay yours.
+  included. Signing in and paying stay yours. One exception, off until you
+  turn it on (Settings › Agents › Let it fill passwords on my local server): a
+  password field, never a card or a code, on localhost, 127.0.0.1, `.localhost`
+  and `.test` addresses, asked once for each address, for testing your own app.
 - A tab an agent works in is marked in the sidebar and framed while it is the
   one shown, with a Stop button: everything is let go, and nothing more is
   done until you say so.

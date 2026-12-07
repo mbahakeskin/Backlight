@@ -78,6 +78,7 @@ private struct GeneralSettings: View {
     @AppStorage("wheel.glide") private var wheelGlide = true
     @AppStorage(Webmail.key) private var webmail = Webmail.Kind.app.rawValue
     @AppStorage(HotKey.key) private var hotKey = false
+    @AppStorage(CrashReport.autoKey) private var crashAuto = false
 
     var body: some View {
         Form {
@@ -174,6 +175,12 @@ private struct GeneralSettings: View {
                     Text("A log of location requests, extension popups and what pages report. Reopen Backlight to apply.")
                 }
                 Button("Open Debug Log") { DebugWindow.show() }
+            }
+            Section {
+                Toggle(isOn: $crashAuto) {
+                    Text("Send crash reports without asking")
+                    Text("After a crash, Backlight sends the versions and where in its code it stopped: nothing about your pages, no addresses, no name. Off, it asks first and shows you the report.")
+                }
             }
             UpdateSection()
             Section {

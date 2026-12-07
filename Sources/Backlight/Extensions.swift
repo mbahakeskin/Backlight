@@ -1011,7 +1011,12 @@ extension Tab: WKWebExtensionTab {
     func isSelected(for context: WKWebExtensionContext) -> Bool { browser?.shell.selected === self }
     func isLoadingComplete(for context: WKWebExtensionContext) -> Bool { !isLoading }
     func isPlayingAudio(for context: WKWebExtensionContext) -> Bool { false }
-    func zoomFactor(for context: WKWebExtensionContext) -> Double { webView.map { web in (host as? BrowserWindow)?.userZoom(of: web) ?? Double(web.pageZoom) } ?? 1 }
+    func zoomFactor(for context: WKWebExtensionContext) -> Double {
+        guard !isFrozen, let web = webView else {
+            return url?.host().flatMap { SiteZoom.shared.level(for: $0) } ?? 1
+        }
+        return (host as? BrowserWindow)?.userZoom(of: web) ?? Double(web.pageZoom)
+    }
 
     func activate(for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
         browser?.select(self)
@@ -1027,19 +1032,19 @@ extension Tab: WKWebExtensionTab {
 
     func reload(fromOrigin: Bool, for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
         Freeze.thaw(self)
-        if fromOrigin { webView?.reloadFromOrigin() } else { webView?.reload() }
+        if !isFrozen { if fromOrigin { webView?.reloadFromOrigin() } else { webView?.reload() } }
         completionHandler(nil)
     }
 
     func goBack(for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
         Freeze.thaw(self)
-        webView?.goBack()
+        if !isFrozen { webView?.goBack() }
         completionHandler(nil)
     }
 
     func goForward(for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
         Freeze.thaw(self)
-        webView?.goForward()
+        if !isFrozen { webView?.goForward() }
         completionHandler(nil)
     }
 

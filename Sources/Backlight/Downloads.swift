@@ -450,17 +450,18 @@ final class Downloads: NSObject, WKDownloadDelegate {
 
     // MARK: - the web view to go on with
 
-    /// The view that started it if it is still there; else one of the same
-    /// kind of session (a private tab's own store, or the ordinary one); else
-    /// a blank one made for the purpose.
+    /// The view that started it if it is still there (woken, if its tab was
+    /// frozen: a download on a suspended view throws); else an awake one of the
+    /// same kind of session (a private tab's own store, or the ordinary one);
+    /// else a blank one made for the purpose.
     private func web(for item: Item) -> WKWebView {
-        if let web = item.web { return web }
+        if let web = item.web, Freeze.wake(web, for: "a download") { return web }
         let persistent = !item.isPrivate
         func fits(_ web: WKWebView) -> Bool { web.configuration.websiteDataStore.isPersistent == persistent }
         let windows = (Windows.front.map { [$0] } ?? []) + Windows.all
         for window in windows {
             for tab in [window.shell.selected].compactMap({ $0 }) + window.shell.tabs {
-                if let web = tab.webView, tab.isPrivate == item.isPrivate, fits(web) { item.web = web; return web }
+                if let web = tab.webView, !tab.isFrozen, tab.isPrivate == item.isPrivate, fits(web) { item.web = web; return web }
             }
         }
         if let host = hosts[item.isPrivate] { return host }

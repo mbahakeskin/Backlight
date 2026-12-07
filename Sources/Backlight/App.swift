@@ -69,6 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if !waiting.isEmpty { open(waiting) }
         waiting = []
         if Headless.on { return Headless.hideWindows() }
+        CrashReport.askIfCrashed()
         NSApp.activate()
         Updater.shared.announceIfUpdated()
     }

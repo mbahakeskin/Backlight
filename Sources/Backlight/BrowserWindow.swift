@@ -2810,6 +2810,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         monitors = []
         menuBarWatch?.invalidate()
         coverTimer?.invalidate()
+        Trail.noteCounted("window.closing", ["here": shell.allTabs.count, "frozen_here": shell.allTabs.filter(\.isFrozen).count])
         for tab in shell.allTabs {
             Extensions.shared.closed(tab, windowClosing: true)
             tab.discard()
@@ -3041,6 +3042,7 @@ final class ShellWindow: NSWindow {
     var onFullScreen: (() -> Bool)?
 
     override func toggleFullScreen(_ sender: Any?) {
+        Trail.note("fullscreen.toggle")
         if onFullScreen?() != true { super.toggleFullScreen(sender) }
     }
 

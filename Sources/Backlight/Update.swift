@@ -240,6 +240,7 @@ final class Updater: NSObject {
     /// Downloads the release, checks it, and then quits this app, which a script (waiting for it to be gone) replaces with
     /// the new one and opens. The old one goes to the Trash, so that it can be put back.
     func install(_ release: Release) async {
+        Trail.note("update.install")
         state = .downloading(release.version)
         Windows.front?.say("Downloading \(release.version)…")
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("BacklightUpdate-\(UUID().uuidString)", isDirectory: true)

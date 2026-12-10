@@ -350,6 +350,10 @@ enum AgentTools {
 
     static func run(_ name: String, _ arguments: [String: Any], for client: String) async -> Reply {
         let started = Date()
+        // The tool's name only, and only a name of the kind Backlight's tools have.
+        let tool = name.range(of: "^[a-z_]{1,24}$", options: .regularExpression) != nil ? name : "other"
+        Trail.note("agent.call", ["tool": tool])
+        defer { Trail.note("agent.done", ["tool": tool, "ms": Int(Date().timeIntervalSince(started) * 1000)]) }
         Headless.touch()
         // The agent's pointer is drawn once the calls are over (see AgentCursor).
         AgentCursor.callBegan()

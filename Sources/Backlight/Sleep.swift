@@ -1,4 +1,5 @@
 import AppKit
+import Catch
 import Observation
 import WebKit
 
@@ -83,7 +84,7 @@ enum Sleep {
         timer?.tolerance = every / 4
         let source = DispatchSource.makeMemoryPressureSource(eventMask: .critical, queue: .main)
         source.setEventHandler {
-            MainActor.assumeIsolated { unloadIdle(olderThan: 60) }
+            MainActor.assumeIsolated { Trail.noteCounted("mac.memory_critical"); unloadIdle(olderThan: 60) }
         }
         source.resume()
         pressure = source
@@ -271,7 +272,7 @@ enum Freeze {
             let original = unsafeBitCast(method_getImplementation(found), to: Two.self)
             let wrapper: @convention(block) (AnyObject, AnyObject?, AnyObject?) -> Void = { view, a, b in
                 guard wake(view, for: name) else { return fail(b) }
-                original(view, selector, a, b)
+                run(view, name, completion: b) { original(view, selector, a, b) }
             }
             method_setImplementation(found, imp_implementationWithBlock(wrapper))
         }
@@ -280,7 +281,7 @@ enum Freeze {
             let original = unsafeBitCast(method_getImplementation(found), to: Four.self)
             let wrapper: @convention(block) (AnyObject, AnyObject?, AnyObject?, AnyObject?, AnyObject?) -> Void = { view, a, b, c, d in
                 guard wake(view, for: name) else { return fail(d) }
-                original(view, selector, a, b, c, d)
+                run(view, name, completion: d) { original(view, selector, a, b, c, d) }
             }
             method_setImplementation(found, imp_implementationWithBlock(wrapper))
         }
@@ -291,7 +292,7 @@ enum Freeze {
             let original = unsafeBitCast(method_getImplementation(found), to: Five.self)
             let wrapper: @convention(block) (AnyObject, AnyObject?, AnyObject?, AnyObject?, AnyObject?, AnyObject?) -> Void = { view, a, b, c, d, e in
                 guard wake(view, for: name) else { return fail(e) }
-                original(view, selector, a, b, c, d, e)
+                run(view, name, completion: e) { original(view, selector, a, b, c, d, e) }
             }
             method_setImplementation(found, imp_implementationWithBlock(wrapper))
         }
@@ -301,10 +302,38 @@ enum Freeze {
             let original = unsafeBitCast(method_getImplementation(found), to: FourFlag.self)
             let wrapper: @convention(block) (AnyObject, AnyObject?, AnyObject?, AnyObject?, AnyObject?, Bool, AnyObject?) -> Void = { view, a, b, c, d, flag, e in
                 guard wake(view, for: name) else { return fail(e) }
-                original(view, selector, a, b, c, d, flag, e)
+                run(view, name, completion: e) { original(view, selector, a, b, c, d, flag, e) }
             }
             method_setImplementation(found, imp_implementationWithBlock(wrapper))
         }
+    }
+
+    /// The method itself, the page woken first. Should WebKit throw all the same, because the page is suspended (a view
+    /// woken but still held suspended, or one no tab owns any more: the crash on quitting reported with 1.0.0 had a
+    /// script sent to such a view as the window closed), the page is resumed and the method tried once more; thrown
+    /// again, it is answered with an error instead of the exception ending Backlight.
+    nonisolated private static func run(_ view: AnyObject, _ name: String, completion: AnyObject?, _ call: () -> Void) {
+        guard let thrown = BLCatch(call) else { return }
+        let reason = thrown.reason ?? thrown.name.rawValue
+        nonisolated(unsafe) let view = view
+        let again: Bool = MainActor.assumeIsolated {
+            Debug.log("sleep", "\(name) threw: \(reason)")
+            Trail.note("exception.caught", ["call": name, "reason": Trail.scrub(reason)])
+            guard reason.contains("suspended"), let web = view as? WKWebView, !dropped.contains(web), web.responds(to: resume) else { return false }
+            let done: @convention(block) (Bool) -> Void = { _ in }
+            web.perform(resume, with: done)
+            for window in Windows.all { for tab in window.shell.allTabs where tab.webView === web { tab.isFrozen = false } }
+            return true
+        }
+        if again, BLCatch(call) == nil { Trail.note("exception.recovered"); return }
+        failed(completion)
+    }
+
+    nonisolated private static func failed(_ completion: AnyObject?) {
+        guard let completion else { return }
+        typealias Completion = @convention(block) (AnyObject?, NSError?) -> Void
+        let error = NSError(domain: "Backlight", code: 2, userInfo: [NSLocalizedDescriptionKey: "The page was unloaded while suspended."])
+        unsafeBitCast(completion, to: Completion.self)(nil, error)
     }
 
     /// Views let go while still suspended (Tab.lostWhileFrozen). They go on
@@ -319,7 +348,7 @@ enum Freeze {
     static func wake(_ view: AnyObject, for reason: String) -> Bool {
         guard let web = view as? WKWebView else { return true }
         return MainActor.assumeIsolated {
-            if dropped.contains(web) { return false }
+            if dropped.contains(web) { Trail.note("script.dropped_view", ["call": reason]); return false }
             for window in Windows.all {
                 for tab in window.shell.allTabs where tab.isFrozen && tab.webView === web {
                     Debug.log("sleep", "waking \(tab.name) for \(reason)")
@@ -334,9 +363,10 @@ enum Freeze {
     static func freeze(_ tab: Tab) {
         guard enabled, let web = tab.webView, !tab.isFrozen else { return }
         Debug.log("sleep", "freezing \(tab.name)")
+        Trail.note("tab.freeze")
         tab.isFrozen = true
         let done: @convention(block) (Bool) -> Void = { [weak tab] worked in
-            MainActor.assumeIsolated { if !worked { tab?.isFrozen = false } }
+            MainActor.assumeIsolated { if !worked { Trail.note("tab.freeze_refused"); tab?.isFrozen = false } }
         }
         web.perform(suspend, with: done)
     }
@@ -348,6 +378,7 @@ enum Freeze {
     static func thaw(_ tab: Tab) {
         guard tab.isFrozen, let web = tab.webView else { return }
         Debug.log("sleep", "waking \(tab.name)")
+        Trail.note("tab.thaw")
         tab.isFrozen = false
         var answered = false
         // WebKit says no at once when the page has no process any more; the
@@ -356,6 +387,7 @@ enum Freeze {
             MainActor.assumeIsolated {
                 guard !answered else { return }
                 answered = true
+                if !worked { Trail.note("tab.thaw_refused") }
                 if !worked, tab.webView === web { tab.lostWhileFrozen() }
                 // A page that couldn't be reached, frozen before its next try: tried now (NetRetry).
                 else if worked, tab.webView === web {

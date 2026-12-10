@@ -42,7 +42,7 @@ enum CrashReport {
         }
         let alert = NSAlert()
         alert.messageText = "Backlight quit unexpectedly last time"
-        alert.informativeText = "Send an anonymous report so it can be fixed? It holds Backlight's and macOS's versions and where in Backlight's code it stopped. Nothing about the pages you had open, no addresses, no name. This is all of it:"
+        alert.informativeText = "Send an anonymous report so it can be fixed? It holds Backlight's and macOS's versions, where in Backlight's code it stopped, and what Backlight did in the minutes before (tabs put to sleep, woken or closed, memory, an agent's calls), as kinds of things and counts. Nothing about the pages you had open, no addresses, no name. This is all of it:"
         alert.addButton(withTitle: "Send Report")
         alert.addButton(withTitle: "Don't Send")
         alert.addButton(withTitle: "Copy Report")
@@ -128,8 +128,10 @@ enum CrashReport {
         if let model = body["modelCode"] { out["model"] = model }
         if let wake = body["wakeTime"] { out["since_wake"] = wake }
         if let exception = body["exception"] as? [String: Any] {
-            out["exception"] = ["type": exception["type"] ?? "", "signal": exception["signal"] ?? ""]
+            out["exception"] = ["type": exception["type"] ?? "", "signal": exception["signal"] ?? "",
+                                "subtype": exception["subtype"] ?? "", "codes": exception["codes"] ?? ""]
         }
+        if let pressure = (body["memoryStatus"] as? [String: Any])?["memoryPressure"] { out["memory_pressure"] = pressure }
         if let ended = body["termination"] as? [String: Any] {
             out["termination"] = ["namespace": ended["namespace"] ?? "", "code": ended["code"] ?? 0, "indicator": ended["indicator"] ?? ""]
         }
@@ -149,10 +151,28 @@ enum CrashReport {
         }
         if let thrown = body["lastExceptionBacktrace"] as? [[String: Any]] { out["exception_frames"] = steps(thrown) }
         let threads = body["threads"] as? [[String: Any]] ?? []
+        out["threads"] = threads.count
         if let crashed = threads.first(where: { $0["triggered"] as? Bool == true }) {
             var thread: [String: Any] = ["frames": steps(crashed["frames"] as? [[String: Any]] ?? [])]
             if let queue = crashed["queue"] as? String { thread["queue"] = queue }
             out["crashed_thread"] = thread
+            // What the main thread was doing, when it is not the one that crashed.
+            if crashed["queue"] as? String != "com.apple.main-thread",
+               let main = threads.first(where: { $0["queue"] as? String == "com.apple.main-thread" }) {
+                out["main_thread"] = ["frames": steps(Array((main["frames"] as? [[String: Any]] ?? []).prefix(40)))]
+            }
+        }
+        // What Backlight did before (Trail.swift), when the crash is the last run's.
+        if let pid = body["pid"] as? Int, let run = Trail.previousRun(pid: pid) {
+            var trail: [String: Any] = ["events": run.events]
+            if let settings = run.head["settings"] { trail["settings"] = settings }
+            if let launched = run.head["launched"] as? Double, let stamp = header["timestamp"] as? String {
+                let format = DateFormatter()
+                format.locale = Locale(identifier: "en_US_POSIX")
+                format.dateFormat = "yyyy-MM-dd HH:mm:ss.SS Z"
+                if let crashed = format.date(from: stamp) { trail["crash_at"] = (crashed.timeIntervalSince1970 - launched).rounded() }
+            }
+            out["trail"] = trail
         }
         out["images"] = used.sorted().compactMap { index -> [String: Any]? in
             guard images.indices.contains(index) else { return nil }

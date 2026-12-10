@@ -269,6 +269,7 @@ final class AgentAccess {
             connections[key] = client
             clients = connections.values.sorted()
             Debug.log("agent", "\(client) connected")
+            Trail.note("agent.connect", ["clients": connections.count])
         }
         guard let id = message["id"], let tool = message["tool"] as? String else { return }
         let arguments = message["args"] as? [String: Any] ?? [:]
@@ -289,6 +290,7 @@ final class AgentAccess {
         guard let client = connections.removeValue(forKey: ObjectIdentifier(connection)) else { return }
         clients = connections.values.sorted()
         Debug.log("agent", "\(client) disconnected")
+        Trail.note("agent.disconnect", ["clients": connections.count])
         if connections.isEmpty {
             // No network limit stays on a tab once the agent that put it there is gone.
             InspectorWatch.liftAll()

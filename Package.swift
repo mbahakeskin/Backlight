@@ -5,8 +5,11 @@ let package = Package(
     name: "Backlight",
     platforms: [.macOS("27.0")],
     targets: [
+        // The one bit of Objective-C: catching an exception WebKit throws (Freeze.guardScripts).
+        .target(name: "Catch", path: "Sources/Catch"),
         .executableTarget(
             name: "Backlight",
+            dependencies: ["Catch"],
             path: "Sources/Backlight",
             // Everything here is interface code; main-actor by default keeps
             // Swift 6's checking without annotating every type.

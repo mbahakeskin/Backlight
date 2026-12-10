@@ -40,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         Headless.start()
         Debug.start()
+        Trail.start()
         LocationAccess.start()
         WebNotifications.start()
         Freeze.guardScripts()
@@ -68,6 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if Windows.all.isEmpty, waiting.isEmpty { Windows.open() }
         if !waiting.isEmpty { open(waiting) }
         waiting = []
+        Trail.noteCounted("launch.ready", ["extensions": Extensions.shared.contexts.count])
         if Headless.on { return Headless.hideWindows() }
         CrashReport.askIfCrashed()
         NSApp.activate()
@@ -82,9 +84,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Trail.noteCounted("quit.asked")
         // What is downloading is paused first, so it can go on next time.
         Downloads.shared.pauseForQuit {
             Session.saveBeforeQuitting {
+                Trail.note("quit.saved")
                 Debug.flush()
                 NSApp.reply(toApplicationShouldTerminate: true)
             }
@@ -187,6 +191,7 @@ enum Windows {
     static func open(empty: Bool = false, privately: Bool = false) -> BrowserWindow {
         let window = BrowserWindow()
         all.append(window)
+        Trail.note("window.open", ["windows": all.count, "private": privately])
         Extensions.shared.controller.didOpenWindow(window)
         window.showWindow(nil)
         if !empty { window.ask(.newTab(privately: privately)) }
@@ -195,6 +200,7 @@ enum Windows {
 
     static func closed(_ window: BrowserWindow) {
         all.removeAll { $0 === window }
+        Trail.note("window.closed", ["windows": all.count])
         if keyed === window { keyed = nil }
         Extensions.shared.controller.didCloseWindow(window)
     }

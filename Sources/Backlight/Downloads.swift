@@ -229,6 +229,7 @@ final class Downloads: NSObject, WKDownloadDelegate {
 
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping @MainActor (URL?) -> Void) {
         let item = item(for: download)
+        Trail.note("download.start")
         Debug.log("download", "destination asked for \(suggestedFilename); the item has \(item?.file?.path ?? "none")")
         // Going on from where it stopped: the same file, not a second one.
         if let item, let file = item.file {
@@ -247,6 +248,7 @@ final class Downloads: NSObject, WKDownloadDelegate {
 
     func downloadDidFinish(_ download: WKDownload) {
         guard let item = item(for: download) else { return }
+        Trail.note("download.done")
         Debug.log("download", "finished \(item.name)")
         item.watching = []
         item.state = .finished

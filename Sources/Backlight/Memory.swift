@@ -176,6 +176,7 @@ enum MemoryCeiling {
 
     private static func stop(_ tab: Tab, bytes: UInt64) {
         guard let web = tab.webView else { return }
+        Trail.noteCounted("memory.stop", ["page_mb": Int(bytes >> 20), "frozen_tab": tab.isFrozen, "shown": tab.isOnScreen])
         if tab.isFrozen {
             Debug.log("memory", "\(tab.name): \(bytes >> 20) MB, past the ceiling of \(ceiling >> 20) MB; frozen page unloaded")
             tab.lostWhileFrozen()
@@ -242,6 +243,7 @@ nonisolated enum Watchdog {
     }
 
     private static func write(_ since: Date, _ seconds: TimeInterval) {
+        Trail.note("stall", ["s": Trail.tenths(seconds)])
         let line = "\(ISO8601DateFormatter().string(from: since)) the main thread stopped for \(String(format: "%.1f", seconds)) s\n"
         if let handle = try? FileHandle(forWritingTo: file) {
             defer { try? handle.close() }

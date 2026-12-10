@@ -402,6 +402,7 @@ final class Tab: NSObject, Identifiable {
     /// Lets the page go but keeps what it takes to bring it back: its history,
     /// its scroll position and its cookie jar.
     func unload() {
+        Trail.note("tab.unload", ["frozen": isFrozen])
         if isFrozen {
             lostWhileFrozen()
             return
@@ -423,6 +424,7 @@ final class Tab: NSObject, Identifiable {
     func lostWhileFrozen() {
         guard let web = webView else { return }
         Debug.log("tab", "\(name): frozen view unloaded")
+        Trail.note("tab.lost_frozen", ["agent": agentWatched])
         Freeze.drop(web)
         AgentPage.watch(self, false)
         savedState = web.interactionState
@@ -465,6 +467,7 @@ final class Tab: NSObject, Identifiable {
 
     /// Lets the page go: its process ends.
     func discard() {
+        Trail.note("tab.discard", ["frozen": isFrozen, "unloaded": webView == nil, "agent": agentWatched])
         if isFrozen {
             lostWhileFrozen()
             return
@@ -748,6 +751,7 @@ extension Tab: WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        Trail.noteCounted("page.process_ended", ["frozen_tab": isFrozen, "shown": isOnScreen, "for_memory": stoppedForMemory != nil])
         // Ended for its memory (MemoryCeiling): not loaded again into the same growth; it says why, with a Try Again.
         if let bytes = stoppedForMemory {
             stoppedForMemory = nil

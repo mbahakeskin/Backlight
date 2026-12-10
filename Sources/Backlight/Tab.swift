@@ -68,10 +68,18 @@ final class Tab: NSObject, Identifiable {
     var isTranslating = false
     /// Its page is making sound now (Mute.swift), and what the tab itself has said about its sound (nil: its site's say stands).
     var isPlayingAudio = false
+    /// The camera and the microphone as the page has them (CaptureMark).
+    var camera: WKMediaCaptureState = .none
+    var microphone: WKMediaCaptureState = .none
     var muteSaid: Bool?
     @ObservationIgnored var audioWatch: AudioWatch?
     /// The speaker stays for a moment after the sound stops (a gap between songs, a video ending into the next).
     @ObservationIgnored var audioQuiet: Task<Void, Never>?
+    /// Its timers kept at full pace while it plays out of sight (Tab.fullPace), and the wait before they slow again.
+    @ObservationIgnored var pacing = false
+    @ObservationIgnored var paceEnd: Task<Void, Never>?
+    /// The page has the camera or the microphone (Calls).
+    @ObservationIgnored var onCall = false
     /// Whether its page has an article, and the reader over it (Reader.swift).
     let readerState = ReaderState()
     /// Its page was let go to give the memory back (see Sleep.swift); it
@@ -468,6 +476,10 @@ final class Tab: NSObject, Identifiable {
     /// Lets the page go: its process ends.
     func discard() {
         Trail.note("tab.discard", ["frozen": isFrozen, "unloaded": webView == nil, "agent": agentWatched])
+        if let web = webView { PiP.forget(web) }
+        Calls.ended(self)
+        paceEnd?.cancel()
+        pacing = false
         if isFrozen {
             lostWhileFrozen()
             return
@@ -650,6 +662,7 @@ extension Tab: WKNavigationDelegate {
     /// ends the camera and the microphone (after Search's RecordingIndicator). A site's own page is left to the
     /// speaker and camera marks every page has.
     func captureChanged(_ web: WKWebView) {
+        Calls.changed(self, web)
         guard !isFrozen, let url = web.url, url.scheme == Extensions.scheme, let window = Windows.front else { return }
         let camera = web.cameraCaptureState == .active, microphone = web.microphoneCaptureState == .active
         let said = window.shell.toast?.text.hasPrefix("● ") == true

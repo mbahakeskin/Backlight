@@ -267,6 +267,7 @@ struct PinnedTile: View {
             .overlay(alignment: .bottomTrailing) {
                 if tab.isPlayingAudio || tab.muteSaid == true { SpeakerButton(tab: tab, size: 12).padding(2) }
             }
+            .overlay(alignment: .bottomLeading) { CaptureMark(tab: tab, size: 9).padding(2) }
             .overlay(alignment: .topTrailing) { AgentMark(tab: tab, size: 8).padding(4) }
             .overlay(alignment: .topLeading) {
                 if let count = tab.unread { UnreadBadge(count: count).padding(3) }
@@ -394,6 +395,7 @@ struct TabRow: View {
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
             }
+            CaptureMark(tab: tab, size: 10)
             if tab.isPlayingAudio || tab.muteSaid == true { SpeakerButton(tab: tab, size: 11) }
             AgentMark(tab: tab, size: 10)
             if hovering {

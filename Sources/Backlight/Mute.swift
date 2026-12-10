@@ -96,6 +96,16 @@ extension Tab {
         Debug.log("mute", "audio \(playing ? "on" : "off") in \(title)")
         audioQuiet?.cancel()
         MediaKeys.heard(self, playing: playing)
+        paceEnd?.cancel()
+        if playing {
+            fullPace(true)
+        } else {
+            paceEnd = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(10))
+                guard !Task.isCancelled, let self else { return }
+                self.fullPace(self.onCall)
+            }
+        }
         if playing {
             if !isPlayingAudio { isPlayingAudio = true }
         } else if isPlayingAudio {
@@ -105,6 +115,76 @@ extension Tab {
                 guard !Task.isCancelled else { return }
                 self?.isPlayingAudio = false
             }
+        }
+    }
+}
+
+extension Tab {
+    /// A page making sound keeps its timers at full pace out of sight, as Chrome keeps an audible tab's, until ten
+    /// seconds after its sound stops: WebKit slows a hidden page's timers to one a second even while it plays, and a
+    /// web player that takes a few dozen timer turns between songs (Spotify's, in a tab behind another) went quiet
+    /// until it was looked at (found by Search, idea 997). Only timers: a hidden page still draws nothing.
+    func fullPace(_ on: Bool) {
+        guard let web = webView, pacing != on else { return }
+        let preferences = web.configuration.preferences
+        let selector = NSSelectorFromString("_setHiddenPageDOMTimerThrottlingEnabled:")
+        guard preferences.responds(to: selector), let method = class_getMethodImplementation(type(of: preferences), selector) else { return }
+        pacing = on
+        Debug.log("mute", "timers at \(on ? "full pace" : "the hidden pace") in \(title)")
+        typealias SetBool = @convention(c) (AnyObject, Selector, Bool) -> Void
+        unsafeBitCast(method, to: SetBool.self)(preferences, selector, !on)
+    }
+}
+
+/// Pages on a call (the camera or the microphone in use) go on with the window covered or the tab out of sight: the
+/// window covered by another app, WebKit took the page for hidden and a call site's own camera loop stalled, Google
+/// Meet's floating window frozen with it (found by Search). So such a page counts as seen (PiP.keepAwake, "call"),
+/// keeps its timers at full pace (Tab.fullPace; measured with the screen locked: 0.6 timer turns a second, 20 asked),
+/// stays in the window behind the tab shown when another is chosen (BrowserWindow.select), and Backlight stays out of
+/// App Nap until the last call ends.
+@MainActor
+enum Calls {
+    private static var tabs = Set<ObjectIdentifier>()
+    private static var activity: NSObjectProtocol?
+
+    static func changed(_ tab: Tab, _ web: WKWebView) {
+        Debug.log("call", "camera \(web.cameraCaptureState.rawValue), microphone \(web.microphoneCaptureState.rawValue) in \(tab.title)")
+        if tab.camera != web.cameraCaptureState { tab.camera = web.cameraCaptureState }
+        if tab.microphone != web.microphoneCaptureState { tab.microphone = web.microphoneCaptureState }
+        let now = web.cameraCaptureState != .none || web.microphoneCaptureState != .none
+        guard now != tab.onCall else { return }
+        tab.onCall = now
+        PiP.keepAwake(web, now, for: "call")
+        // Its timers too, as a page making sound has (Tab.fullPace): a call's camera loop runs on them.
+        tab.fullPace(now || tab.isPlayingAudio)
+        Trail.note(now ? "call.start" : "call.end")
+        if now { tabs.insert(ObjectIdentifier(tab)) } else { tabs.remove(ObjectIdentifier(tab)) }
+        settle()
+        // Over, in a tab out of sight: its page leaves the window as any other's does.
+        if !now, let window = tab.host as? BrowserWindow, window.shell.selected !== tab, web.superview != nil,
+           !PiP.holds(tab), !tab.isWorkedIn, !AgentBackstage.holds(web) {
+            if Sleep.keepsAwake(tab.url) { web.isHidden = true } else {
+                web.removeFromSuperview()
+                Sleep.freezeIfIdle(tab)
+            }
+        }
+    }
+
+    static func ended(_ tab: Tab) {
+        tab.camera = .none
+        tab.microphone = .none
+        guard tab.onCall else { return }
+        tab.onCall = false
+        tabs.remove(ObjectIdentifier(tab))
+        settle()
+    }
+
+    private static func settle() {
+        if !tabs.isEmpty, activity == nil {
+            activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep], reason: "A call")
+        } else if tabs.isEmpty, let token = activity {
+            ProcessInfo.processInfo.endActivity(token)
+            activity = nil
         }
     }
 }

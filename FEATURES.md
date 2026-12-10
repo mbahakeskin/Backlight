@@ -96,6 +96,10 @@ Website: https://mbahakeskin.github.io/Backlight/ (built from `site/`, served fr
   menu); import keeps the folders, and the Bookmarks menu shows them; the new-tab field suggests open tabs, bookmarks and history.
   A word needn't be typed whole: its letters in order ("gthub"), or the
   initials of two words ("gh bs"), find it too, after what matches whole.
+  Bookmarks › Bookmark All Tabs… keeps the window's pages in a new folder.
+- View › Clear Site Data and Reload… removes what the site in front keeps
+  (cookies, storage, caches) and loads it again; Window › Keep Window on Top
+  keeps a window above other apps' windows.
 - The web cache is kept under a limit (Settings › Privacy, 250 MB unless
   changed) and emptied when it passes it; what an extension stored goes
   when the extension is removed.
@@ -202,10 +206,25 @@ Website: https://mbahakeskin.github.io/Backlight/ (built from `site/`, served fr
   Play the video for a moment first, so the page has loaded what it needs.
 - A speaker on a tab that makes sound, in the sidebar and the top bar, turns
   it off; Tab › Mute This Site keeps a site quiet (Settings › Tabs lists them).
+  A tab that plays out of sight keeps its timers at full pace, until ten
+  seconds after its sound stops, so a web player goes on to the next song by
+  itself (WebKit slows a hidden page to one timer turn a second).
+- A tab on a call has a camera and a microphone before its title, green and
+  orange while live; a click pauses either and brings it back. A call goes on
+  with the window covered by another app or another tab in front: its page
+  counts as seen, keeps its timers at full pace, and Backlight stays out of
+  App Nap until the call ends.
 - Downloads can be paused, resumed, cancelled and restarted, with the speed and
   the time left. A paused one, and the last hundred finished, are still there
   after Backlight is quit; a server that cannot go on from the middle starts
-  the file again.
+  the file again. Quitting while one is going asks first (not for an update,
+  a restart or a log out). A finished file is marked as Backlight's web
+  download, with its address in Get Info's Where from (none for a private
+  tab's).
+- Sites that keep a sign-in in a cookie with no expiry stay signed in across a
+  relaunch, as in Chrome and Safari: those cookies (never a private tab's) are
+  kept in the app's folder, readable only by you, a few seconds after they
+  change and at quit, and put back before any page loads.
 - The lock at the left of the address (an "i" where the page isn't secure)
   brings up the site's information: how it was fetched and by whose
   certificate (with the system's own viewer), what it was allowed (location,
@@ -213,6 +232,8 @@ Website: https://mbahakeskin.github.io/Backlight/ (built from `site/`, served fr
   cookies and stored data, which can be removed), and its zoom. Zoom is kept
   by site: `⌘+`, `⌘−` and the panel's buttons set it, and it comes back
   whenever a tab goes to the site (never remembered from a private tab).
+  Certificates are checked by WebKit alone, off the main thread; Backlight
+  only looks at one you chose to visit anyway, by its fingerprint.
 - Develop and Debug menus in the menu bar, as in Safari, out of sight until
   Settings › General turns them on. Develop: the Web Inspector, its console,
   a page's source and resources, picking an element on it, recording its

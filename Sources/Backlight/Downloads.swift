@@ -260,10 +260,34 @@ final class Downloads: NSObject, WKDownloadDelegate {
             let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int64) ?? nil
             if let size { item.received = size; item.total = size }
             else { item.received = max(item.received, item.total) }
+            Self.markDownloaded(file, from: item.isPrivate ? nil : item.source)
             DistributedNotificationCenter.default().post(name: .init("com.apple.DownloadFileFinished"), object: file.path)
         }
         item.ended.wake()
         changed()
+    }
+
+    /// A finished download marked as Backlight's web download: WebKit marks it with no app's name and as a sandboxed
+    /// app's file (`0083;…;;`, seen on files in Downloads), so macOS could say it was made by "(null)" on opening it,
+    /// and Get Info had no Where from. The mark is kept, with Backlight's name and a web download's kind, and the
+    /// address goes in Where from (macOS keeps none given in the mark itself); a private tab's file says no more than
+    /// the mark (after Search's markDownloaded).
+    nonisolated static func markDownloaded(_ file: URL, from source: URL?) {
+        var file = file
+        var properties = (try? file.resourceValues(forKeys: [.quarantinePropertiesKey]))?.quarantineProperties ?? [:]
+        properties[kLSQuarantineAgentNameKey as String] = "Backlight"
+        properties[kLSQuarantineAgentBundleIdentifierKey as String] = Bundle.main.bundleIdentifier ?? "com.mbahakeskin.backlight"
+        properties[kLSQuarantineTypeKey as String] = kLSQuarantineTypeWebDownload as String
+        var values = URLResourceValues()
+        values.quarantineProperties = properties
+        try? file.setResourceValues(values)
+        guard let source, ["http", "https"].contains(source.scheme?.lowercased() ?? ""),
+              let list = try? PropertyListSerialization.data(fromPropertyList: [source.absoluteString], format: .binary, options: 0)
+        else { return }
+        file.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return }
+            _ = list.withUnsafeBytes { setxattr(path, "com.apple.metadata:kMDItemWhereFroms", $0.baseAddress, list.count, 0, 0) }
+        }
     }
 
     func download(_ download: WKDownload, didFailWithError error: any Error, resumeData: Data?) {

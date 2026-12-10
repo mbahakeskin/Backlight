@@ -128,6 +128,7 @@ enum Menus {
         menu.addItem(item("Zoom Out", #selector(BrowserWindow.zoomOut(_:)), "-"))
         menu.addItem(.separator())
         menu.addItem(item("Translate Page", #selector(BrowserWindow.translatePage(_:))))
+        menu.addItem(item("Clear Site Data and Reload…", #selector(BrowserWindow.clearSiteDataAndReload(_:))))
         menu.addItem(item("Close Split View", #selector(BrowserWindow.closeSplit(_:))))
         menu.addItem(.separator())
         menu.addItem(item("Keep Sidebar Open", #selector(BrowserWindow.toggleSidebarPinned(_:)), "s", [.command, .control]))
@@ -194,6 +195,7 @@ enum Menus {
         let menu = NSMenu(title: "Window")
         menu.addItem(item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"))
         menu.addItem(item("Zoom", #selector(NSWindow.performZoom(_:))))
+        menu.addItem(item("Keep Window on Top", #selector(BrowserWindow.toggleKeepOnTop(_:))))
         menu.addItem(.separator())
         menu.addItem(item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:))))
         NSApp.windowsMenu = menu
@@ -209,6 +211,7 @@ enum Menus {
             if menu.title == "Bookmarks" {
                 menu.addItem(Menus.item("Bookmark This Page", #selector(BrowserWindow.bookmarkPage(_:)), "d"))
                 menu.addItem(Menus.item("Show Bookmarks", #selector(BrowserWindow.showBookmarks(_:)), "b", [.command, .option]))
+                menu.addItem(Menus.item("Bookmark All Tabs…", #selector(BrowserWindow.bookmarkAllTabs(_:))))
                 let bookmarks = Bookmarks.shared
                 if !bookmarks.marks.isEmpty || !bookmarks.folders.isEmpty { menu.addItem(.separator()) }
                 fill(menu, with: nil, from: bookmarks)

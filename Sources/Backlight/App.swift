@@ -56,8 +56,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         AgentAccess.shared.start()
         Updater.shared.start()
         NSApp.mainMenu = Menus.build()
-        // Pages open once the extensions are in (see Extensions.start).
-        Extensions.shared.start { [weak self] in self?.extensionsLoaded() }
+        // Pages open once the extensions are in (see Extensions.start) and the session cookies are back
+        // (SessionCookies), both under way at once.
+        var left = 2
+        let both = { [weak self] in
+            left -= 1
+            if left == 0 { self?.extensionsLoaded() }
+        }
+        SessionCookies.restore(then: both)
+        Extensions.shared.start(loaded: both)
     }
 
     private var ready = false
@@ -84,16 +91,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // Downloads going: asked first, as Safari and Chrome do (they pause and go on at the next launch where the
+        // site allows it, but a site that doesn't starts them again). Not for an update, a restart or a log out.
+        let running = Downloads.shared.items.filter { $0.state == .running }.count
+        if running > 0, !Updater.quittingToInstall, !Self.systemQuitting, !askedAboutDownloads {
+            let alert = NSAlert()
+            alert.messageText = running == 1 ? "A download is still going. Quit anyway?" : "\(running) downloads are still going. Quit anyway?"
+            alert.informativeText = running == 1
+                ? "It pauses and goes on when Backlight opens again, where the site lets it; otherwise it starts again."
+                : "They pause and go on when Backlight opens again, where the site lets them; otherwise they start again."
+            let cancel = alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Quit")
+            cancel.keyEquivalent = "\r"
+            NSApp.activate()
+            guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+            askedAboutDownloads = true
+        }
         Trail.noteCounted("quit.asked")
         // What is downloading is paused first, so it can go on next time.
         Downloads.shared.pauseForQuit {
             Session.saveBeforeQuitting {
-                Trail.note("quit.saved")
-                Debug.flush()
-                NSApp.reply(toApplicationShouldTerminate: true)
+                SessionCookies.save {
+                    Trail.note("quit.saved")
+                    Debug.flush()
+                    NSApp.reply(toApplicationShouldTerminate: true)
+                }
             }
         }
         return .terminateLater
+    }
+
+    private var askedAboutDownloads = false
+
+    /// macOS restarting, shutting down or logging out (the quit's reason in its Apple event).
+    private static var systemQuitting: Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent,
+              let reason = event.attributeDescriptor(forKeyword: kAEQuitReason)?.enumCodeValue else { return false }
+        return [kAELogOut, kAEReallyLogOut, kAEShowRestartDialog, kAEShowShutdownDialog, kAERestart, kAEShutDown].contains(reason)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

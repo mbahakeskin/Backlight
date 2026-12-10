@@ -37,8 +37,17 @@ enum Trust {
         set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: key) }
     }
 
-    /// The certificates that were refused, by place, for the error page's "Visit Anyway…" to show and pardon.
+    /// The last certificate seen at each place (the latest 64 places), for the error page's "Visit Anyway…" to
+    /// show and pardon when WebKit refused it.
     @MainActor static var refused: [String: SecTrust] = [:]
+    @MainActor private static var order: [String] = []
+
+    @MainActor private static func keep(_ trust: SecTrust, for place: String) {
+        if refused.updateValue(trust, forKey: place) == nil {
+            order.append(place)
+            if order.count > 64 { refused[order.removeFirst()] = nil }
+        }
+    }
     /// Identities picked for a server, for this run.
     @MainActor private static var picked: [String: SecIdentity] = [:]
 
@@ -60,13 +69,17 @@ enum Trust {
         let space = challenge.protectionSpace
         switch space.authenticationMethod {
         case NSURLAuthenticationMethodServerTrust:
+            // No evaluation here: WebKit's network process evaluates the certificate itself on default handling, and
+            // this runs on the main thread for every connection a page opens (3 ms each, up to 240 ms when the check
+            // reaches the network; measured on 47 connections to 25 sites). Only a pardoned certificate is looked
+            // at, by its fingerprint (microseconds), and each place's last certificate is kept for "Visit Anyway…".
             guard let trust = space.serverTrust else { return completion(.performDefaultHandling, nil) }
-            if SecTrustEvaluateWithError(trust, nil) { return completion(.performDefaultHandling, nil) }
             let where_ = place(space)
-            if let leaf = leaf(trust), exceptions.contains(where: { $0.place == where_ && $0.sha256 == fingerprint(leaf) }) {
+            let pardons = exceptions.filter { $0.place == where_ }
+            if !pardons.isEmpty, let leaf = leaf(trust), pardons.contains(where: { $0.sha256 == fingerprint(leaf) }) {
                 return completion(.useCredential, URLCredential(trust: trust))
             }
-            refused[where_] = trust
+            keep(trust, for: where_)
             completion(.performDefaultHandling, nil)
         case NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest, NSURLAuthenticationMethodNTLM:
             if challenge.previousFailureCount == 0, let known = challenge.proposedCredential, known.hasPassword {
@@ -168,6 +181,7 @@ enum Trust {
             list.append(Exception(place: place(url), sha256: fingerprint(leaf), until: Date().addingTimeInterval(lasting)))
             exceptions = list
             refused[place(url)] = nil
+            order.removeAll { $0 == place(url) }
             web.load(URLRequest(url: url))
         }
     }

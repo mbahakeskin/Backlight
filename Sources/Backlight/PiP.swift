@@ -276,12 +276,27 @@ enum PiP {
     /// BrowserWindow.select), and WebKit's private
     /// `_setWindowOcclusionDetectionEnabled:` keeps a window on another
     /// desktop, or covered, from counting as hidden for it.
-    static func keepAwake(_ web: WKWebView, _ awake: Bool) {
+    ///
+    /// Several things want it (`reason`): Picture in Picture, a call, the agent working in the tab, a page growing
+    /// into full screen, the window moving to a desktop of its own. Each is counted apart, and the page counts as
+    /// hidden again only once none is left: before, the agent letting a tab go, or a full screen's animation ending,
+    /// gave a page in Picture in Picture back to the occlusion it was kept from.
+    static func keepAwake(_ web: WKWebView, _ awake: Bool, for reason: String = "pip") {
+        let key = ObjectIdentifier(web)
+        var reasons = awakeReasons[key] ?? []
+        if awake { reasons.insert(reason) } else { reasons.remove(reason) }
+        awakeReasons[key] = reasons.isEmpty ? nil : reasons
         let setter = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
         guard web.responds(to: setter), let method = class_getMethodImplementation(WKWebView.self, setter) else { return }
         typealias SetBool = @convention(c) (AnyObject, Selector, Bool) -> Void
-        unsafeBitCast(method, to: SetBool.self)(web, setter, !awake)
+        unsafeBitCast(method, to: SetBool.self)(web, setter, reasons.isEmpty)
     }
+
+    /// What keeps each page from counting as hidden (see keepAwake). A page that goes takes its entry with it
+    /// (`forget`), so an identifier reused by a later page starts with none.
+    private static var awakeReasons: [ObjectIdentifier: Set<String>] = [:]
+
+    static func forget(_ web: WKWebView) { awakeReasons[ObjectIdentifier(web)] = nil }
 
     /// Whether it is there, or on its way there by itself.
     static func holds(_ tab: Tab) -> Bool { automatic.contains(ObjectIdentifier(tab)) || isActive(tab) }

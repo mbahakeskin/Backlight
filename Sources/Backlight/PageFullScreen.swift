@@ -1241,7 +1241,7 @@ final class Lead: NSObject {
         self.web = web
         // The page goes on drawing under this window, which covers it: taken for hidden, WebKit held its frames (and the
         // page's own animation frames) until this one went, and the page's last layout change came after (a jump).
-        PiP.keepAwake(web, true)
+        PiP.keepAwake(web, true, for: "fullscreen")
         let frame = screen.frame
         window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
         from = start.offsetBy(dx: -frame.minX, dy: -frame.minY)
@@ -1450,7 +1450,7 @@ final class Lead: NSObject {
     }
 
     private func close() {
-        if let web { PiP.keepAwake(web, false) }
+        if let web { PiP.keepAwake(web, false, for: "fullscreen") }
         live?.stop()
         live = nil
         window.orderOut(nil)

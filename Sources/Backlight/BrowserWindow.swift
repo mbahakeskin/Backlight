@@ -95,6 +95,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     let statusLine = StatusLine()
     /// The window's ground: the desktop, blurred, where no page is.
     private let glass = Ground()
+    /// Counts the window's changes, for the glass to be cut under the page only once they stop (settleGround).
+    private var groundTicket = 0
     /// The handle for moving the window by its edges.
     private let grab = GrabFrame()
     /// The view the tabs' pages are in, for Split.swift.
@@ -389,6 +391,49 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         panelHost?.frame = bounds
         toastView?.frame = NSRect(x: 0, y: bounds.maxY - 120, width: bounds.width, height: 60)
         lights?.show(shell.sidebarOnly ? shell.sidebarOut : shell.topBarOut, animated: animated)
+        settleGround()
+    }
+
+    // MARK: - the glass under the page
+
+    /// The window's glass, blurred everywhere but under the page. The blur is the window server's: each time anything
+    /// over it is drawn again, what is behind the window is read and blurred afresh, and laid whole under the window
+    /// that was the page's whole area for every frame a page scrolled or played, under a page that hides all of it
+    /// (measured with a page animating: the GPU at 74.9% with the glass whole, 67.6% with none). So once the window
+    /// has stood still for a moment, the glass leaves out what the page covers, well inside the page's round corners;
+    /// whenever anything moves (the window resized, the sidebar sliding, full screen) it is whole again at once. It
+    /// looks the same: only an opaque page ever covers the part left out (after Search's GlassPanes).
+    private func settleGround() {
+        groundTicket += 1
+        if glass.layer?.mask != nil { glass.layer?.mask = nil }
+        if glass.isHidden { glass.isHidden = false }
+        let ticket = groundTicket
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.3, Motion.reveal + 0.15)) { [weak self] in
+            guard let self, ticket == self.groundTicket else { return }
+            self.cutGround()
+        }
+    }
+
+    private func cutGround() {
+        // A page that draws a ground of its own, standing still, over the glass; else the glass stays whole.
+        guard shell.selected != nil, !inTransit, page.superview === root, page.alphaValue > 0.99, !page.isHidden,
+              window?.inLiveResize == false else { return }
+        let bounds = glass.bounds
+        let covered = page.frame
+        // The page over all of the window: nothing of the glass shows at all.
+        if covered.contains(bounds) { glass.isHidden = true; return }
+        let inset = max(16, (page.layer?.cornerRadius ?? 0) + 6)
+        let hole = covered.insetBy(dx: inset, dy: inset).intersection(bounds)
+        guard hole.width > 32, hole.height > 32 else { return }
+        let path = CGMutablePath()
+        path.addRect(bounds)
+        path.addRect(hole)
+        let mask = CAShapeLayer()
+        mask.frame = bounds
+        mask.path = path
+        mask.fillRule = .evenOdd
+        glass.wantsLayer = true
+        glass.layer?.mask = mask
     }
 
     /// In full screen the menu bar comes down over the top of the window
@@ -905,7 +950,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         guard shell.allTabs.contains(tab) else { return }
         Freeze.thaw(tab)
         let web = tab.makeWebView()
-        PiP.keepAwake(web, true)
+        PiP.keepAwake(web, true, for: "agent")
         guard tab !== shell.selected else { return }
         // A page kept in the window for its sound or its call (Sleep.keepsAwake) is moved backstage too while
         // the agent works in it: it plays on there; letRest puts it back.
@@ -915,11 +960,11 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     /// The agent has let the tab go: its page leaves the window as any other's does.
     func letRest(_ tab: Tab) {
         guard let web = tab.webView else { return }
-        if !PiP.holds(tab) { PiP.keepAwake(web, false) }
+        PiP.keepAwake(web, false, for: "agent")
         // Hung backstage: back where any page not shown is.
         if tab !== shell.selected, AgentBackstage.holds(web) {
             AgentBackstage.release(web)
-            if Sleep.keepsAwake(tab.url) || PiP.holds(tab) {
+            if Sleep.keepsAwake(tab.url) || PiP.holds(tab) || tab.onCall {
                 web.frame = page.bounds
                 web.autoresizingMask = [.width, .height]
                 page.addSubview(web, positioned: .below, relativeTo: nil)
@@ -1007,7 +1052,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                     return
                 }
                 if AgentBackstage.holds(web) { return }
-                if PiP.holds(current) || current.isWorkedIn {
+                if PiP.holds(current) || current.isWorkedIn || current.onCall {
                     // Its video is in Picture in Picture, or the agent works in
                     // it: behind the one shown, not hidden, so the page goes
                     // on (see PiP.keepAwake).
@@ -1023,6 +1068,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         shell.selected = tab
         // Each tab has its own frame, or none.
         syncStage()
+        settleGround()
         if let tab {
             recent.removeAll { $0 == tab.id }
             recent.append(tab.id)
@@ -1986,6 +2032,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             item.title = "Add This Site's Search"
             return false
         case #selector(goForward(_:)): return tab?.canGoForward ?? false
+        case #selector(toggleKeepOnTop(_:)):
+            item.state = window?.level == .floating ? .on : .off
+            return window?.styleMask.contains(.fullScreen) == false
+        case #selector(clearSiteDataAndReload(_:)): return tab?.webView != nil && !(tab?.url?.host() ?? "").isEmpty
         case #selector(findInPage(_:)), #selector(findNext(_:)), #selector(findPrevious(_:)), #selector(useSelectionForFind(_:)):
             return tab?.webView != nil
         case #selector(actualSize(_:)), #selector(zoomIn(_:)), #selector(zoomOut(_:)):
@@ -2177,7 +2227,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         // Its pages go on drawing all the while: out of sight, WebKit took them for hidden and stopped, and the window
         // came back see-through over the anchor's black for three frames, dim, until they had drawn again (recorded).
         let pages = Self.pages(in: window)
-        pages.forEach { Self.setOcclusionDetection($0, false) }
+        pages.forEach { PiP.keepAwake($0, true, for: "transit") }
         window.alphaValue = 0
         // No options of Backlight's as macOS takes the anchor into full screen: given the hidden ones then (set as the
         // window began to grow), macOS kept them as the anchor's desktop's own, and its menu bar there came down black
@@ -2191,7 +2241,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                 // macOS wouldn't: Backlight's own full screen on this desktop, as before.
                 self.anchor = nil
                 rowHeld?.remove()
-                pages.forEach { Self.setOcclusionDetection($0, true) }
+                pages.forEach { PiP.keepAwake($0, false, for: "transit") }
                 window.alphaValue = 1
                 self.letGo(anchor)
                 window.collectionBehavior = self.behaviorBeforeAnchor ?? [.fullScreenPrimary]
@@ -2229,7 +2279,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                     self?.anchor?.mirrorShown = false
                     self?.showClock()
                     rowHeld?.remove()
-                    pages.forEach { Self.setOcclusionDetection($0, true) }
+                    pages.forEach { PiP.keepAwake($0, false, for: "transit") }
                 }
                 Debug.log("edges", "window shown on its own desktop")
             }
@@ -2260,14 +2310,6 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         }
         if let content = window.contentView { walk(content) }
         return found
-    }
-
-    /// Whether WebKit takes a page in a window out of sight for hidden (`_setWindowOcclusionDetectionEnabled:`).
-    private static func setOcclusionDetection(_ web: WKWebView, _ on: Bool) {
-        typealias Set = @convention(c) (AnyObject, Selector, Bool) -> Void
-        let selector = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
-        guard let method = class_getInstanceMethod(WKWebView.self, selector) else { return }
-        unsafeBitCast(method_getImplementation(method), to: Set.self)(web, selector, on)
     }
 
     /// The window's row beside the notch as it is now, over that row on every desktop (none without a notch).

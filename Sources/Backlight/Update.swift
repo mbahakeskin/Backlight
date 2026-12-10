@@ -22,6 +22,8 @@ final class Updater: NSObject {
     static let skipKey = "update.skip"
     static let lastKey = "update.last"
     static let installedKey = "update.installed"
+    /// Quitting for an update going in: nothing is asked on the way out.
+    static var quittingToInstall = false
     /// Where the latest release is asked for. Another address (any http or https one) is for trying the updater.
     static let feedKey = "update.feed"
     static let feed = "https://api.github.com/repos/mbahakeskin/Backlight/releases/latest"
@@ -341,6 +343,7 @@ final class Updater: NSObject {
         process.standardError = FileHandle.nullDevice
         try process.run()
         UserDefaults.standard.set(version, forKey: Updater.installedKey)
+        Updater.quittingToInstall = true
         NSApp.terminate(nil)
     }
 }

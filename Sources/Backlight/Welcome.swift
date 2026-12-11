@@ -10,10 +10,23 @@ enum WelcomePattern: String, CaseIterable {
     case ripples
     /// Rings that waver, as lines of light on water.
     case halo
+    /// Ridges of mountains under a sky: the light is held close in the sky and spreads over the land; a sun's in
+    /// light mode, a moon's in dark.
+    case mountains
+    /// Wide soft ribbons, as silk is, but few and thick.
+    case ribbons
+    /// Bold even waves.
+    case bands
+    /// Mountains as layers one behind the other, filled, nearer ones darker.
+    case layers
     static let key = "welcome.pattern"
     static let standard = WelcomePattern.silk
-    static var current: WelcomePattern { UserDefaults.standard.string(forKey: key).flatMap(WelcomePattern.init) ?? standard }
+    /// A sky and a land, lit apart.
+    var landscape: Bool { self == .mountains || self == .layers }
 }
+
+/// Which of a landscape's lines an image holds.
+enum WelcomePart: String { case all, sky, land }
 
 /// The empty window's ground: a fine pattern of lines, faint, and a warm light in it. The light is brightest by the
 /// pointer, and the whole pattern glows up a little as the pointer moves and settles back when it rests: a backlight.
@@ -44,34 +57,51 @@ struct BacklightGround: View {
     init() {}
 
     private var dark: Bool { scheme == .dark }
-    private var warm: Color { dark ? Color(red: 1, green: 0.80, blue: 0.42) : Color(red: 0.86, green: 0.56, blue: 0.08) }
+    private var pattern: WelcomePattern { WelcomePattern(rawValue: patternName) ?? .standard }
+    /// The light's colour: warm, or for a landscape a sun's (light mode) or a moon's (dark).
+    private var glow: Color {
+        if pattern.landscape { return dark ? Color(red: 0.70, green: 0.83, blue: 1) : Color(red: 1, green: 0.60, blue: 0.10) }
+        return dark ? Color(red: 1, green: 0.80, blue: 0.42) : Color(red: 0.86, green: 0.56, blue: 0.08)
+    }
 
     var body: some View {
         GeometryReader { geometry in
             let size = geometry.size
             let spot = pointer ?? CGPoint(x: size.width / 2, y: size.height * 0.4)
             let near = pointer == nil ? 0.0 : 0.55 + 0.45 * energy
+            let centre = unit(spot, in: size)
+            let canvas = Self.canvas(for: size)
+            let pattern = pattern
             ZStack {
-                // A warm haze about the pointer, very faint.
-                RadialGradient(colors: [warm.opacity((dark ? 0.07 : 0.06) * (pointer == nil ? 0.5 : 1)), .clear],
-                               center: unit(spot, in: size), startRadius: 0, endRadius: 520)
-                let pattern = WelcomePattern(rawValue: patternName) ?? .standard
-                let canvas = Self.canvas(for: size)
-                Image(nsImage: Self.image(pattern, canvas: canvas, lit: false, dark: dark))
-                    .frame(width: canvas.width, height: canvas.height)
-                    .frame(width: size.width, height: size.height, alignment: .center)
-                    .clipped()
-                Image(nsImage: Self.image(pattern, canvas: canvas, lit: true, dark: dark))
-                    .frame(width: canvas.width, height: canvas.height)
-                    .frame(width: size.width, height: size.height, alignment: .center)
-                    .clipped()
-                    .mask {
+                // A haze about the pointer, very faint; a sun's is wider.
+                RadialGradient(colors: [glow.opacity((pattern.landscape && !dark ? 0.10 : dark ? 0.07 : 0.06) * (pointer == nil ? 0.5 : 1)), .clear],
+                               center: centre, startRadius: 0, endRadius: pattern.landscape && !dark ? 680 : 520)
+                layer(pattern, .all, canvas, lit: false, size)
+                if pattern.landscape {
+                    // In the sky the light is held close to the pointer and sharp; on the land it spreads, softer.
+                    layer(pattern, .sky, canvas, lit: true, size).mask {
+                        ZStack {
+                            Color.white.opacity(0.05 + 0.12 * energy)
+                            RadialGradient(stops: [.init(color: .white.opacity(near), location: 0), .init(color: .white.opacity(near * 0.6), location: 0.35), .init(color: .clear, location: 1)],
+                                           center: centre, startRadius: 0, endRadius: 170)
+                        }
+                    }
+                    layer(pattern, .land, canvas, lit: true, size).mask {
+                        ZStack {
+                            Color.white.opacity(0.18 + 0.25 * energy)
+                            RadialGradient(colors: [.white.opacity(near * 0.9), .white.opacity(near * 0.4), .clear],
+                                           center: centre, startRadius: 0, endRadius: 480)
+                        }
+                    }
+                } else {
+                    layer(pattern, .all, canvas, lit: true, size).mask {
                         ZStack {
                             Color.white.opacity(0.08 + 0.22 * energy)
                             RadialGradient(colors: [Color.white.opacity(near), Color.white.opacity(near * 0.35), .clear],
-                                           center: unit(spot, in: size), startRadius: 0, endRadius: 300)
+                                           center: centre, startRadius: 0, endRadius: 300)
                         }
                     }
+                }
             }
             .contentShape(Rectangle())
             .onContinuousHover { phase in
@@ -97,6 +127,13 @@ struct BacklightGround: View {
         .allowsHitTesting(true)
     }
 
+    private func layer(_ pattern: WelcomePattern, _ part: WelcomePart, _ canvas: CGSize, lit: Bool, _ size: CGSize) -> some View {
+        Image(nsImage: Self.image(pattern, part, canvas: canvas, lit: lit, dark: dark))
+            .frame(width: canvas.width, height: canvas.height)
+            .frame(width: size.width, height: size.height, alignment: .center)
+            .clipped()
+    }
+
     private func unit(_ point: CGPoint, in size: CGSize) -> UnitPoint {
         UnitPoint(x: size.width > 0 ? point.x / size.width : 0.5, y: size.height > 0 ? point.y / size.height : 0.5)
     }
@@ -107,10 +144,10 @@ struct BacklightGround: View {
     }
 
     @MainActor private static var images: [String: NSImage] = [:]
-    @MainActor static func image(_ pattern: WelcomePattern, canvas: CGSize, lit: Bool, dark: Bool) -> NSImage {
-        let key = "\(pattern.rawValue) \(Int(canvas.width))x\(Int(canvas.height)) \(lit) \(dark)"
+    @MainActor static func image(_ pattern: WelcomePattern, _ part: WelcomePart, canvas: CGSize, lit: Bool, dark: Bool) -> NSImage {
+        let key = "\(pattern.rawValue) \(part.rawValue) \(Int(canvas.width))x\(Int(canvas.height)) \(lit) \(dark)"
         if let made = images[key] { return made }
-        if images.count > 16 { images.removeAll() }
+        if images.count > 24 { images.removeAll() }
         let scale: CGFloat = 2
         let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(canvas.width * scale), pixelsHigh: Int(canvas.height * scale),
                                    bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -118,15 +155,7 @@ struct BacklightGround: View {
         rep.size = canvas
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-        let colour: NSColor = lit
-            ? (dark ? NSColor(red: 1, green: 0.82, blue: 0.45, alpha: 0.8) : NSColor(red: 0.85, green: 0.55, blue: 0.05, alpha: 0.7))
-            : (dark ? NSColor(white: 1, alpha: 0.075) : NSColor(white: 0, alpha: 0.08))
-        colour.setStroke()
-        let path = lines(pattern, in: canvas)
-        path.lineWidth = lit ? 1.1 : 0.9
-        path.lineCapStyle = .round
-        path.lineJoinStyle = .round
-        path.stroke()
+        draw(pattern, part, in: canvas, lit: lit, dark: dark)
         NSGraphicsContext.restoreGraphicsState()
         let image = NSImage(size: canvas)
         image.addRepresentation(rep)
@@ -134,16 +163,128 @@ struct BacklightGround: View {
         return image
     }
 
-    /// The pattern's lines, in a canvas of this size (y up, as AppKit draws; every pattern reads the same either way).
+    /// The colour lines are drawn in: faint grey, or the light's own.
+    static func ink(_ pattern: WelcomePattern, lit: Bool, dark: Bool) -> NSColor {
+        guard lit else { return dark ? NSColor(white: 1, alpha: 1) : NSColor(white: 0, alpha: 1) }
+        if pattern.landscape { return dark ? NSColor(red: 0.70, green: 0.83, blue: 1, alpha: 1) : NSColor(red: 0.95, green: 0.52, blue: 0.05, alpha: 1) }
+        return dark ? NSColor(red: 1, green: 0.82, blue: 0.45, alpha: 1) : NSColor(red: 0.85, green: 0.55, blue: 0.05, alpha: 1)
+    }
+
+    /// Draws the pattern (y up, as AppKit draws) in its ink, faded here.
+    static func draw(_ pattern: WelcomePattern, _ part: WelcomePart, in size: CGSize, lit: Bool, dark: Bool) {
+        let ink = ink(pattern, lit: lit, dark: dark)
+        let w = size.width, h = size.height
+        func stroke(_ path: NSBezierPath, width: CGFloat, alpha: CGFloat) {
+            ink.withAlphaComponent(alpha).setStroke()
+            path.lineWidth = width
+            path.lineCapStyle = .round
+            path.lineJoinStyle = .round
+            path.stroke()
+        }
+        func fill(_ path: NSBezierPath, alpha: CGFloat) {
+            ink.withAlphaComponent(alpha).setFill()
+            path.fill()
+        }
+        let thin: (CGFloat, CGFloat) = lit ? (1.3, 1) : (0.9, dark ? 0.075 : 0.12)
+        switch pattern {
+        case .waves, .silk, .ripples, .halo:
+            stroke(lines(pattern, in: size), width: thin.0, alpha: thin.1)
+        case .bands:
+            let path = NSBezierPath()
+            var y0: CGFloat = -20
+            while y0 < h + 20 { let base = y0; row(path, w) { base + 9 * sin($0 / 260 * 2 * .pi) }; y0 += 34 }
+            stroke(path, width: lit ? 4 : 3.5, alpha: lit ? 0.55 : 0.06)
+        case .ribbons:
+            let path = NSBezierPath()
+            var i: CGFloat = 0
+            var y0: CGFloat = -40
+            while y0 < h + 40 {
+                let base = y0, phase = i * 0.5
+                let swell = 10 + 30 * pow(sin(max(0, min(1, base / h)) * .pi), 2)
+                row(path, w) { x in let t = x / 520 * 2 * .pi; return base + swell * sin(t + phase) + swell * 0.3 * sin(t * 2.1 - phase * 1.6) }
+                y0 += 26
+                i += 1
+            }
+            stroke(path, width: 10, alpha: lit ? 0.22 : 0.03)
+        case .mountains, .layers:
+            let ground = { (x: CGFloat) in ridge(x, w: w, h: h, layer: 0) }
+            if part != .land {
+                // The sky: calm, sparse lines, only above the ridge.
+                NSGraphicsContext.saveGraphicsState()
+                let above = NSBezierPath()
+                above.move(to: CGPoint(x: -8, y: h + 8))
+                row(above, w, start: false) { ground($0) + 6 }
+                above.line(to: CGPoint(x: w + 8, y: h + 8))
+                above.close()
+                above.addClip()
+                let sky = NSBezierPath()
+                var y0 = h * 0.30
+                while y0 < h + 20 { let base = y0; row(sky, w) { base + 3 * sin($0 / 380 * 2 * .pi + base / 50) }; y0 += 19 }
+                stroke(sky, width: thin.0, alpha: thin.1 * 0.8)
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            if part != .sky {
+                if pattern == .mountains {
+                    // Ridge lines under the top one, each a little flatter, as contours of the slopes.
+                    let land = NSBezierPath()
+                    let base = h * 0.40
+                    var i = 0
+                    while CGFloat(i) * 11 < base + 40 {
+                        let step = CGFloat(i) * 11, flatten = pow(0.94, CGFloat(i))
+                        row(land, w) { x in base - step + (ground(x) - base) * flatten }
+                        i += 1
+                    }
+                    stroke(land, width: thin.0, alpha: thin.1 * 1.15)
+                } else {
+                    // Five ranges, the far ones higher and fainter; each filled to the bottom, so nearer is darker.
+                    for k in 0..<5 {
+                        let range = NSBezierPath()
+                        range.move(to: CGPoint(x: -8, y: -8))
+                        row(range, w, start: false) { ridge($0, w: w, h: h, layer: k) }
+                        range.line(to: CGPoint(x: w + 8, y: -8))
+                        range.close()
+                        // Each range replaces what is behind it: far ones pale with haze, near ones darker.
+                        NSGraphicsContext.current?.compositingOperation = .copy
+                        let near = CGFloat(k) / 4
+                        if lit { fill(range, alpha: 0.16 - 0.10 * near) }
+                        else if dark { NSColor(white: 1, alpha: 0.075 - 0.06 * near).setFill(); range.fill() }
+                        else { NSColor(white: 0, alpha: 0.05 + 0.13 * near).setFill(); range.fill() }
+                        NSGraphicsContext.current?.compositingOperation = .sourceOver
+                        stroke(range, width: lit ? 1.6 : 1.2, alpha: lit ? 0.7 : 0.09)
+                    }
+                }
+            }
+        }
+    }
+
+    /// A line across the canvas, sampled every 4 points.
+    static func row(_ path: NSBezierPath, _ w: CGFloat, start: Bool = true, _ y: (CGFloat) -> CGFloat) {
+        let step: CGFloat = 4
+        start ? path.move(to: CGPoint(x: -step * 2, y: y(-step * 2))) : path.line(to: CGPoint(x: -step * 2, y: y(-step * 2)))
+        var x: CGFloat = -step
+        while x <= w + step * 2 { path.line(to: CGPoint(x: x, y: y(x))); x += step }
+    }
+
+    /// The top of a range of mountains, `layer` 0 the farthest and highest.
+    static func ridge(_ x: CGFloat, w: CGFloat, h: CGFloat, layer: Int) -> CGFloat {
+        let u = x / w, k = CGFloat(layer)
+        let peaks: [(CGFloat, CGFloat, CGFloat)] = [(0.22, 0.22, 0.20), (0.47, 0.13, 0.14), (0.66, 0.19, 0.17), (0.90, 0.11, 0.13)]
+        var top: CGFloat = 0
+        for (i, peak) in peaks.enumerated() {
+            let centre = peak.0 + 0.17 * k * (i % 2 == 0 ? 1 : -0.7)
+            let rise = peak.1 * (1 - 0.13 * k)
+            let d = abs(u - centre.truncatingRemainder(dividingBy: 1.1)) / peak.2
+            top = max(top, rise * pow(max(0, 1 - d), 1.5))
+        }
+        let rugged = 0.012 * sin(u * 47 + k * 3) + 0.006 * sin(u * 113 + k * 7)
+        return h * (0.40 - 0.07 * k + top * (1 - 0.18 * k) + rugged)
+    }
+
+    /// The thin patterns' lines, in a canvas of this size.
     static func lines(_ pattern: WelcomePattern, in size: CGSize) -> NSBezierPath {
         let path = NSBezierPath()
         let w = size.width, h = size.height
-        let step: CGFloat = 4
-        func row(_ y: (CGFloat) -> CGFloat) {
-            path.move(to: CGPoint(x: -step, y: y(-step)))
-            var x: CGFloat = 0
-            while x <= w + step { path.line(to: CGPoint(x: x, y: y(x))); x += step }
-        }
+        func row(_ y: (CGFloat) -> CGFloat) { Self.row(path, w, y) }
         func ring(_ centre: CGPoint, _ r: (CGFloat) -> CGFloat) {
             let count = max(48, Int(r(0) * 2 * .pi / 4))
             for i in 0...count {
@@ -155,11 +296,7 @@ struct BacklightGround: View {
         switch pattern {
         case .waves:
             var y0: CGFloat = -12
-            while y0 < h + 12 {
-                let base = y0
-                row { base + 5 * sin($0 / 150 * 2 * .pi) }
-                y0 += 22
-            }
+            while y0 < h + 12 { let base = y0; row { base + 5 * sin($0 / 150 * 2 * .pi) }; y0 += 22 }
         case .silk:
             var i: CGFloat = 0
             var y0: CGFloat = -40
@@ -185,6 +322,7 @@ struct BacklightGround: View {
                 ring(centre) { a in radius + (2 + radius * 0.025) * sin(5 * a + radius / 37) + 1.5 * sin(11 * a - radius / 23) }
                 r += 22
             }
+        default: break
         }
         return path
     }

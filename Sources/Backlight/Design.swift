@@ -30,7 +30,7 @@ enum Motion {
 enum ControlGlass: String, CaseIterable {
     case capsules, soft, faint, plain
     static let key = "design.controls"
-    static let standard = ControlGlass.capsules
+    static let standard = ControlGlass.faint
     var title: String {
         switch self {
         case .capsules: "In glass capsules, as Finder"

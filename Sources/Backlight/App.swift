@@ -27,6 +27,7 @@ enum Main {
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Appearance.apply()
         // Writing to a helper that has already ended (a native messaging one
         // macOS killed at launch, say) would otherwise kill the whole app
         // with SIGPIPE, leaving no crash report; it is an error to handle

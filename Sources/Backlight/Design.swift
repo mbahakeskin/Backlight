@@ -25,18 +25,39 @@ enum Motion {
 
 /// How the bars' controls sit on their glass (Settings › General › Controls): in groups on capsules of Apple's glass,
 /// as Finder's toolbar has them (chosen from four tried, asked for as next to macOS's own the bars looked touched up);
-/// the same glass a little dimmed (its rim and shine were found too loud in the sidebar); a faint plate with a hairline
-/// and no glass; or plain on the bar as they were. The sidebar's pinned tiles and the tab in front sit on the same.
+/// a faint plate with a hairline and no glass (the default: the capsules' rim and shine were found too loud beside the
+/// tabs; a dimmed glass was tried and dropped); or plain on the bar as they were. The sidebar's pinned tiles and the tab in front sit on the same.
 enum ControlGlass: String, CaseIterable {
-    case capsules, soft, faint, plain
+    case capsules, faint, plain
     static let key = "design.controls"
     static let standard = ControlGlass.faint
     var title: String {
         switch self {
         case .capsules: "In glass capsules, as Finder"
-        case .soft: "In softer glass"
         case .faint: "On faint plates"
         case .plain: "Plain on the bar"
+        }
+    }
+}
+
+/// Light or dark for Backlight alone, or as the Mac is (Settings › General › Appearance). Pages that follow the
+/// system's colours follow this too.
+enum Appearance: String, CaseIterable {
+    case system, light, dark
+    static let key = "design.appearance"
+    var title: String {
+        switch self {
+        case .system: "As the Mac"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+    @MainActor static func apply() {
+        let chosen = UserDefaults.standard.string(forKey: key).flatMap(Appearance.init) ?? .system
+        NSApp.appearance = switch chosen {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
         }
     }
 }
@@ -61,7 +82,6 @@ struct ControlGround<S: Shape>: ViewModifier {
         // The glass is always applied (identity when not active), so a tab coming in front does not rebuild its row.
         let glass: Glass = switch (active, style) {
         case (true, .capsules): .regular.interactive()
-        case (true, .soft): .regular.tint(scheme == .dark ? Color.black.opacity(0.32) : Color.white.opacity(0.45)).interactive()
         default: .identity
         }
         content

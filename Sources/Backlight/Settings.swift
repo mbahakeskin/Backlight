@@ -70,6 +70,7 @@ private struct GeneralSettings: View {
     @AppStorage(Dusk.onKey) private var dusk = false
     @AppStorage("layout.sidebarOnly") private var sidebarOnly = false
     @AppStorage(ControlGlass.key) private var controls = ControlGlass.standard.rawValue
+    @AppStorage(Appearance.key) private var appearance = Appearance.system.rawValue
     @AppStorage("translate.engine") private var translateEngine = TranslateEngine.online.rawValue
     @AppStorage(Develop.developKey) private var develop = false
     @AppStorage(Develop.debugKey) private var debugMenu = false
@@ -87,6 +88,10 @@ private struct GeneralSettings: View {
                 Text("Sidebar only").tag(true)
             }
             .onChange(of: sidebarOnly) { _, only in Windows.all.forEach { $0.setSidebarOnly(only) } }
+            Picker("Appearance", selection: $appearance) {
+                ForEach(Appearance.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
+            }
+            .onChange(of: appearance) { _, _ in Appearance.apply() }
             Picker("Controls", selection: $controls) {
                 ForEach(ControlGlass.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
             }

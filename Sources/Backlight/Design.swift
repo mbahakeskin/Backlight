@@ -111,6 +111,8 @@ struct HoverPlate: ViewModifier {
 
 extension View {
     func hoverPlate(_ enabled: Bool = true) -> some View { modifier(HoverPlate(enabled: enabled)) }
+    /// The sidebar's control icons a little softer than the tabs under them, full strength under the pointer.
+    func quietIcons() -> some View { modifier(QuietIcons()) }
 }
 
 /// A tab's icon, or its first letter until there is one.
@@ -129,5 +131,22 @@ struct Favicon: View {
             }
         }
         .frame(width: 16, height: 16)
+    }
+}
+
+struct QuietIcons: ViewModifier {
+    private var _hovering = State(initialValue: false)
+    private var hovering: Bool {
+        get { _hovering.wrappedValue }
+        nonmutating set { _hovering.wrappedValue = newValue }
+    }
+
+    init() {}
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(hovering ? 1 : 0.72)
+            .onHover { hovering = $0 }
+            .animation(.easeOut(duration: 0.15), value: hovering)
     }
 }

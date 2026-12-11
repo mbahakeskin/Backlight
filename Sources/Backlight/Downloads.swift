@@ -468,6 +468,21 @@ final class Downloads: NSObject, WKDownloadDelegate {
         changed()
     }
 
+    /// The finished file goes to the Trash (Finder's Put Back brings it back) and leaves the list.
+    func trash(_ item: Item) {
+        guard let file = item.file else { return }
+        NSWorkspace.shared.recycle([file]) { _, error in
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                if let error {
+                    Debug.log("downloads", "could not move \(item.name) to the Trash: \(error.localizedDescription)")
+                    NSSound.beep()
+                    return
+                }
+                self.remove(item)
+            } }
+        }
+    }
+
     /// Everything that is not running or paused leaves the list.
     func clearFinished() {
         items.removeAll { !$0.isActive }

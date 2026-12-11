@@ -372,7 +372,7 @@ struct EmptyPage: View {
     var body: some View {
         let sites = sites
         ZStack {
-        Backlit(center: UnitPoint(x: 0.5, y: 0.12), radius: 620, strength: 0.08)
+        BacklightGround()
         VStack(spacing: 28) {
             if !sites.isEmpty {
                 HStack(spacing: 10) {

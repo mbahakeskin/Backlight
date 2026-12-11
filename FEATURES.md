@@ -19,6 +19,12 @@ Website: https://mbahakeskin.github.io/Backlight/ (built from `site/`, served fr
   over the page) and the site's buttons above the tabs; the extensions are
   in the Extensions menu, as in Arc. A fresh install starts that way; an
   install that already has tabs, history or bookmarks keeps the top bar.
+- A window with no tab shows a fine pattern of dots with a warm light in it:
+  brightest by the pointer, and the whole pattern glows up a little while the
+  pointer moves, settling back when it rests (only a mask moves; still with
+  Reduce Motion).
+- In the sidebar, the tab in front and the pinned tabs sit on the same glass
+  as the controls above them, whose icons are a little softer until pointed at.
 - Full screen uses every pixel: the same bars, the same edges. On a screen
   with a notch the top bar runs through the strip the menu bar would have,
   the notch in its middle, and the window's corners are the screen's own;
@@ -217,7 +223,9 @@ Website: https://mbahakeskin.github.io/Backlight/ (built from `site/`, served fr
   counts as seen, keeps its timers at full pace, and Backlight stays out of
   App Nap until the call ends.
 - Downloads can be paused, resumed, cancelled and restarted, with the speed and
-  the time left. A paused one, and the last hundred finished, are still there
+  the time left. A new one shows its list under the downloads button for a few
+  seconds (longer while the pointer is on it); a finished file can be moved to
+  the Trash from its row (Finder's Put Back brings it back). A paused one, and the last hundred finished, are still there
   after Backlight is quit; a server that cannot go on from the middle starts
   the file again. Quitting while one is going asks first (not for an update,
   a restart or a log out). A finished file is marked as Backlight's web

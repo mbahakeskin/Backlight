@@ -359,6 +359,9 @@ struct DownloadRow: View {
             }
         case .finished:
             if let file = item.file, !item.missing {
+                if hovering {
+                    RowButton(symbol: "trash.circle.fill", title: "Move to Trash", subject: item.name) { Downloads.shared.trash(item) }
+                }
                 RowButton(symbol: "magnifyingglass.circle.fill", title: "Show in Finder", subject: item.name) {
                     NSWorkspace.shared.activateFileViewerSelecting([file])
                 }
@@ -392,6 +395,9 @@ struct DownloadRow: View {
         if !item.isActive {
             Divider()
             Button("Remove from List") { Downloads.shared.remove(item) }
+            if item.state == .finished, item.file != nil, !item.missing {
+                Button("Move to Trash") { Downloads.shared.trash(item) }
+            }
         }
     }
 }

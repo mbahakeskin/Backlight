@@ -29,7 +29,7 @@ struct SidebarView: View {
                     }
                 }
                 .padding(.horizontal, 2)
-                Divider().padding(.horizontal, 6).padding(.vertical, 2)
+                .padding(.bottom, 6)
             }
 
             let items = shell.sidebarItems()
@@ -125,6 +125,7 @@ struct SidebarView: View {
                 IconButton(symbol: "chevron.left", enabled: tab?.canGoBack ?? false) { window.goBack(nil) }
                 IconButton(symbol: "chevron.right", enabled: tab?.canGoForward ?? false) { window.goForward(nil) }
             }
+            .quietIcons()
             .barGroup()
             Spacer()
             pinButton
@@ -139,12 +140,13 @@ struct SidebarView: View {
         SiteField(shell: shell, window: window)
             .padding(.vertical, 2)
         HStack(spacing: 2) {
-            HStack(spacing: 0) { newTabButtons }.barGroup()
+            HStack(spacing: 0) { newTabButtons }.quietIcons().barGroup()
             Spacer(minLength: 4)
             // The extensions are in the Extensions menu (ExtensionsMenu).
             HStack(spacing: 0) {
                 SiteTools(shell: shell, window: window, downloadsEdge: .trailing, extensions: false)
             }
+            .quietIcons()
             .barGroup()
         }
         .padding(.horizontal, 4)
@@ -219,7 +221,7 @@ struct NewTabRow: View {
         .padding(.horizontal, 8)
         .frame(height: 32)
         .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .fill(Color.primary.opacity(hovering ? 0.06 : 0))
         )
         .contentShape(Rectangle())
@@ -255,10 +257,12 @@ struct PinnedTile: View {
             .scaleEffect(1.25)
             .frame(maxWidth: .infinity)
             .frame(height: 40)
+            // On the same glass as the controls above, so the sidebar reads as one piece; the tab in front tinted.
             .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.primary.opacity(selected ? 0.16 : hovering ? 0.1 : 0.06))
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.primary.opacity(selected ? 0.10 : hovering ? 0.05 : 0))
             )
+            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 12))
             .overlay(alignment: .bottom) {
                 if tab.isLoading {
                     Capsule().fill(Color.accentColor).frame(width: 14, height: 2).padding(.bottom, 4)
@@ -273,9 +277,9 @@ struct PinnedTile: View {
                 if let count = tab.unread { UnreadBadge(count: count).padding(3) }
             }
             .opacity(tab.isUnloaded ? 0.55 : 1)
-            .dropMarks(zone, tile: true, corner: 10)
+            .dropMarks(zone, tile: true, corner: 12)
             .opacity(window.shell.drag.dragging == tab.id ? 0.25 : 1)
-            .contentShape(RoundedRectangle(cornerRadius: 10))
+            .contentShape(RoundedRectangle(cornerRadius: 12))
             .onTapGesture { window.select(tab) }
             .onHover { hovering = $0 }
             .dragTarget(tab.id, .tile, in: window.shell)
@@ -411,9 +415,11 @@ struct TabRow: View {
         .padding(.horizontal, 8)
         .frame(height: tab.group == nil ? 32 : 28)
         .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(Color.primary.opacity(selected ? 0.13 : hovering ? 0.06 : 0))
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(Color.primary.opacity(selected ? 0.04 : hovering ? 0.06 : 0))
         )
+        // The tab in front on the glass the controls above sit on.
+        .glassEffect(selected ? .regular.interactive() : .identity, in: .rect(cornerRadius: 11))
         // Opened from the tab above: set in, with a line back to it.
         .padding(.leading, CGFloat(depth) * 14)
         .overlay(alignment: .leading) {

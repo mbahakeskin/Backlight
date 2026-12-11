@@ -1903,24 +1903,33 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     @objc func showDownloads(_ sender: Any?) { showPanel(.downloads) }
 
     /// A download began: its list comes out under the downloads button (TopBar.swift)
-    /// and is put away again by itself once they have all finished, if the
-    /// person did not open or close it in between.
+    /// for a few seconds, as in Safari, and is put away by itself unless the
+    /// person opened or closed it in between, or the pointer is over it.
     func downloadStarted() {
-        downloadsAutoClose?.invalidate()
-        downloadsAutoClose = nil
-        guard !shell.downloadsOpen else { return }
-        shell.downloadsOpen = true
-        downloadsShownByApp = true
-        layout(animated: true)
+        if !shell.downloadsOpen {
+            shell.downloadsOpen = true
+            downloadsShownByApp = true
+            layout(animated: true)
+        }
+        if downloadsShownByApp { putDownloadsAway(after: 4) }
     }
 
-    /// The last running download has ended.
+    /// The last running download has ended: a list still out (the pointer kept it) goes a moment later.
     func downloadsEnded() {
-        guard downloadsShownByApp, shell.downloadsOpen else { return }
+        if downloadsShownByApp, shell.downloadsOpen { putDownloadsAway(after: 3) }
+    }
+
+    private func putDownloadsAway(after seconds: TimeInterval) {
         downloadsAutoClose?.invalidate()
-        downloadsAutoClose = Timer.scheduledTimer(withTimeInterval: 6, repeats: false) { [weak self] _ in
+        downloadsAutoClose = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.downloadsShownByApp else { return }
+                guard let self, self.downloadsShownByApp, self.shell.downloadsOpen else { return }
+                // The pointer over the list (its popover's own window) keeps it out a little longer.
+                let pointer = NSEvent.mouseLocation
+                if NSApp.windows.contains(where: { $0.isVisible && $0 !== self && $0.className.contains("Popover") && $0.frame.contains(pointer) }) {
+                    self.putDownloadsAway(after: 1.5)
+                    return
+                }
                 self.downloadsShownByApp = false
                 self.shell.downloadsOpen = false
                 self.layout(animated: true)

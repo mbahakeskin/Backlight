@@ -24,42 +24,79 @@ enum Motion {
 }
 
 /// How the bars' controls sit on their glass (Settings › General › Controls): in groups on capsules of Apple's glass,
-/// as Finder's toolbar has them (the default: chosen from four tried, asked for as next to macOS's own the bars looked
-/// touched up), or plain on the bar as they were.
+/// as Finder's toolbar has them (chosen from four tried, asked for as next to macOS's own the bars looked touched up);
+/// the same glass a little dimmed (its rim and shine were found too loud in the sidebar); a faint plate with a hairline
+/// and no glass; or plain on the bar as they were. The sidebar's pinned tiles and the tab in front sit on the same.
 enum ControlGlass: String, CaseIterable {
-    case capsules, plain
+    case capsules, soft, faint, plain
     static let key = "design.controls"
     static let standard = ControlGlass.capsules
     var title: String {
         switch self {
         case .capsules: "In glass capsules, as Finder"
+        case .soft: "In softer glass"
+        case .faint: "On faint plates"
         case .plain: "Plain on the bar"
         }
     }
 }
 
-/// A group of the bars' buttons (back and forward, the site's tools): on a capsule of glass when the controls are.
+/// What a control group, the address field, a pinned tile or the tab in front sits on, as Settings › General ›
+/// Controls says. `plain` is the fill it has in the plain style (nil: nothing).
+struct ControlGround<S: Shape>: ViewModifier {
+    let shape: S
+    var plain: Double? = nil
+    var active = true
+    @AppStorage(ControlGlass.key) private var style = ControlGlass.standard.rawValue
+    @Environment(\.colorScheme) private var scheme
+
+    init(shape: S, plain: Double? = nil, active: Bool = true) {
+        self.shape = shape
+        self.plain = plain
+        self.active = active
+    }
+
+    func body(content: Content) -> some View {
+        let style = ControlGlass(rawValue: style) ?? .standard
+        // The glass is always applied (identity when not active), so a tab coming in front does not rebuild its row.
+        let glass: Glass = switch (active, style) {
+        case (true, .capsules): .regular.interactive()
+        case (true, .soft): .regular.tint(scheme == .dark ? Color.black.opacity(0.32) : Color.white.opacity(0.45)).interactive()
+        default: .identity
+        }
+        content
+            .background {
+                switch style {
+                case .faint where active:
+                    shape.fill(Color.primary.opacity(scheme == .dark ? 0.07 : 0.05))
+                        .overlay(shape.stroke(Color.primary.opacity(0.07), lineWidth: 0.5))
+                case .plain where active:
+                    if let plain { shape.fill(Color.primary.opacity(plain)) }
+                default: EmptyView()
+                }
+            }
+            .glassEffect(glass, in: shape)
+    }
+}
+
+/// A group of the bars' buttons (back and forward, the site's tools).
 struct BarGroup: ViewModifier {
     @AppStorage(ControlGlass.key) private var style = ControlGlass.standard.rawValue
 
     func body(content: Content) -> some View {
         switch ControlGlass(rawValue: style) ?? .standard {
-        case .capsules: content.padding(.horizontal, 3).glassEffect(.regular.interactive(), in: .capsule)
         case .plain: content
+        default: content.padding(.horizontal, 3).modifier(ControlGround(shape: Capsule()))
         }
     }
 }
 
-/// The address field's ground: a faint fill, or glass with the controls.
+/// The address field's ground.
 struct BarField: ViewModifier {
     var fill: Double
-    @AppStorage(ControlGlass.key) private var style = ControlGlass.standard.rawValue
 
     func body(content: Content) -> some View {
-        switch ControlGlass(rawValue: style) ?? .standard {
-        case .plain: content.background(Capsule().fill(Color.primary.opacity(fill)))
-        case .capsules: content.glassEffect(.regular.interactive(), in: .capsule)
-        }
+        content.modifier(ControlGround(shape: Capsule(), plain: fill))
     }
 }
 

@@ -1313,6 +1313,15 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     /// The tab being asked for goes above the others, not below them: asked
     /// for with the sidebar's New Tab row at the top of the list.
     private var newTabAtTop = false
+    /// The tab being asked for goes right under this one (a tab's menu, New Tab Below).
+    private weak var newTabBelow: Tab?
+
+    /// The address field, for a tab that will sit right under this one (in its group, if it is in one).
+    func askNewTab(below tab: Tab) {
+        if tab.pinned { ask(.newTab(privately: false), atTop: true); return }
+        ask(.newTab(privately: tab.isPrivate))
+        newTabBelow = tab
+    }
     /// The new tab the omnibox is about to make joins this group (see Groups.swift).
     var pendingGroup: TabGroup?
     /// A link's page peeked at over the one shown (Peek.swift), and the tab it was opened from.
@@ -1331,6 +1340,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         omnibox = nil
         shell.asking = nil
         newTabAtTop = false
+        newTabBelow = nil
         pendingGroup = nil
         if let web = shell.selected?.webView { window?.makeFirstResponder(web) }
     }
@@ -1345,9 +1355,21 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         let privately = if case .newTab(let p)? = shell.asking { p } else { false }
         let atTop = newTabAtTop
         let group = pendingGroup
+        let below = newTabBelow
         dismissOmnibox()
         let tab = Tab(privately: privately)
-        insert(tab, after: nil, select: true, atTop: atTop)
+        if let below, let at = shell.tabs.firstIndex(of: below) {
+            // Right under it, not after what it opened: where it was asked for.
+            tab.host = self
+            tab.profile = shell.profile
+            if !privately { tab.group = below.group }
+            shell.tabs.insert(tab, at: at + 1)
+            Extensions.shared.opened(tab)
+            select(tab)
+            Session.touch()
+        } else {
+            insert(tab, after: nil, select: true, atTop: atTop)
+        }
         if let group, !privately { add(tab, to: group) }
         tab.load(url)
     }

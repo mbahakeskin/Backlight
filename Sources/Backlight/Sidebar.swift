@@ -262,7 +262,7 @@ struct PinnedTile: View {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(Color.primary.opacity(selected ? 0.10 : hovering ? 0.05 : 0))
             )
-            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 12))
+            .modifier(ControlGround(shape: RoundedRectangle(cornerRadius: 12, style: .continuous), plain: 0.06))
             .overlay(alignment: .bottom) {
                 if tab.isLoading {
                     Capsule().fill(Color.accentColor).frame(width: 14, height: 2).padding(.bottom, 4)
@@ -315,6 +315,8 @@ struct TabMenu: View {
     let window: BrowserWindow
 
     var body: some View {
+        Button(tab.pinned ? "New Tab" : "New Tab Below") { window.askNewTab(below: tab) }
+        Divider()
         Button("Copy Address") {
             guard let url = tab.url else { return }
             NSPasteboard.general.clearContents()
@@ -419,7 +421,7 @@ struct TabRow: View {
                 .fill(Color.primary.opacity(selected ? 0.04 : hovering ? 0.06 : 0))
         )
         // The tab in front on the glass the controls above sit on.
-        .glassEffect(selected ? .regular.interactive() : .identity, in: .rect(cornerRadius: 11))
+        .modifier(ControlGround(shape: RoundedRectangle(cornerRadius: 11, style: .continuous), plain: 0.09, active: selected))
         // Opened from the tab above: set in, with a line back to it.
         .padding(.leading, CGFloat(depth) * 14)
         .overlay(alignment: .leading) {

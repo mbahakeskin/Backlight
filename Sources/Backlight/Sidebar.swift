@@ -90,8 +90,8 @@ struct SidebarView: View {
     /// Where an item of the list is now, in the sidebar's space (for scrolling it by).
     private func frameOf(_ item: SidebarItem) -> CGRect? {
         switch item {
-        case .tab(let tab): shell.drag.frames[tab.id]?.rect
-        case .header(let group): shell.drag.frames[group.id]?.rect
+        case .tab(let tab): shell.drag.frame(tab.id)
+        case .header(let group): shell.drag.frame(group.id)
         case .newTab: nil
         }
     }

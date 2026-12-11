@@ -33,6 +33,14 @@ final class TabDragModel {
     var scrolling = 0
 
     @ObservationIgnored var frames: [UUID: (rect: CGRect, kind: Kind)] = [:]
+    /// Rows and squares not on show now: a row the list scrolled away, or all of them while the sidebar is put away.
+    /// Their frames are kept, not dropped: a view's geometry is told again only when it changes, so a sidebar coming
+    /// back where it was says nothing, and dropping the frames as it went left nothing to drop on (in full screen,
+    /// where the sidebar is taken out of the window while away, every drag fell on nothing: reported, measured 0 of 6).
+    @ObservationIgnored var away = Set<UUID>()
+
+    /// Where an item is now, if it is on show.
+    func frame(_ id: UUID) -> CGRect? { away.contains(id) ? nil : frames[id]?.rect }
     @ObservationIgnored var list = CGRect.zero
     /// What is on show in the sidebar as a drag begins: a row hidden since (in a folded group) may still have a frame here.
     @ObservationIgnored private var shown = Set<UUID>()
@@ -42,12 +50,12 @@ final class TabDragModel {
 
     /// What the pointer is over: a square (both ways), or a row or header by height.
     private func find(_ point: CGPoint, excluding id: UUID, order: [UUID: Int], from group: TabGroup?) -> (id: UUID, zone: DropZone, kind: Kind)? {
-        for (key, entry) in frames where key != id && shown.contains(key) {
+        for (key, entry) in frames where key != id && shown.contains(key) && !away.contains(key) {
             guard case .tile = entry.kind, entry.rect.insetBy(dx: -3, dy: -3).contains(point) else { continue }
             // Onto a square: the tab takes its place, from the side it came from (left to right goes after it).
             return (key, (order[id] ?? 0) < (order[key] ?? 0) ? .after : .before, entry.kind)
         }
-        for (key, entry) in frames where key != id && shown.contains(key) {
+        for (key, entry) in frames where key != id && shown.contains(key) && !away.contains(key) {
             if case .tile = entry.kind { continue }
             guard point.y >= entry.rect.minY - 1, point.y <= entry.rect.maxY + 1,
                   point.x >= entry.rect.minX - 8, point.x <= entry.rect.maxX + 8
@@ -90,6 +98,10 @@ final class TabDragModel {
         target = nil
         scrolling = 0
         window.shell.dropMark = nil
+        let name = { (id: UUID) in window.shell.tabs.first { $0.id == id }?.name.prefix(12) ?? "?" }
+        Debug.log("drag", landing.map { "\(name(tab.id)) let go on \(name($0.id)) (\($0.zone)) at \(Int(pointer.x)),\(Int(pointer.y))" }
+                  ?? "\(name(tab.id)) let go on nothing at \(Int(pointer.x)),\(Int(pointer.y)); rows: " + frames.filter { shown.contains($0.key) && !away.contains($0.key) }
+                    .sorted { $0.value.rect.minY < $1.value.rect.minY }.map { "\(name($0.key)) \(Int($0.value.rect.minY))-\(Int($0.value.rect.maxY))" }.joined(separator: ", "))
         guard let landing else { return }
         switch landing.kind {
         case .tile:
@@ -115,7 +127,8 @@ extension View {
     func dragTarget(_ id: UUID, _ kind: TabDragModel.Kind, in shell: Shell) -> some View {
         onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(TabDragModel.space)) }) { shell.drag.frames[id] = ($0, kind) }
             // The list draws only the rows in sight: one scrolled away is no place to drop on, where it last was.
-            .onDisappear { shell.drag.frames[id] = nil }
+            .onAppear { shell.drag.away.remove(id) }
+            .onDisappear { shell.drag.away.insert(id) }
     }
 
     /// A tab that can be picked up and carried to another place in the sidebar.

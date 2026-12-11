@@ -238,8 +238,8 @@ private struct TabSettings: View {
                     Text("A link from Mail, Slack or Notes opens on its own, to read and close; Open in Backlight moves it to your window.")
                 }
                 Toggle(isOn: $linksBehind) {
-                    Text("Open ⌘-clicked links behind")
-                    Text("The new tab waits beside the one you are reading; with ⇧ as well it comes to the front. Off, the other way round.")
+                    Text("Open links in new tabs behind")
+                    Text("⌘-click and Open Link in New Tab: the new tab waits beside the one you are reading; ⇧⌘-click and Open Link in New Tab and Show It bring it to the front. Off, the other way round.")
                 }
             }
             Section("Sites kept awake") {

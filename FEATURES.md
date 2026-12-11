@@ -58,7 +58,9 @@ Website: https://mbahakeskin.github.io/Backlight/ (built from `site/`, served fr
   agent always reads the page's own words.
 - ⌘ held over a link for a moment shows the page it goes to, small, beside
   the link (`defaults write … preview.links -bool false` turns it off); ⌘-click
-  still opens it behind.
+  still opens it behind, and so does Open Link in New Tab in a link's menu
+  (Open Link in New Tab and Show It brings it to the front; Settings › Tabs ›
+  Open links in new tabs behind turns both the other way).
 - Develop › Keep These Settings for This Site: a site's user agent, colour
   scheme and switches (JavaScript, images, styles, same-origin and file
   restrictions) kept for it, put on a tab as it goes there and taken off as it

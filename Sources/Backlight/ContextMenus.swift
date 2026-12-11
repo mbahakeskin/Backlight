@@ -52,8 +52,10 @@ extension Tab {
 
         let menu = NSMenu()
         if let link {
-            menu.addItem(action("Open Link in New Tab") { [weak self] in self?.host?.open(link, from: self, select: true) })
-            menu.addItem(action("Open Link in Background Tab") { [weak self] in self?.host?.open(link, from: self, select: false) })
+            // New Tab follows Settings › Tabs (behind unless turned off), as ⌘-click does; the item under it is the other way.
+            let behind = UserDefaults.standard.object(forKey: "links.background") as? Bool ?? true
+            menu.addItem(action("Open Link in New Tab") { [weak self] in self?.host?.open(link, from: self, select: !behind) })
+            menu.addItem(action(behind ? "Open Link in New Tab and Show It" : "Open Link in Background Tab") { [weak self] in self?.host?.open(link, from: self, select: behind) })
             if let window = host as? BrowserWindow {
                 menu.addItem(action("Peek at Link") { [weak self] in window.peek(link, from: self) })
             }

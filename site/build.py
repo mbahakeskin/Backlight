@@ -12,7 +12,7 @@ import base64, html, os, re, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "src")
 NAME = "Backlight"   # one place to change the name
-VERSION = "1.0.3"
+VERSION = "1.0.4"
 SIZE = "2.7 MB"      # the release disk image
 
 def esc(s): return html.escape(s, quote=False)

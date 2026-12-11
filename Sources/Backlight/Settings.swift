@@ -611,6 +611,7 @@ private struct KeywordSettings: View {
                                     if item.colour == nil { Image(systemName: "eyedropper").font(.system(size: 9)).foregroundStyle(.secondary) }
                                 }
                                 .frame(width: 20, height: 20)
+                                .contentShape(Circle())
                             }
                             .buttonStyle(.plain)
                             .help("Pick the site's color from anywhere on the screen")

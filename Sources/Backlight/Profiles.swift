@@ -248,6 +248,8 @@ struct ProfileStrip: View {
             }
             Button { window.newProfile() } label: {
                 Image(systemName: "plus").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary).frame(width: 20, height: 20)
+                    // The whole plate, not only the plus's own strokes (a press beside them did nothing: reported).
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .hoverPlate()

@@ -55,6 +55,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         Profiles.shared.removePendingStores()
         AgentAccess.migrateSettings()
         AgentAccess.shared.start()
+        // The agents that have Backlight get its skill too, those that were added before it existed among them.
+        if AgentAccess.enabled { Task { await AgentConnect.syncSkills() } }
         Updater.shared.start()
         NSApp.mainMenu = Menus.build()
         // Pages open once the extensions are in (see Extensions.start) and the session cookies are back

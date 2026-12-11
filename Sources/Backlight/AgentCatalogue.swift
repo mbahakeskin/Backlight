@@ -148,9 +148,10 @@ extension AgentTools {
     /// The whole description of one tool, or the list of them.
     static func help(_ arguments: [String: Any]) -> Reply {
         let wanted = (arguments["tool"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if wanted == "guide" { return .text(AgentSkill.body) }
         guard !wanted.isEmpty else {
             let names = full.compactMap { $0["name"] as? String } + ["help"]
-            return .text(names.map { "\($0): \(lines[$0] ?? "")" }.joined(separator: "\n") + "\n\n`tab` (any tool that takes one): the number from `tabs`; left out, the tab shown in the front window. `help` with `tool` gives one's whole description.")
+            return .text(names.map { "\($0): \(lines[$0] ?? "")" }.joined(separator: "\n") + "\n\nguide: how to use these tools without wasting turns (`help` with `tool` guide).\n\n`tab` (any tool that takes one): the number from `tabs`; left out, the tab shown in the front window. `help` with `tool` gives one's whole description.")
         }
         guard let tool = full.first(where: { ($0["name"] as? String) == wanted }) else {
             return .failure("No tool is called \(wanted). `help` lists them.")

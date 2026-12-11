@@ -175,7 +175,7 @@ struct AgentSettings: View {
         get { _added.wrappedValue }
         nonmutating set { _added.wrappedValue = newValue }
     }
-    private func lookAgain() { Task { added = await AgentConnect.lookUp() } }
+    private func lookAgain() { Task { await AgentConnect.syncSkills(); added = await AgentConnect.lookUp() } }
     private func said(_ message: String) {
         status = message
         lookAgain()
@@ -195,10 +195,6 @@ struct AgentSettings: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
                 .help("Its settings have Backlight at \(path), not this one. Add puts this one in.")
-        case .older:
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-                .help("An older version of the skill is there. Add writes this one.")
         default:
             EmptyView()
         }
@@ -208,7 +204,6 @@ struct AgentSettings: View {
     private func detail(_ agent: AgentConnect.Agent, _ plain: String) -> String {
         switch added[agent] {
         case .elsewhere: "It has another copy of Backlight (an older place, or a test copy). Add puts this one in."
-        case .older: "An older version is there. Add writes this one."
         default: plain
         }
     }
@@ -228,7 +223,7 @@ struct AgentSettings: View {
                     Text("Let an agent use this browser")
                     Text("Claude Code, Codex, the Claude app and other MCP agents get tools to read pages and act in them, as you. Off until you turn it on.")
                 }
-                .onChange(of: enabled) { _, _ in access.start() }
+                .onChange(of: enabled) { _, on in access.start(); if on { Task { await AgentConnect.syncSkills() } } }
                 if enabled {
                     LabeledContent("Connected now") {
                         Text(access.clients.isEmpty ? "Nobody" : access.clients.joined(separator: ", ")).foregroundStyle(.secondary)
@@ -291,28 +286,26 @@ struct AgentSettings: View {
                     }
                     LabeledContent {
                         HStack {
-                            mark(.skill)
-                            Button("Add") { said(AgentConnect.addSkill()) }
-                        }
-                    } label: {
-                        Text("Skill for Claude Code")
-                        Text(detail(.skill, "How to use these tools without wasting turns. Written into ~/.claude/skills/backlight."))
-                    }
-                    LabeledContent {
-                        Button("Copy Config") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(AgentConnect.config, forType: .string)
-                            status = "Copied. Put it in the agent's list of MCP servers."
+                            Button("Copy Config") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(AgentConnect.config, forType: .string)
+                                status = "Copied. Put it in the agent's list of MCP servers."
+                            }
+                            Button("Copy Skill") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(AgentSkill.text, forType: .string)
+                                status = "Copied. Save it as SKILL.md in a folder called backlight, in the agent's skills folder."
+                            }
                         }
                     } label: {
                         Text("Any other agent")
-                        Text("A server for the Model Context Protocol, started by the agent with its program and `--mcp`.")
+                        Text("A server for the Model Context Protocol, started by the agent with its program and `--mcp`. The skill is for agents that keep skills; one that doesn't can read it with the help tool, guide.")
                     }
                     if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary) }
                 } header: {
                     Text("Connect")
                 } footer: {
-                    Text("Added once, it stays. After an update, reopen Backlight and start a new chat.")
+                    Text("Added once, it stays, with a skill that tells the agent how to use the tools. After an update, reopen Backlight and start a new chat.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
@@ -493,7 +486,7 @@ struct AgentSettings: View {
             }
         }
         .formStyle(.grouped)
-        .task { added = await AgentConnect.lookUp() }
+        .task { await AgentConnect.syncSkills(); added = await AgentConnect.lookUp() }
         .scrollContentBackground(.hidden)
     }
 
@@ -520,15 +513,13 @@ enum AgentConnect {
         case yes
         /// It has Backlight, but another copy of it (an older place, or a test copy).
         case elsewhere(String)
-        /// The skill is there, but an older one.
-        case older
         case no
     }
 
-    enum Agent: String, CaseIterable, Sendable { case code, codex, app, antigravity, skill }
+    enum Agent: String, CaseIterable, Sendable { case code, codex, app, antigravity }
 
     /// What each agent's file says now. Read off the main thread: Claude Code's file can be several megabytes.
-    @concurrent nonisolated static func lookUp(program: String, skill: String) async -> [Agent: Added] {
+    @concurrent nonisolated static func lookUp(program: String) async -> [Agent: Added] {
         let home = URL(fileURLWithPath: NSHomeDirectory())
         func json(_ path: String) -> String? {
             guard let data = try? Data(contentsOf: home.appendingPathComponent(path)),
@@ -564,15 +555,10 @@ enum AgentConnect {
         out[.codex] = judged(toml(".codex/config.toml"))
         out[.app] = judged(json("Library/Application Support/Claude/claude_desktop_config.json"))
         out[.antigravity] = judged(json(".gemini/config/mcp_config.json"))
-        if let written = try? String(contentsOf: home.appendingPathComponent(".claude/skills/backlight/SKILL.md"), encoding: .utf8) {
-            out[.skill] = written == skill ? .yes : .older
-        } else {
-            out[.skill] = .no
-        }
         return out
     }
 
-    static func lookUp() async -> [Agent: Added] { await lookUp(program: program, skill: AgentSkill.text) }
+    static func lookUp() async -> [Agent: Added] { await lookUp(program: program) }
 
     static var command: String { "claude mcp add --scope user backlight -- \"\(program)\" --mcp" }
 

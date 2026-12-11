@@ -1,9 +1,15 @@
 import Foundation
 
-// A skill for the agents that read them (Claude Code): how to use these
-// tools without wasting turns. Settings › Agents › Connect writes it where
-// Claude Code looks, when asked.
-enum AgentSkill {
+// A skill for the agents that read them (Claude Code, Codex,
+// Antigravity): how to use these tools without wasting turns. Settings ›
+// Agents › Connect writes it where each of them looks, when asked.
+nonisolated enum AgentSkill {
+    /// The skill without its header: what `help` gives an agent that has no skills folder.
+    static var body: String {
+        let parts = text.components(separatedBy: "\n---\n")
+        return parts.count > 1 ? parts.dropFirst().joined(separator: "\n---\n").trimmingCharacters(in: .whitespacesAndNewlines) : text
+    }
+
     static let text = """
     ---
     name: backlight
@@ -65,13 +71,46 @@ enum AgentSkill {
 }
 
 extension AgentConnect {
-    /// Written where Claude Code looks for skills.
-    static func addSkill() -> String {
-        let folder = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".claude/skills/backlight", isDirectory: true)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let file = folder.appendingPathComponent("SKILL.md")
-        guard (try? AgentSkill.text.write(to: file, atomically: true, encoding: .utf8)) != nil else { return "The skill couldn't be written." }
-        Legacy.removeOldSkill()
-        return "Skill written to ~/.claude/skills/backlight. Claude Code sessions started after have it."
+    /// Where an agent looks for skills; the Claude app has none.
+    nonisolated static func skillFolder(_ agent: Agent, home: URL) -> URL? {
+        switch agent {
+        case .code: home.appendingPathComponent(".claude/skills/backlight", isDirectory: true)
+        case .codex: home.appendingPathComponent(".codex/skills/backlight", isDirectory: true)
+        case .antigravity: home.appendingPathComponent(".gemini/config/skills/backlight", isDirectory: true)
+        case .app: nil
+        }
+    }
+
+    nonisolated private static func name(_ agent: Agent) -> String {
+        switch agent {
+        case .code: "Claude Code"
+        case .codex: "Codex"
+        case .antigravity: "Antigravity"
+        case .app: "the Claude app"
+        }
+    }
+
+    /// The skill written for each agent whose own settings have this Backlight,
+    /// where it is missing or older than this one. An agent with another copy
+    /// of Backlight (an older place, a test copy) is left alone. Returns the
+    /// agents it wrote for.
+    @discardableResult
+    nonisolated static func writeSkills(for states: [Agent: Added], home: URL = URL(fileURLWithPath: NSHomeDirectory())) -> [String] {
+        var written: [String] = []
+        for agent in Agent.allCases {
+            guard case .yes? = states[agent], let folder = skillFolder(agent, home: home) else { continue }
+            let file = folder.appendingPathComponent("SKILL.md")
+            if (try? String(contentsOf: file, encoding: .utf8)) == AgentSkill.text { continue }
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            if (try? AgentSkill.text.write(to: file, atomically: true, encoding: .utf8)) != nil { written.append(name(agent)) }
+        }
+        if !written.isEmpty { Legacy.removeOldSkill(home: home) }
+        return written
+    }
+
+    /// Looks at what each agent has and gives the ones with Backlight its skill:
+    /// at launch, when the agent switch goes on, and after each Add.
+    @concurrent nonisolated static func syncSkills() async {
+        writeSkills(for: await lookUp())
     }
 }

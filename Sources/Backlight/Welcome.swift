@@ -20,7 +20,7 @@ enum WelcomePattern: String, CaseIterable {
     /// Mountains as layers one behind the other, filled, nearer ones darker.
     case layers
     static let key = "welcome.pattern"
-    static let standard = WelcomePattern.silk
+    static let standard = WelcomePattern.layers
     /// A sky and a land, lit apart.
     var landscape: Bool { self == .mountains || self == .layers }
 }
@@ -208,6 +208,12 @@ struct BacklightGround: View {
             stroke(path, width: 10, alpha: lit ? 0.22 : 0.03)
         case .mountains, .layers:
             let ground = { (x: CGFloat) in ridge(x, w: w, h: h, layer: 0) }
+            if pattern == .layers, !dark, !lit, part == .all {
+                // Behind the ranges in light mode, the sky warms toward the horizon, as at sunset in haze.
+                NSGradient(colors: [NSColor(red: 1, green: 0.70, blue: 0.48, alpha: 0.24), NSColor(red: 1, green: 0.84, blue: 0.70, alpha: 0.10),
+                                    NSColor(red: 1, green: 0.90, blue: 0.80, alpha: 0)])?
+                    .draw(in: CGRect(x: 0, y: h * 0.30, width: w, height: h * 0.60), angle: 90)
+            }
             if part != .land {
                 // The sky: calm, sparse lines, only above the ridge.
                 NSGraphicsContext.saveGraphicsState()
@@ -248,7 +254,11 @@ struct BacklightGround: View {
                         let near = CGFloat(k) / 4
                         if lit { fill(range, alpha: 0.16 - 0.10 * near) }
                         else if dark { NSColor(white: 1, alpha: 0.075 - 0.06 * near).setFill(); range.fill() }
-                        else { NSColor(white: 0, alpha: 0.05 + 0.13 * near).setFill(); range.fill() }
+                        else {
+                            // A sunset in haze: far ranges warm and pale, near ones a dusky violet grey.
+                            NSColor(red: 0.92 - 0.65 * near, green: 0.66 - 0.41 * near, blue: 0.52 - 0.18 * near, alpha: 0.16 + 0.16 * near).setFill()
+                            range.fill()
+                        }
                         NSGraphicsContext.current?.compositingOperation = .sourceOver
                         stroke(range, width: lit ? 1.6 : 1.2, alpha: lit ? 0.7 : 0.09)
                     }

@@ -19,11 +19,11 @@ Website: https://mbahakeskin.github.io/Backlight/ (built from `site/`, served fr
   over the page) and the site's buttons above the tabs; the extensions are
   in the Extensions menu, as in Arc. A fresh install starts that way; an
   install that already has tabs, history or bookmarks keeps the top bar.
-- A window with no tab shows a pattern of waving lines (silk by default; also
-  waves, ripples, halo, ribbons and bands, and two landscapes, mountains as
-  ridge lines or as filled ranges, where the light is held close in the sky and
-  spreads over the land, a sun's in light mode and a moon's in dark:
-  `defaults write … welcome.pattern`) with a warm light in it:
+- A window with no tab shows ranges of mountains one behind the other, under a
+  sky of calm lines (in light mode a sunset in haze); the light is held close
+  in the sky and spreads over the land, a sun's in light mode and a moon's in
+  dark. Other patterns: silk, waves, ripples, halo, ribbons, bands, and the
+  mountains as ridge lines (`defaults write … welcome.pattern`). In all of them the light is
   brightest by the pointer, and the whole pattern glows up a little while the
   pointer moves, settling back when it rests (only a mask moves; still with
   Reduce Motion).

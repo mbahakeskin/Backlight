@@ -35,7 +35,7 @@ APP="$OUT/$NAME.app"
 # The bundle identifier BasicShell had was com.mbahakeskin.basicshell; what it kept under that is brought
 # over at the first launch of this one (Sources/Backlight/Legacy.swift).
 ID="com.mbahakeskin.backlight"
-VERSION="1.0.6"
+VERSION="1.0.7"
 BUILD="${BUILD:-$(date +%Y%m%d%H%M)}"
 
 # The app is two pieces (Sources/Kit says why). The shell: the program itself, small, which never changes while it

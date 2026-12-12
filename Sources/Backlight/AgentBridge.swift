@@ -57,6 +57,7 @@ enum AgentBridge {
         case "claude-ai", "claude-desktop", "claude": return "Claude"
         case "agy", "antigravity", "antigravity-cli": return "Antigravity"
         case "gemini-cli": return "Gemini CLI"
+        case "codex-mcp-client", "codex": return "ChatGPT / Codex"
         default:
             // The Claude app's agent mode names itself after the server.
             return name.lowercased().hasPrefix("local-agent-mode") ? "Claude app" : name

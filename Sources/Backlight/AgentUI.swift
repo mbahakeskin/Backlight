@@ -221,7 +221,7 @@ struct AgentSettings: View {
             Section {
                 Toggle(isOn: $enabled) {
                     Text("Let an agent use this browser")
-                    Text("Claude Code, Codex, the Claude app and other MCP agents get tools to read pages and act in them, as you. Off until you turn it on.")
+                    Text("Claude, ChatGPT and other MCP agents get tools to read pages and act in them, as you. Off until you turn it on.")
                 }
                 .onChange(of: enabled) { _, on in access.start(); if on { Task { await AgentConnect.syncSkills() } } }
                 if enabled {
@@ -258,12 +258,13 @@ struct AgentSettings: View {
                     LabeledContent {
                         HStack {
                             mark(.codex)
-                            Button("Add") { status = "Adding…"; AgentConnect.addToCodex { said($0) } }
-                                .disabled(AgentConnect.codex == nil)
+                            Button("Add") { said(AgentConnect.addToCodex()) }
+                                .disabled(!AgentConnect.codexIsHere)
                         }
                     } label: {
-                        Text("Codex")
-                        Text(detail(.codex, AgentConnect.codex == nil ? "Not found on this Mac." : "The Codex command line and app. Written into ~/.codex/config.toml; start a new session after."))
+                        Text("ChatGPT and Codex")
+                        Text(detail(.codex, AgentConnect.codexIsHere ? "The ChatGPT app and the Codex command line. Written into ~/.codex/config.toml; quit and reopen ChatGPT after."
+                            : AgentConnect.chatGPTClassicIsHere ? "ChatGPT Classic can't use tools on this Mac; the new ChatGPT app can." : "Not found on this Mac."))
                     }
                     LabeledContent {
                         HStack {
@@ -506,7 +507,7 @@ struct AgentSettings: View {
 
 /// Telling the agent where Backlight is.
 enum AgentConnect {
-    private static var program: String { Bundle.main.executablePath ?? "" }
+    static var program: String { Bundle.main.executablePath ?? "" }
 
     /// Whether an agent has Backlight in its list, as its own file says.
     enum Added: Equatable, Sendable {
@@ -563,28 +564,12 @@ enum AgentConnect {
     static var command: String { "claude mcp add --scope user backlight -- \"\(program)\" --mcp" }
 
     /// Claude Code's own program, where its installers put it.
-    static var code: String? {
-        let home = NSHomeDirectory()
-        return ["\(home)/.local/bin/claude", "\(home)/.claude/local/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
-            .first { FileManager.default.isExecutableFile(atPath: $0) }
-    }
-
-    /// Codex's own program, where its installers put it.
-    static var codex: String? {
-        let home = NSHomeDirectory()
-        return ["/opt/homebrew/bin/codex", "/usr/local/bin/codex", "\(home)/.local/bin/codex", "\(home)/.npm-global/bin/codex", "\(home)/.bun/bin/codex"]
-            .first { FileManager.default.isExecutableFile(atPath: $0) }
-    }
+    static var code: String? { tool("claude") }
 
     /// Asks Claude Code to add it (taking out an older entry first, which
     /// may point at where Backlight used to be).
     static func addToCode(_ done: @escaping @MainActor (String) -> Void) {
         addThroughCommandLine(code, name: "Claude Code", added: "Added to Claude Code. Sessions started from now on have Backlight's tools.", done)
-    }
-
-    /// The same for Codex, whose `mcp` commands take the same words.
-    static func addToCodex(_ done: @escaping @MainActor (String) -> Void) {
-        addThroughCommandLine(codex, name: "Codex", added: "Added to Codex. Sessions started from now on have Backlight's tools.", done)
     }
 
     private static func addThroughCommandLine(_ tool: String?, name: String, added: String, _ done: @escaping @MainActor (String) -> Void) {
@@ -596,7 +581,9 @@ enum AgentConnect {
                 process.executableURL = URL(fileURLWithPath: tool)
                 process.arguments = arguments
                 var environment = ProcessInfo.processInfo.environment
-                environment["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + (environment["PATH"] ?? "")
+                // Its own folder first: npm's program asks the PATH for the Node beside it.
+                environment["PATH"] = URL(fileURLWithPath: tool).deletingLastPathComponent().path
+                    + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + (environment["PATH"] ?? "")
                 process.environment = environment
                 let pipe = Pipe()
                 process.standardOutput = pipe
@@ -607,8 +594,7 @@ enum AgentConnect {
                 process.waitUntilExit()
                 return (process.terminationStatus, String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
             }
-            // Claude Code takes the scope; Codex has one list and no such flag.
-            let scope = name == "Claude Code" ? ["--scope", "user"] : []
+            let scope = ["--scope", "user"]
             _ = run(["mcp", "remove"] + scope + ["basicshell"])   // what this app was called
             _ = run(["mcp", "remove"] + scope + ["backlight"])
             let (status, said) = run(["mcp", "add"] + scope + ["backlight", "--", program, "--mcp"])

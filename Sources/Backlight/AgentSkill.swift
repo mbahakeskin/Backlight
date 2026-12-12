@@ -75,7 +75,8 @@ extension AgentConnect {
     nonisolated static func skillFolder(_ agent: Agent, home: URL) -> URL? {
         switch agent {
         case .code: home.appendingPathComponent(".claude/skills/backlight", isDirectory: true)
-        case .codex: home.appendingPathComponent(".codex/skills/backlight", isDirectory: true)
+        // Where Codex and the ChatGPT app look for a person's skills.
+        case .codex: home.appendingPathComponent(".agents/skills/backlight", isDirectory: true)
         case .antigravity: home.appendingPathComponent(".gemini/config/skills/backlight", isDirectory: true)
         case .app: nil
         }
@@ -84,7 +85,7 @@ extension AgentConnect {
     nonisolated private static func name(_ agent: Agent) -> String {
         switch agent {
         case .code: "Claude Code"
-        case .codex: "Codex"
+        case .codex: "ChatGPT and Codex"
         case .antigravity: "Antigravity"
         case .app: "the Claude app"
         }
@@ -97,6 +98,8 @@ extension AgentConnect {
     @discardableResult
     nonisolated static func writeSkills(for states: [Agent: Added], home: URL = URL(fileURLWithPath: NSHomeDirectory())) -> [String] {
         var written: [String] = []
+        // Codex was given it in its older folder too; two of one name are both listed.
+        if case .yes? = states[.codex] { removeOwnSkill(home.appendingPathComponent(".codex/skills/backlight", isDirectory: true)) }
         for agent in Agent.allCases {
             guard case .yes? = states[agent], let folder = skillFolder(agent, home: home) else { continue }
             let file = folder.appendingPathComponent("SKILL.md")
@@ -106,6 +109,14 @@ extension AgentConnect {
         }
         if !written.isEmpty { Legacy.removeOldSkill(home: home) }
         return written
+    }
+
+    nonisolated private static func removeOwnSkill(_ folder: URL) {
+        let file = folder.appendingPathComponent("SKILL.md")
+        guard let text = try? String(contentsOf: file, encoding: .utf8), text.contains("name: backlight"), text.contains("the person's own web browser") else { return }
+        try? FileManager.default.removeItem(at: file)
+        // The folder only when nothing of the person's is left in it.
+        if (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.isEmpty == true { try? FileManager.default.removeItem(at: folder) }
     }
 
     /// Looks at what each agent has and gives the ones with Backlight its skill:

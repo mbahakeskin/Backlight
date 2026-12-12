@@ -578,6 +578,8 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
     }
 
     private var restarted: [String: Date] = [:]
+    /// When each extension's worker last said it had started (Extensions.fixes).
+    @ObservationIgnored var workerHeard: [String: Date] = [:]
 
     /// The extension's background failed to load: started afresh, in a new
     /// process. When macOS ends an extension's process (one that holds too
@@ -589,7 +591,7 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
     /// ended, and a few seconds later the extension is loaded again.
     /// The process is found with WebKit's private `_backgroundWebView` and
     /// `_webProcessIdentifier`. At most once a minute per extension.
-    private func restartBackground(_ context: WKWebExtensionContext) {
+    private func restartBackground(_ context: WKWebExtensionContext, because: String = "background failed to load") {
         let id = context.uniqueIdentifier
         let name = context.webExtension.displayName ?? id
         if let last = restarted[id], Date().timeIntervalSince(last) < 60 { return }
@@ -601,14 +603,9 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
            let number = web.value(forKey: "_webProcessIdentifier") as? NSNumber {
             process = number.int32Value
         }
-        Debug.log("extension", "\(name): background failed to load; starting it afresh (process \(process))")
+        Debug.log("extension", "\(name): \(because); starting it afresh (process \(process))")
         if process > 0 { kill(process, SIGKILL) }
-        // Its service worker runs in a process of its own, which keeps the
-        // broken one; WebKit's private `_terminateServiceWorkers` ends it
-        // (and any other running service worker, which starts again when
-        // next needed).
-        let terminate = NSSelectorFromString("_terminateServiceWorkers")
-        if let pool = context.webViewConfiguration?.processPool, pool.responds(to: terminate) { pool.perform(terminate) }
+        terminateServiceWorkers(of: context)
         // WebKit has to see those end before a new one works.
         Task {
             try? await Task.sleep(for: .seconds(3))
@@ -617,6 +614,38 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
             do { try await load(id) } catch {
                 Debug.log("extension", "\(name) didn't load again: \(error.localizedDescription)")
             }
+        }
+    }
+
+    /// An extension's service worker runs in a process of its own, which
+    /// can keep a broken or an outgoing one; WebKit's private
+    /// `_terminateServiceWorkers` ends it (and any other running service
+    /// worker, which starts again when next needed).
+    func terminateServiceWorkers(of context: WKWebExtensionContext) {
+        let terminate = NSSelectorFromString("_terminateServiceWorkers")
+        if let pool = context.webViewConfiguration?.processPool, pool.responds(to: terminate) { pool.perform(terminate) }
+    }
+
+    /// Starts the worker of `id`, just swapped for another version, and sees
+    /// that it did start: WebKit took one for running that never ran, and
+    /// every message to it was refused until it was loaded again (Bitwarden,
+    /// updated while signed in). Its own first words are the sign, from one
+    /// that can say them; with none in ten seconds it is started afresh.
+    func expectWorker(_ id: String) {
+        guard let context = contexts.first(where: { $0.uniqueIdentifier == id }),
+              (context.webExtension.manifest["background"] as? [String: Any])?["service_worker"] != nil else { return }
+        // It speaks through a native port, which only one allowed helpers has.
+        let speaks = context.hasPermission(.nativeMessaging)
+        let asked = Date()
+        context.loadBackgroundContent { error in
+            if let error { Debug.log("extension", "\(id): background didn't load: \(error.localizedDescription)") }
+        }
+        guard speaks else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(10))
+            guard !Retired.now, let current = contexts.first(where: { $0.uniqueIdentifier == id }), current === context else { return }
+            if (workerHeard[id] ?? .distantPast) >= asked { return Debug.log("extension", "\(id): worker up") }
+            restartBackground(current, because: "its worker did not start")
         }
     }
 
@@ -988,6 +1017,7 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
         // A worker of the extension has started (see Extensions.fixes): what its earlier ones opened has
         // no one left to talk to it.
         if host == NativeHosts.workerStarted {
+            workerHeard[owner] = Date()
             for old in Array(native.values) where old.owner == owner {
                 Debug.log("native", "\(old.name): ended, its worker is gone")
                 old.close()

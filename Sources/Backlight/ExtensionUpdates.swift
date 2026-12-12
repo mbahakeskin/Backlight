@@ -159,6 +159,8 @@ extension Extensions {
             }
             endHelpers(of: id)
             unload(running)
+            // The old version's worker may still be up, with the new one waiting behind it.
+            terminateServiceWorkers(of: running)
         }
         try? files.removeItem(at: old)
         try files.moveItem(at: folder, to: old)
@@ -172,7 +174,10 @@ extension Extensions {
             throw error
         }
         try? files.removeItem(at: old)
-        if let at { place(id, at: at) }
+        if let at {
+            place(id, at: at)
+            expectWorker(id)
+        }
         Debug.log("extension", "\(id) updated to \(update.version)")
     }
 

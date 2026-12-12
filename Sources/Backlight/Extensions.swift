@@ -46,10 +46,13 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
     private(set) var actions = 0
     /// How many times WebKit has asked for a popup, for the debug log.
     @ObservationIgnored private(set) var popupsAsked = 0
-    private var installed: [Installed] = Store.read("extensions.json", as: [Installed].self) ?? []
+    private(set) var installed: [Installed] = Store.read("extensions.json", as: [Installed].self) ?? []
+    /// Newer versions downloaded and not yet put in, by id (ExtensionUpdates).
+    var ready: [String: Ready] = [:]
+    @ObservationIgnored var checkingUpdates = false
 
-    private static var folder: URL { Store.folder.appendingPathComponent("Extensions", isDirectory: true) }
-    private static func folder(for id: String) -> URL { folder.appendingPathComponent(id, isDirectory: true) }
+    static var folder: URL { Store.folder.appendingPathComponent("Extensions", isDirectory: true) }
+    static func folder(for id: String) -> URL { folder.appendingPathComponent(id, isDirectory: true) }
     private static func grantedKey(_ id: String) -> String { "extensions.granted.\(id)" }
 
     override init() {
@@ -99,6 +102,7 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
     /// Loaded already, passed on: only listened to from here.
     func takeOver() {
         for context in contexts { listen(to: context) }
+        watchForUpdates()
     }
 
     /// At launch: every extension added before, then the ad blocker (see
@@ -119,9 +123,13 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
             try? await Task.sleep(for: .seconds(3))
             once()
         }
+        watchForUpdates()
         Task {
             for item in installed {
-                do { try await load(item.id) } catch {
+                do {
+                    // One downloaded before goes in as it starts.
+                    if ready[item.id]?.asks.isEmpty == true { try await applyUpdate(item.id) } else { try await load(item.id) }
+                } catch {
                     Debug.log("extension", "\(item.id) didn't load: \(error.localizedDescription)")
                     NSLog("Backlight: extension %@ didn't load: %@", item.id, error.localizedDescription)
                 }
@@ -379,7 +387,7 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
         store.perform(setter, with: sites)
     }
 
-    private func load(_ id: String) async throws {
+    func load(_ id: String) async throws {
         let found: WKWebExtension
         if let record = installed.first(where: { $0.id == id }), record.source == "safari", let path = record.bundle {
             // Made for WebKit already, and inside an app signed by its
@@ -517,6 +525,7 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
         if let old = contexts.first(where: { $0.uniqueIdentifier == id }) { unload(old) }
         let target = Extensions.folder(for: id)
         try? files.removeItem(at: target)
+        dropWaiting(id)
         try files.moveItem(at: staging, to: target)
         try await load(id)
         installed.removeAll { $0.id == id }
@@ -551,6 +560,7 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
         if id == Extensions.blockerID { UserDefaults.standard.set(false, forKey: Extensions.blockerWanted) }
         unload(context)
         try? FileManager.default.removeItem(at: Extensions.folder(for: id))
+        dropWaiting(id)
         installed.removeAll { $0.id == id }
         Store.write(installed, to: "extensions.json")
         UserDefaults.standard.removeObject(forKey: Extensions.grantedKey(id))
@@ -623,7 +633,25 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
         }
     }
 
-    private func unload(_ context: WKWebExtensionContext) {
+    /// An update downloaded for `id` is not wanted any more.
+    func dropWaiting(_ id: String) {
+        ready[id] = nil
+        try? FileManager.default.removeItem(at: Extensions.folder.appendingPathComponent(".update-\(id)", isDirectory: true))
+    }
+
+    /// Moves `id` back to where it stood among the others, after being started again.
+    func place(_ id: String, at index: Int) {
+        guard let from = contexts.firstIndex(where: { $0.uniqueIdentifier == id }), index < contexts.count else { return }
+        contexts.insert(contexts.remove(at: from), at: index)
+    }
+
+    /// Ends the helper apps `owner` has open.
+    func endHelpers(of owner: String) {
+        for connection in Array(native.values) where connection.owner == owner { connection.close() }
+        endInherited(of: owner)
+    }
+
+    func unload(_ context: WKWebExtensionContext) {
         try? controller.unload(context)
         contexts.removeAll { $0 === context }
     }

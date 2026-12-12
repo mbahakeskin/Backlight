@@ -512,9 +512,13 @@ private struct ExtensionSettings: View {
                     guard panel.runModal() == .OK, let folder = panel.url else { return }
                     add { try await Extensions.shared.add(fromFolder: folder) }
                 }
+                Button("Check for Extension Updates") {
+                    status = "Looking…"
+                    Task { status = await Extensions.shared.updateNow() }
+                }
                 if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary) }
             } footer: {
-                Text("They run on WebKit's extension engine, as in Safari. A Chrome extension that needs a Chrome-only API won't work.")
+                Text("They run on WebKit's extension engine, as in Safari. A Chrome extension that needs a Chrome-only API won't work. Those from the Chrome Web Store are looked at once a day, with Backlight's own update check; a newer one goes in when the screen locks or Backlight starts.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Installed") {
@@ -529,6 +533,10 @@ private struct ExtensionSettings: View {
                         VStack(alignment: .leading) {
                             Text(context.webExtension.displayName ?? "Extension")
                             Text(context.webExtension.version ?? "").font(.caption).foregroundStyle(.secondary)
+                            if let update = Extensions.shared.ready[context.uniqueIdentifier] {
+                                Text(update.asks.isEmpty ? "\(update.version) is ready" : "\(update.version) asks for more access")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                             ForEach(Array((context.errors + context.webExtension.errors).prefix(3).enumerated()), id: \.offset) { _, error in
                                 Text(error.localizedDescription).font(.caption).foregroundStyle(.orange).lineLimit(2)
                             }
@@ -537,6 +545,16 @@ private struct ExtensionSettings: View {
                         if context.optionsPageURL != nil {
                             Button("Options") {
                                 if let url = context.optionsPageURL { (Windows.front ?? Windows.open(empty: true)).open(url, select: true) }
+                            }
+                        }
+                        if let update = Extensions.shared.ready[context.uniqueIdentifier] {
+                            Button("Update") {
+                                guard update.asks.isEmpty || Extensions.shared.allows(context.webExtension.displayName ?? "Extension", update) else { return }
+                                let id = context.uniqueIdentifier
+                                Task {
+                                    do { try await Extensions.shared.applyUpdate(id) }
+                                    catch { status = error.localizedDescription }
+                                }
                             }
                         }
                         Button("Reload") { Extensions.shared.reload(context) }

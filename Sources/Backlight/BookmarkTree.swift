@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 /// too, and a folder's menu makes a folder in it, renames it or deletes it (what
 /// was in it goes up a level, nothing is lost).
 struct BookmarkTree: View {
-    let window: BrowserWindow
+    unowned let window: BrowserWindow
     // `@State` is a macro in the macOS 27 SDK whose plugin ships only with Xcode (see PanelView).
     private var _open = State(initialValue: Set<UUID>())
     private var open: Set<UUID> {

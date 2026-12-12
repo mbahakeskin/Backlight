@@ -170,6 +170,12 @@ enum Calls {
         }
     }
 
+    /// For an update (Handover): the next core finds the calls again from its tabs.
+    static func retire() {
+        tabs = []
+        settle()
+    }
+
     static func ended(_ tab: Tab) {
         tab.camera = .none
         tab.microphone = .none

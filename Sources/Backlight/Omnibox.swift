@@ -7,7 +7,7 @@ import SwiftUI
 /// bookmarks and history that match, walked with the arrow keys.
 struct OmniboxView: View {
     let shell: Shell
-    let window: BrowserWindow
+    unowned let window: BrowserWindow
     // `@State` is a macro in the macOS 27 SDK whose plugin ships only with
     // Xcode, so the State it would expand to is stored by hand.
     private var _text = State(initialValue: "")
@@ -231,8 +231,8 @@ struct OmniboxView: View {
             commands = Commands.all(for: window.window) + Commands.extras(for: window)
             focused = true
             let choice = choice, rows = _rows.wrappedValue, owner = window
-            if let old = rows.monitor { NSEvent.removeMonitor(old) }
-            rows.monitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { event in
+            if let old = rows.monitor { Hooks.unmonitor(old) }
+            rows.monitor = NSEvent.watchLocal(matching: .mouseMoved) { event in
                 guard let content = owner.window?.contentView, event.window === owner.window else { return event }
                 let point = content.convert(event.locationInWindow, from: nil)
                 let y = content.isFlipped ? point.y : content.bounds.height - point.y
@@ -242,8 +242,8 @@ struct OmniboxView: View {
             }
             // Backspace in an empty field takes the chip off, leaving its
             // keyword to edit.
-            if let old = _watch.wrappedValue.monitor { NSEvent.removeMonitor(old) }
-            _watch.wrappedValue.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if let old = _watch.wrappedValue.monitor { Hooks.unmonitor(old) }
+            _watch.wrappedValue.monitor = NSEvent.watchLocal(matching: .keyDown) { event in
                 guard event.keyCode == 51, event.modifierFlags.isDisjoint(with: [.command, .option, .control]),
                       let chip = self.chip, self.text.isEmpty else { return event }
                 self.chip = nil
@@ -253,9 +253,9 @@ struct OmniboxView: View {
             }
         }
         .onDisappear {
-            if let monitor = _watch.wrappedValue.monitor { NSEvent.removeMonitor(monitor) }
+            if let monitor = _watch.wrappedValue.monitor { Hooks.unmonitor(monitor) }
             _watch.wrappedValue.monitor = nil
-            if let monitor = _rows.wrappedValue.monitor { NSEvent.removeMonitor(monitor) }
+            if let monitor = _rows.wrappedValue.monitor { Hooks.unmonitor(monitor) }
             _rows.wrappedValue.monitor = nil
         }
     }
@@ -352,7 +352,7 @@ struct OmniboxView: View {
 /// the light behind it, and the places visited most, one click away.
 struct EmptyPage: View {
     let shell: Shell
-    let window: BrowserWindow
+    unowned let window: BrowserWindow
 
     /// Up to six sites: the ones kept on purpose, then the ones visited, each once.
     private var sites: [(host: String, url: URL)] {
@@ -433,7 +433,7 @@ struct Toast: Equatable {
 /// a pill that stays while the pointer or the keyboard is on it.
 struct ToastView: View {
     let shell: Shell
-    let window: BrowserWindow
+    unowned let window: BrowserWindow
 
     var body: some View {
         let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion

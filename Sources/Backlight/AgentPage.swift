@@ -1512,7 +1512,7 @@ enum AgentPage {
     /// frame of another site, once). The watching one is the agent's tabs' only (see `watch(_:_:)`).
     static func attach(to config: WKWebViewConfiguration) {
         guard AgentAccess.enabled else { return }
-        config.userContentController.addUserScript(frames)
+        config.userContentController.addOwn(frames)
         config.userContentController.add(Frames.shared, contentWorld: world, name: frameHandler)
     }
 
@@ -1559,7 +1559,7 @@ enum AgentPage {
             state = known
         } else {
             state = WatchState(watch(bodies: AgentAccess.bodies))
-            controller.addUserScript(state.script)
+            controller.addOwn(state.script)
             controller.add(Log.shared, contentWorld: .page, name: logHandler)
             objc_setAssociatedObject(controller, &watchKey, state, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         }

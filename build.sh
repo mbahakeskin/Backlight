@@ -3,6 +3,7 @@
 #
 #   ./build.sh            release build into build/Backlight.app
 #   ./build.sh debug      same, from a debug build
+#   OUT=<folder> ./build.sh   into <folder>/Backlight.app
 #   ./build.sh notarize   release build, signed with Developer ID, sent to Apple's notary service and stapled, then
 #                         build/Backlight-<version>.zip and .dmg (both notarized): what a release is made from. Needs the "Developer ID Application" identity in the keychain and the
 #                         notarytool profile "backlight" (or $NOTARY_PROFILE), made once with
@@ -28,21 +29,42 @@ for arg in "$@"; do
   esac
 done
 NAME="Backlight"
-APP="build/$NAME.app"
+# Where the app is put; OUT=<folder> builds somewhere else, leaving a copy running from build/ alone.
+OUT="${OUT:-build}"
+APP="$OUT/$NAME.app"
 # The bundle identifier BasicShell had was com.mbahakeskin.basicshell; what it kept under that is brought
 # over at the first launch of this one (Sources/Backlight/Legacy.swift).
 ID="com.mbahakeskin.backlight"
 VERSION="1.0.5"
-BUILD="$(date +%Y%m%d%H%M)"
+BUILD="${BUILD:-$(date +%Y%m%d%H%M)}"
 
-swift build -c "$CONFIG" --scratch-path "$SCRATCH"
-BINARY="$SCRATCH/$CONFIG/$NAME"
+# The app is two pieces (Sources/Kit says why). The shell: the program itself, small, which never changes while it
+# runs. The core: everything else, a library under a module name of its own for each build, so that an update can load
+# the new one beside the one running and hand the windows over (Sources/Backlight/Handover.swift).
+CORE="BacklightCore_$BUILD"
+TARGET="arm64-apple-macos27.0"
+PARTS="$SCRATCH/split/$CONFIG"
+rm -rf "$PARTS"
+mkdir -p "$PARTS"
+OPT="-O -wmo"
+[ "$CONFIG" = "debug" ] && OPT="-Onone -g -j8"
+for source in Sources/Kit/*.m; do
+  clang -c -fobjc-arc -fobjc-exceptions -O2 -target "$TARGET" -I Sources/Kit/include "$source" -o "$PARTS/$(basename "$source" .m).o"
+done
+swiftc $OPT -swift-version 6 -target "$TARGET" -I Sources/Kit/include Sources/Shell/main.swift "$PARTS"/*.o \
+  -framework AppKit -framework WebKit -Xlinker -export_dynamic -o "$PARTS/$NAME"
+# The kit's classes are found in the running program when the core is loaded.
+swiftc $OPT -swift-version 6 -default-isolation MainActor -target "$TARGET" -I Sources/Kit/include -emit-library \
+  -module-name "$CORE" Sources/Backlight/*.swift -Xlinker -undefined -Xlinker dynamic_lookup \
+  -Xlinker -install_name -Xlinker "@rpath/$CORE.dylib" -o "$PARTS/$CORE.dylib"
+BINARY="$PARTS/$NAME"
 
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$BINARY" "$APP/Contents/MacOS/$NAME"
+cp "$PARTS/$CORE.dylib" "$APP/Contents/Frameworks/"
 if [ "$CONFIG" = "release" ]; then
-  strip -x "$APP/Contents/MacOS/$NAME"
+  strip -x "$APP/Contents/MacOS/$NAME" "$APP/Contents/Frameworks/$CORE.dylib"
 fi
 
 # The icon: made from icon/Backlight.png by icon/make-icns.py and kept as icon/Backlight.icns.
@@ -73,6 +95,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$BUILD</string>
+  <key>BacklightCore</key><string>$CORE.dylib</string>
+  <key>BacklightHandover</key><integer>$(awk '/static let format = /{print $5}' Sources/Backlight/Handover.swift)</integer>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleLocalizations</key><array><string>en</string><string>tr</string></array>
   <key>CFBundleAllowMixedLocalizations</key><true/>
@@ -106,6 +130,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+# What a running app can't take in without a restart: the shell's own sources, what it is signed with, its scripting
+# definition and the rest of its Info.plist. An update whose `BacklightShell` is the running one's goes in by handing
+# the windows to its core (Update.swift); any other restarts.
+SHELL_ID="$( { cat Sources/Kit/*.m Sources/Kit/include/* Sources/Shell/*.swift "$NAME.entitlements" "$NAME.sdef"
+  grep -v -e CFBundleShortVersionString -e CFBundleVersion -e BacklightCore "$APP/Contents/Info.plist"; } | shasum -a 256 | cut -c1-16)"
+/usr/libexec/PlistBuddy -c "Add :BacklightShell string $SHELL_ID" "$APP/Contents/Info.plist"
+
 
 # Signed with Developer ID ("Developer ID Application: …", Apple's certificate for apps given outside the App Store)
 # when it is in the keychain: macOS opens such an app, once notarized, with no warning, and knows it from build to
@@ -125,14 +156,19 @@ fi
 # needs no network.
 STAMP="--timestamp=none"
 [ -n "$NOTARIZE" ] && STAMP="--timestamp"
-codesign --force --options runtime $STAMP --entitlements "$NAME.entitlements" --sign "${IDENTITY:--}" "$APP"
+# The hardened runtime only with Developer ID: it lets a program load only libraries of its own team, and the other
+# signatures have none, so the core would be refused.
+HARDENED=""
+case "$IDENTITY" in "Developer ID Application: "*) HARDENED="--options runtime" ;; esac
+codesign --force $HARDENED $STAMP --sign "${IDENTITY:--}" "$APP/Contents/Frameworks/$CORE.dylib"
+codesign --force $HARDENED $STAMP --entitlements "$NAME.entitlements" --sign "${IDENTITY:--}" "$APP"
 echo "Signed with ${IDENTITY:-ad-hoc}"
 
 if [ -n "$NOTARIZE" ]; then
   PROFILE="${NOTARY_PROFILE:-backlight}"
   # Sends a file to Apple's notary service and waits for its answer; on anything but Accepted, prints Apple's log.
   notarize() {
-    local file="$1" result="build/$NAME-notarize.plist" status submission
+    local file="$1" result="$OUT/$NAME-notarize.plist" status submission
     echo "Sending $(basename "$file") to Apple's notary service (a few minutes)…"
     xcrun notarytool submit "$file" --keychain-profile "$PROFILE" --wait --output-format plist > "$result"
     status="$(/usr/libexec/PlistBuddy -c 'Print :status' "$result" 2>/dev/null || true)"
@@ -145,7 +181,7 @@ if [ -n "$NOTARIZE" ]; then
     fi
   }
 
-  SUBMIT="build/$NAME-notarize.zip"
+  SUBMIT="$OUT/$NAME-notarize.zip"
   rm -f "$SUBMIT"
   ditto -c -k --keepParent "$APP" "$SUBMIT"
   notarize "$SUBMIT"
@@ -156,8 +192,8 @@ if [ -n "$NOTARIZE" ]; then
 
   # What a release carries: the zip, which the updater takes, and a disk image for a first download, with the app
   # and a link to Applications to drag it onto; the image signed, notarized and stapled too.
-  ZIP="build/$NAME-$VERSION.zip"
-  DMG="build/$NAME-$VERSION.dmg"
+  ZIP="$OUT/$NAME-$VERSION.zip"
+  DMG="$OUT/$NAME-$VERSION.dmg"
   rm -f "$ZIP" "$DMG"
   ditto -c -k --keepParent "$APP" "$ZIP"
   STAGE="$(mktemp -d)"

@@ -95,7 +95,7 @@ extension BrowserWindow {
             root.addSubview(dock, positioned: .below, relativeTo: stageHost ?? pageView)
             inspectorDock = dock
             inspectorHolder = holder
-            NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: holder, queue: .main) { [weak self] _ in
+            NotificationCenter.default.watch(forName: NSView.frameDidChangeNotification, object: holder, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.layout(animated: false) }
             }
         }

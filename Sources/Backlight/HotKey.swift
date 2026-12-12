@@ -24,6 +24,12 @@ enum HotKey {
         RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey), id, GetApplicationEventTarget(), 0, &ref)
     }
 
+    /// For an update (Handover): the next core takes the key for itself.
+    static func retire() {
+        if let ref { UnregisterEventHotKey(ref); self.ref = nil }
+        if let handler { RemoveEventHandler(handler); self.handler = nil }
+    }
+
     private static func pressed() {
         Headless.reveal()
         NSApp.activate()

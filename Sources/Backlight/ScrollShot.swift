@@ -763,7 +763,7 @@ final class ScrollShot {
     var view: NSView { overlay }
 
     func begin() {
-        keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        keys = NSEvent.watchLocal(matching: .keyDown) { [weak self] event in
             // Nil takes the key away from everything else.
             let taken = MainActor.assumeIsolated { self?.key(event) ?? false }
             return taken ? nil : event
@@ -1067,7 +1067,7 @@ final class ScrollShot {
     private func end() {
         ended = true
         settle?.cancel()
-        if let keys { NSEvent.removeMonitor(keys) }
+        if let keys { Hooks.unmonitor(keys) }
         keys = nil
         overlay.removeFromSuperview()
         window.scrollShot = nil

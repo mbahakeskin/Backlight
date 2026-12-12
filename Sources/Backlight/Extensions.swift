@@ -64,9 +64,32 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
         let pages = configuration.webViewConfiguration ?? WKWebViewConfiguration()
         pages.applicationNameForUserAgent = Web.userAgentName
         configuration.webViewConfiguration = pages
-        controller = WKWebExtensionController(configuration: configuration)
-        super.init()
+        if let carried = Handover.carried?["extensions"] as? NSDictionary, let running = carried["controller"] as? WKWebExtensionController {
+            // An update: the one running, with its extensions loaded and their workers going (Handover).
+            controller = running
+            super.init()
+            contexts = carried["contexts"] as? [WKWebExtensionContext] ?? []
+        } else {
+            controller = WKWebExtensionController(configuration: configuration)
+            super.init()
+        }
         controller.delegate = self
+    }
+
+    func carried() -> NSDictionary {
+        for key in Array(native.keys) { native[key]?.close() }
+        return ["controller": controller, "contexts": contexts]
+    }
+
+    /// Loaded already, passed on: only listened to from here.
+    func takeOver() {
+        for context in contexts { listen(to: context) }
+    }
+
+    /// The tab `old`, of the core before, is `tab` from now.
+    func replaced(_ old: Any?, with tab: Tab) {
+        guard let old = old as? any WKWebExtensionTab else { return }
+        controller.didReplaceTab(old, with: tab)
     }
 
     /// At launch: every extension added before, then the ad blocker (see
@@ -377,19 +400,25 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
             let permission = WKWebExtension.Permission(rawValue: name)
             if optional.contains(permission) { context.setPermissionStatus(.grantedExplicitly, for: permission) }
         }
+        try controller.load(context)
+        contexts.append(context)
+        Debug.log("extension", "loaded \(found.displayName ?? id) \(found.version ?? "")")
+        for error in found.errors { Debug.log("extension", "\(found.displayName ?? id) manifest: \(error.localizedDescription)") }
+        listen(to: context)
+        for window in Windows.all { context.didOpenWindow(window) }
+    }
+
+    private func listen(to context: WKWebExtensionContext) {
+        let id = context.uniqueIdentifier, found = context.webExtension, optional = context.webExtension.optionalPermissions
         for name in [WKWebExtensionContext.permissionsWereGrantedNotification, WKWebExtensionContext.grantedPermissionsWereRemovedNotification] {
-            NotificationCenter.default.addObserver(forName: name, object: context, queue: .main) { _ in
+            NotificationCenter.default.watch(forName: name, object: context, queue: .main) { _ in
                 MainActor.assumeIsolated {
                     let kept = context.grantedPermissions.keys.filter { optional.contains($0) }.map(\.rawValue).sorted()
                     UserDefaults.standard.set(kept, forKey: Extensions.grantedKey(id))
                 }
             }
         }
-        try controller.load(context)
-        contexts.append(context)
-        Debug.log("extension", "loaded \(found.displayName ?? id) \(found.version ?? "")")
-        for error in found.errors { Debug.log("extension", "\(found.displayName ?? id) manifest: \(error.localizedDescription)") }
-        NotificationCenter.default.addObserver(forName: WKWebExtensionContext.errorsDidUpdateNotification, object: context, queue: .main) { [weak self, weak context] _ in
+        NotificationCenter.default.watch(forName: WKWebExtensionContext.errorsDidUpdateNotification, object: context, queue: .main) { [weak self, weak context] _ in
             MainActor.assumeIsolated {
                 guard let context else { return }
                 for error in context.errors.suffix(3) { Debug.log("extension", "\(found.displayName ?? id): \(error.localizedDescription)") }
@@ -400,7 +429,6 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
                 if failed { self?.restartBackground(context) }
             }
         }
-        for window in Windows.all { context.didOpenWindow(window) }
     }
 
     // MARK: - adding and removing

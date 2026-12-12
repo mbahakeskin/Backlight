@@ -218,7 +218,7 @@ extension BrowserWindow {
 /// one shown ringed; a click chooses it.
 struct ProfileStrip: View {
     let shell: Shell
-    let window: BrowserWindow
+    unowned let window: BrowserWindow
 
     var body: some View {
         HStack(spacing: 3) {

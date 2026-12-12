@@ -45,12 +45,14 @@ final class Updater: NSObject {
         case upToDate
         case available(Release)
         case downloading(String)
+        /// Downloaded and checked, going in as soon as nothing is in the way.
+        case ready(String)
         case failed(String)
     }
 
     private(set) var state = State.idle
 
-    var current: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0" }
+    var current: String { Running.version }
 
     var automatic: Bool {
         get { UserDefaults.standard.object(forKey: Updater.checkKey) as? Bool ?? true }
@@ -65,13 +67,14 @@ final class Updater: NSObject {
         case .upToDate: return "Backlight is up to date."
         case .available(let release): return "\(release.version) is available."
         case .downloading(let version): return "Downloading \(version)…"
+        case .ready(let version): return "\(version) is going in."
         case .failed(let message): return message
         }
     }
 
     var busy: Bool {
         switch state {
-        case .checking, .downloading: return true
+        case .checking, .downloading, .ready: return true
         default: return false
         }
     }
@@ -90,7 +93,7 @@ final class Updater: NSObject {
         }
         timer?.invalidate()
         // A day is the grain: this is not a wait for anything. If the Mac was asleep, the next run finds it due.
-        timer = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in
+        timer = Timer.kept(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.automatic, !self.busy else { return }
                 let last = UserDefaults.standard.object(forKey: Updater.lastKey) as? Date ?? .distantPast
@@ -139,7 +142,7 @@ final class Updater: NSObject {
         guard let url = URL(string: override ?? feed), url.scheme == "https" || override != nil else { throw Failure(message: "the address is wrong.") }
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("Backlight/\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] ?? "")", forHTTPHeaderField: "User-Agent")
+        request.setValue("Backlight/\(Running.version)", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await URLSession.shared.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
             throw Failure(message: "GitHub answered \((response as? HTTPURLResponse)?.statusCode ?? 0).")
@@ -188,7 +191,7 @@ final class Updater: NSObject {
         alert.messageText = "Backlight \(release.version) is available"
         let notes = Updater.excerpt(release.notes)
         alert.informativeText = notes.isEmpty ? "You have \(current)." : notes
-        alert.addButton(withTitle: "Update and Restart")
+        alert.addButton(withTitle: "Update")
         alert.addButton(withTitle: "Later")
         alert.addButton(withTitle: "Skip This Version")
         alert.addButton(withTitle: "Release Notes")
@@ -253,7 +256,16 @@ final class Updater: NSObject {
             let zip = folder.appendingPathComponent("update.zip")
             try FileManager.default.moveItem(at: file, to: zip)
             let new = try await Task.detached(priority: .userInitiated) { try Updater.unpack(zip, in: folder, expecting: release) }.value
-            try hand(over: new, folder: folder, version: release.version)
+            if let core = Updater.core(of: new) {
+                pending = (new, folder, release.version, core)
+                state = .ready(release.version)
+                goIn()
+            } else if askRestart(release.version) {
+                try hand(over: new, folder: folder, version: release.version)
+            } else {
+                try? FileManager.default.removeItem(at: folder)
+                state = .available(release)
+            }
         } catch {
             try? FileManager.default.removeItem(at: folder)
             let message = (error as? Failure)?.message ?? error.localizedDescription
@@ -299,6 +311,89 @@ final class Updater: NSObject {
         try process.run()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw Failure(message: failure) }
+    }
+
+    // MARK: - without a restart
+
+    private var pending: (app: URL, folder: URL, version: String, core: String)?
+    private var again: Timer?
+
+    /// The core of the app at `app`, if it can be loaded into this one: built round the same shell, taking what this
+    /// one passes on in the same form, and not the one already loaded.
+    private static func core(of app: URL) -> String? {
+        guard let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")) as? [String: Any],
+              let shell = info["BacklightShell"] as? String, shell == Running.info["BacklightShell"] as? String,
+              info["BacklightHandover"] as? Int == Handover.format,
+              let core = info["BacklightCore"] as? String, core != Running.info["BacklightCore"] as? String,
+              FileManager.default.fileExists(atPath: app.appendingPathComponent("Contents/Frameworks/\(core)").path)
+        else { return nil }
+        return core
+    }
+
+    private func askRestart(_ version: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Backlight \(version) needs a restart"
+        alert.informativeText = "This one can't go in while Backlight is running. Your tabs come back."
+        alert.addButton(withTitle: "Restart Now")
+        alert.addButton(withTitle: "Later")
+        NSApp.activate()
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    /// Puts the downloaded app in place and passes this one to its core, as soon as nothing is in the way (a page
+    /// full screen, a field being typed in, an agent at work: Handover.busy). Looked at again every second while one
+    /// waits, and only then.
+    private func goIn() {
+        DispatchQueue.main.async { MainActor.assumeIsolated { self.tryGoingIn() } }
+    }
+
+    private func tryGoingIn() {
+        guard let pending else { return }
+        if let why = Handover.busy {
+            Debug.log("update", "\(pending.version) waits: \(why)")
+            again?.invalidate()
+            again = Timer.kept(withTimeInterval: 1, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.tryGoingIn() } }
+            return
+        }
+        self.pending = nil
+        again?.invalidate()
+        let bundle = Bundle.main.bundleURL, files = FileManager.default
+        do {
+            guard files.isWritableFile(atPath: bundle.deletingLastPathComponent().path) else {
+                NSWorkspace.shared.activateFileViewerSelecting([pending.app])
+                throw Failure(message: "Backlight can't replace itself where it is (\(bundle.deletingLastPathComponent().path)). The new one is open in Finder: move it over the old one yourself.")
+            }
+            try? Updater.run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", pending.app.path], failure: "")
+            var trashed: NSURL?
+            try files.trashItem(at: bundle, resultingItemURL: &trashed)
+            do { try files.moveItem(at: pending.app, to: bundle) } catch {
+                if let trashed { try? files.moveItem(at: trashed as URL, to: bundle) }
+                throw error
+            }
+            try? files.removeItem(at: pending.folder)
+        } catch {
+            state = .failed("Couldn't update: \((error as? Failure)?.message ?? error.localizedDescription)")
+            Updater.say("Couldn't update", ((error as? Failure)?.message ?? error.localizedDescription) + "\n\nBacklight has been left as it was.")
+            return
+        }
+        UserDefaults.standard.set(pending.version, forKey: Updater.installedKey)
+        // Nothing of this core's runs after a handover that went through.
+        if Handover.hand(to: bundle.appendingPathComponent("Contents/Frameworks/\(pending.core)")) { return }
+        // The new one is in place and couldn't be loaded here: opened anew instead.
+        relaunch()
+    }
+
+    /// Quits, and opens what is where this app was once it has gone.
+    private func relaunch() {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; sleep 1; open -n \"$2\"", "sh",
+                             String(ProcessInfo.processInfo.processIdentifier), Bundle.main.bundleURL.path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try? process.run()
+        Updater.quittingToInstall = true
+        NSApp.terminate(nil)
     }
 
     /// Leaves the swap to a script, which waits until this app's process is gone (nothing tells a child that its parent has

@@ -26,8 +26,8 @@ enum PiP {
             typealias SetBool = @convention(c) (AnyObject, Selector, Bool) -> Void
             unsafeBitCast(method, to: SetBool.self)(config.preferences, setter, true)
         }
-        config.userContentController.addUserScript(watch)
-        if Debug.enabled { config.userContentController.addUserScript(captionReport) }
+        config.userContentController.addOwn(watch)
+        if Debug.enabled { config.userContentController.addOwn(captionReport) }
         config.userContentController.add(Watcher.shared, contentWorld: .page, name: "backlightPiP")
     }
 
@@ -297,6 +297,10 @@ enum PiP {
     private static var awakeReasons: [ObjectIdentifier: Set<String>] = [:]
 
     static func forget(_ web: WKWebView) { awakeReasons[ObjectIdentifier(web)] = nil }
+
+    /// For a core taking over (Handover): the video was moved by Backlight, so it is brought back on return.
+    static func movedItself(_ tab: Tab) -> Bool { automatic.contains(ObjectIdentifier(tab)) }
+    static func adopt(movedItself tab: Tab) { automatic.insert(ObjectIdentifier(tab)) }
 
     /// Whether it is there, or on its way there by itself.
     static func holds(_ tab: Tab) -> Bool { automatic.contains(ObjectIdentifier(tab)) || isActive(tab) }

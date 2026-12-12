@@ -33,7 +33,7 @@ enum Curtain {
     static func attach(_ controller: WKUserContentController) {
         controllers.add(controller)
         if script == nil { script = make() }
-        if let script { controller.addUserScript(script) }
+        if let script { controller.addOwn(script) }
     }
 
     private static func make() -> WKUserScript? {
@@ -67,7 +67,7 @@ enum Curtain {
         script = make()
         for controller in controllers.allObjects {
             if let old { Keepsake.remove(old, from: controller) }
-            if let script { controller.addUserScript(script) }
+            if let script { controller.addOwn(script) }
         }
     }
 

@@ -38,7 +38,7 @@
             </property>
         </class>
         <class name="tab" plural="tabs" code="bTab" description="A tab. Private tabs are never listed.">
-            <cocoa class="ScriptTab"/>
+            <cocoa class="BLScriptTab"/>
             <property name="URL" code="pURL" type="text" access="r" description="The address of the page on screen in the tab.">
                 <cocoa key="url"/>
             </property>

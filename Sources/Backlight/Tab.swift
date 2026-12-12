@@ -15,7 +15,8 @@ protocol TabHost: AnyObject {
 /// never been looked at costs no web content process.
 @Observable
 final class Tab: NSObject, Identifiable {
-    let id = UUID()
+    /// Its own, and the same after an update has passed it on (Handover).
+    @ObservationIgnored private(set) var id = UUID()
     let isPrivate: Bool
 
     @ObservationIgnored weak var host: TabHost?
@@ -284,6 +285,7 @@ final class Tab: NSObject, Identifiable {
             ?? Web.configuration(privately: isPrivate, store: store ?? (isPrivate ? nil : profile.dataStore))
         store = config.websiteDataStore
         let web = PageView(frame: .zero, configuration: config)
+        web.hooks = PageHooks(web)
         web.navigationDelegate = self
         web.uiDelegate = self
         web.allowsBackForwardNavigationGestures = true
@@ -826,20 +828,34 @@ extension Tab: WKNavigationDelegate {
     }
 }
 
-/// The page's web view. A click that reaches the page while one of the panels over it (the sidebar, the top bar)
-/// is where it fell is written down with the calls that brought it there (debug log). And the page is not told
-/// the pointer moves over a panel: it learns that through its own tracking areas, which AppKit serves whatever
-/// stands in front of the page, so a link under the sidebar showed its hover and its tooltip.
-final class PageView: WKWebView {
+/// The page's web view. Its class is the shell's (BLPageView), as the view outlives a core; what it does is here.
+typealias PageView = BLPageView
+
+extension BLPageView {
+    /// A step of a glided notch, to the page.
+    func glide(_ event: NSEvent) { scroll(by: event) }
+}
+
+/// A click that reaches the page while one of the panels over it (the sidebar, the top bar) is where it fell is written
+/// down with the calls that brought it there (debug log). And the page is not told the pointer moves over a panel: it
+/// learns that through its own tracking areas, which AppKit serves whatever stands in front of the page, so a link under
+/// the sidebar showed its hover and its tooltip.
+final class PageHooks: NSObject, BLPageHooks {
     /// The page has been told the pointer is over it, and not told it left.
     private var pointerOver = false
+    private weak var view: BLPageView?
 
-    private func panel(_ event: NSEvent) -> String? {
-        (window?.windowController as? BrowserWindow)?.panelOver(event)
+    init(_ view: BLPageView) {
+        self.view = view
+        super.init()
     }
 
-    private func trace(_ what: String, _ event: NSEvent) {
-        guard Debug.enabled, let over = panel(event) else { return }
+    private func panel(_ view: BLPageView, _ event: NSEvent) -> String? {
+        (view.window?.windowController as? BrowserWindow)?.panelOver(event)
+    }
+
+    private func trace(_ view: BLPageView, _ what: String, _ event: NSEvent) {
+        guard Debug.enabled, let over = panel(view, event) else { return }
         let calls = Thread.callStackSymbols.dropFirst(2).prefix(14).map { line -> String in
             let parts = line.split(separator: " ", omittingEmptySubsequences: true)
             return parts.dropFirst(3).prefix(1).joined()
@@ -848,42 +864,18 @@ final class PageView: WKWebView {
     }
 
     /// The page told the pointer has left, at the place it is.
-    private func leave(_ event: NSEvent) {
+    private func leave(_ view: BLPageView, _ event: NSEvent) {
         guard pointerOver else { return }
         pointerOver = false
         if let exit = NSEvent.enterExitEvent(with: .mouseExited, location: event.locationInWindow, modifierFlags: event.modifierFlags,
                                              timestamp: event.timestamp, windowNumber: event.windowNumber, context: nil,
                                              eventNumber: 0, trackingNumber: 0, userData: nil) {
-            super.mouseExited(with: exit)
+            view.leave(by: exit)
         }
     }
 
-    override func mouseMoved(with event: NSEvent) {
-        if panel(event) != nil { return leave(event) }
-        pointerOver = true
-        super.mouseMoved(with: event)
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        if panel(event) != nil { return }
-        pointerOver = true
-        super.mouseEntered(with: event)
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        pointerOver = false
-        super.mouseExited(with: event)
-    }
-
-    override func cursorUpdate(with event: NSEvent) {
-        if panel(event) != nil { return }
-        super.cursorUpdate(with: event)
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        trace("mouseDown", event)
-        super.mouseDown(with: event)
-    }
+    /// A mouse wheel's notches, glided (WheelGlide.swift).
+    private lazy var glider = view.map { WheelGlide($0) }
 
     // Quiet about keys its page didn't use. WebKit sends such a key back, the same event, a second time, where nothing
     // takes it and macOS plays its "can't do that" sound: typing into editors that put the text in themselves (X's
@@ -892,53 +884,60 @@ final class PageView: WKWebView {
     // takes them for the page, so they are noted there too. ⌘ and ⌃ are left to beep when nothing has them.
     private var handed: [NSEvent] = []
 
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let taken = super.performKeyEquivalent(with: event)
-        if taken, event.type == .keyDown, window?.firstResponder === self, event.modifierFlags.isDisjoint(with: [.command, .control]) {
+    /// When Escape was last pressed in the page's full screen (Settings › General › Press Esc twice to leave full screen).
+    private var lastEscape: TimeInterval?
+
+    func page(_ view: BLPageView, event: NSEvent, kind: BLPageEvent, next: @escaping (NSEvent) -> Void) {
+        switch kind {
+        case .mouseMoved:
+            if panel(view, event) != nil { return leave(view, event) }
+            pointerOver = true
+        case .mouseEntered:
+            if panel(view, event) != nil { return }
+            pointerOver = true
+        case .mouseExited:
+            pointerOver = false
+        case .cursorUpdate:
+            if panel(view, event) != nil { return }
+        case .mouseDown:
+            trace(view, "mouseDown", event)
+        case .mouseUp:
+            trace(view, "mouseUp", event)
+        case .scrollWheel:
+            if glider?.take(event) == true { return }
+        case .keyDown:
+            // WebKit leaves a page's full screen at the first Escape, before the page's own listeners, so a video went
+            // at a touch of the key meant for something else. With the setting on, the first one is kept from it and a
+            // second within a second and a half leaves (Search's FullScreenEscape).
+            if event.keyCode == 53, view.fullscreenState == .inFullscreen, UserDefaults.standard.bool(forKey: "fullscreen.escapeTwice"),
+               event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]) {
+                if let last = lastEscape, event.timestamp - last < 1.5 {
+                    lastEscape = nil
+                } else {
+                    lastEscape = event.timestamp
+                    return
+                }
+            }
+            if let index = handed.firstIndex(where: { PageHooks.same($0, event) }) {
+                handed.remove(at: index)
+                return
+            }
+            hand(event)
+        default:
+            break
+        }
+        next(event)
+    }
+
+    func page(_ view: BLPageView, keyEquivalent event: NSEvent, next: @escaping (NSEvent) -> Bool) -> Bool {
+        let taken = next(event)
+        if taken, event.type == .keyDown, view.window?.firstResponder === view, event.modifierFlags.isDisjoint(with: [.command, .control]) {
             hand(event)
         }
         return taken
     }
 
-    /// A mouse wheel's notches, glided (WheelGlide.swift).
-    private lazy var glider = WheelGlide(self)
-
-    override func scrollWheel(with event: NSEvent) {
-        if glider.take(event) { return }
-        super.scrollWheel(with: event)
-    }
-
-    /// A step of a glided notch, to the page.
-    func glide(_ event: NSEvent) { super.scrollWheel(with: event) }
-
-    override func removeFromSuperview() {
-        glider.stop()
-        super.removeFromSuperview()
-    }
-
-    /// When Escape was last pressed in the page's full screen (Settings › General › Press Esc twice to leave full screen).
-    private var lastEscape: TimeInterval?
-
-    override func keyDown(with event: NSEvent) {
-        // WebKit leaves a page's full screen at the first Escape, before the page's own listeners, so a video went at a
-        // touch of the key meant for something else. With the setting on, the first one is kept from it and a second
-        // within a second and a half leaves (Search's FullScreenEscape).
-        if event.keyCode == 53, fullscreenState == .inFullscreen, UserDefaults.standard.bool(forKey: "fullscreen.escapeTwice"),
-           event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]) {
-            if let last = lastEscape, event.timestamp - last < 1.5 {
-                lastEscape = nil
-            } else {
-                lastEscape = event.timestamp
-                return
-            }
-        }
-        if let index = handed.firstIndex(where: { PageView.same($0, event) }) {
-            handed.remove(at: index)
-            return
-        }
-        hand(event)
-        super.keyDown(with: event)
-    }
+    func pageLeaving(_ view: BLPageView) { glider?.stop() }
 
     private func hand(_ event: NSEvent) {
         handed.append(event)
@@ -949,9 +948,156 @@ final class PageView: WKWebView {
     private static func same(_ one: NSEvent, _ other: NSEvent) -> Bool {
         one === other || (one.timestamp == other.timestamp && one.keyCode == other.keyCode && one.type == other.type)
     }
+}
 
-    override func mouseUp(with event: NSEvent) {
-        trace("mouseUp", event)
-        super.mouseUp(with: event)
+// MARK: - an update passing the tab on (Handover)
+
+extension Tab {
+    /// What the next core needs to have this tab as it is: values as they can be written down, and the page itself,
+    /// which goes on running.
+    func carried() -> NSMutableDictionary {
+        let d = NSMutableDictionary()
+        d["id"] = id.uuidString
+        d["private"] = isPrivate
+        d["saved"] = try? JSONEncoder().encode(Session.snapshot(of: self))
+        d["unloaded"] = isUnloaded
+        d["web"] = webView
+        d["configuration"] = configuration
+        d["store"] = store
+        d["icon"] = icon
+        d["snapshot"] = snapshot
+        d["session"] = sessionKept.map { [$0.origin, $0.items] }
+        d["userAgent"] = userAgent
+        d["stageSize"] = stageSize.map { NSValue(size: $0) }
+        d["look"] = look?.rawValue
+        d["frames"] = frames
+        d["duskFrames"] = duskFrames
+        d["locations"] = locationAnswers
+        d["notifications"] = notificationAnswers
+        d["number"] = agentNumber
+        d["mute"] = muteSaid
+        d["duskNative"] = duskNative
+        d["language"] = language.map { ["documents": $0.documents, "name": $0.name ?? ""] }
+        d["offeredSearch"] = offeredSearch
+        d["seen"] = lastSeen
+        d["flags"] = ["typed": hasTypedInput, "pinned": pinned, "frozen": isFrozen, "playing": isPlayingAudio, "translated": isTranslated,
+                      "openedByPage": openedByPage, "agentOpened": agentOpened, "agentRendered": agentRendered, "youTubeAsSafari": youTubeAsSafari,
+                      "js": javaScriptOff, "images": imagesOff, "styles": stylesOff, "origin": crossOriginOff, "files": localFilesOff,
+                      "touch": touch, "picture": inPictureInPicture, "autoPicture": PiP.movedItself(self), "dusked": dusked]
+        d["commits"] = commits
+        d["waiting"] = waitingTurn != nil
+        return d
+    }
+
+    /// The page let go of, not closed: nothing of this core's left on it or watching it.
+    func release() {
+        guard let web = webView else { return }
+        AgentPage.watch(self, false)
+        watching = []
+        stopWatchingAudio()
+        paceEnd?.cancel()
+        web.navigationDelegate = nil
+        web.uiDelegate = nil
+        (web as? PageView)?.hooks = nil
+        if let lean = Develop.ownRules { for list in lean { web.configuration.userContentController.remove(list) } }
+        web.configuration.userContentController.removeOwn()
+        webView = nil
+    }
+
+    convenience init(adopting d: NSDictionary, groups: inout [String: TabGroup]) {
+        self.init(privately: d["private"] as? Bool ?? false)
+        id = (d["id"] as? String).flatMap(UUID.init(uuidString:)) ?? id
+        let flags = d["flags"] as? [String: Bool] ?? [:]
+        if let data = d["saved"] as? Data, let saved = try? JSONDecoder().decode(Session.SavedTab.self, from: data) {
+            if let saved = saved.group {
+                let known = groups[saved.id] ?? TabGroup(id: UUID(uuidString: saved.id) ?? UUID(), name: saved.name, color: saved.color, collapsed: saved.collapsed)
+                groups[saved.id] = known
+                group = known
+            }
+            url = saved.url
+            title = saved.title
+            if let scroll = saved.scroll, scroll.count == 2 { scrolled = CGPoint(x: scroll[0], y: scroll[1]) }
+            innerScroll = saved.inner
+            iconPNG = saved.icon
+            if d["web"] == nil { savedState = saved.state }
+        }
+        icon = d["icon"] as? NSImage
+        iconPNG = icon == nil ? nil : iconPNG
+        isUnloaded = d["unloaded"] as? Bool ?? false
+        configuration = d["configuration"] as? WKWebViewConfiguration
+        store = d["store"] as? WKWebsiteDataStore
+        snapshot = d["snapshot"] as? Data
+        if let kept = d["session"] as? [String], kept.count == 2 { sessionKept = (kept[0], kept[1]) }
+        userAgent = d["userAgent"] as? String
+        stageSize = (d["stageSize"] as? NSValue)?.sizeValue
+        look = (d["look"] as? String).map(NSAppearance.Name.init(rawValue:))
+        frames = d["frames"] as? [WKFrameInfo] ?? []
+        duskFrames = d["duskFrames"] as? [WKFrameInfo] ?? []
+        locationAnswers = d["locations"] as? [String: Bool] ?? [:]
+        notificationAnswers = d["notifications"] as? [String: Bool] ?? [:]
+        agentNumber = d["number"] as? Int
+        muteSaid = d["mute"] as? Bool
+        duskNative = d["duskNative"] as? Bool
+        if let said = d["language"] as? [String: Any], let documents = said["documents"] as? Int {
+            language = (documents, (said["name"] as? String).flatMap { $0.isEmpty ? nil : $0 })
+        }
+        offeredSearch = d["offeredSearch"] as? URL
+        lastSeen = d["seen"] as? Date ?? lastSeen
+        commits = d["commits"] as? Int ?? 0
+        hasTypedInput = flags["typed"] ?? false
+        pinned = flags["pinned"] ?? false
+        isFrozen = flags["frozen"] ?? false
+        isTranslated = flags["translated"] ?? false
+        openedByPage = flags["openedByPage"] ?? false
+        agentOpened = flags["agentOpened"] ?? false
+        agentRendered = flags["agentRendered"] ?? false
+        youTubeAsSafari = flags["youTubeAsSafari"] ?? false
+        javaScriptOff = flags["js"] ?? false
+        imagesOff = flags["images"] ?? false
+        stylesOff = flags["styles"] ?? false
+        crossOriginOff = flags["origin"] ?? false
+        localFilesOff = flags["files"] ?? false
+        touch = flags["touch"] ?? false
+        inPictureInPicture = flags["picture"] ?? false
+        dusked = flags["dusked"] ?? false
+        if let web = d["web"] as? PageView {
+            adopt(web, playing: flags["playing"] ?? false)
+        } else if url != nil {
+            // Never loaded yet (opened behind, waiting its turn): it loads in its turn, or when it is shown.
+            isUnloaded = true
+            if d["waiting"] as? Bool == true { LoadTurns.ask(self) { [weak self] in if let self, let url = self.url, self.webView == nil { _ = self.makeWebView(); self.webView?.load(URLRequest(url: url)) } } }
+        }
+    }
+
+    /// The page as it runs, this core's from now on: its scripts and handlers put on, its changes watched.
+    private func adopt(_ web: PageView, playing: Bool) {
+        let configuration = web.configuration
+        if !configuration.userContentController.hasOwn { Web.furnish(configuration) }
+        web.hooks = PageHooks(web)
+        web.navigationDelegate = self
+        web.uiDelegate = self
+        webView = web
+        Dusk.shared.arm(self, for: url)
+        MediaDownload.shared.arm(self, for: url)
+        YouTubeGuard.shared.arm(self, for: url)
+        Viewport.apply(to: self, web)
+        let zoomed = zoomedFor
+        Develop.apply(to: self, web)
+        zoomedFor = web.url?.host() ?? zoomed
+        watch(web)
+        watchAudio(web)
+        PageFullScreen.attach(web)
+        // The watch tells of changes only; what stands now is read.
+        title = web.title ?? title
+        url = web.url ?? url
+        isLoading = web.isLoading
+        progress = web.estimatedProgress
+        canGoBack = web.canGoBack
+        canGoForward = web.canGoForward
+        camera = web.cameraCaptureState
+        microphone = web.microphoneCaptureState
+        if camera != .none || microphone != .none { captureChanged(web) }
+        isPlayingAudio = playing
+        if !isFrozen { refreshAudio() }
     }
 }

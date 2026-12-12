@@ -3,7 +3,7 @@ import SwiftUI
 /// The tabs, down the left, on glass.
 struct SidebarView: View {
     let shell: Shell
-    let window: BrowserWindow
+    unowned let window: BrowserWindow
 
     var body: some View {
         VStack(spacing: 4) {
@@ -235,7 +235,7 @@ struct NewTabRow: View {
 struct PinnedTile: View {
     let tab: Tab
     let selected: Bool
-    let window: BrowserWindow
+    unowned let window: BrowserWindow
     // `@State` is a macro in the macOS 27 SDK whose plugin ships only with
     // Xcode, so the State it would expand to is stored by hand.
     private var _hovering = State(initialValue: false)
@@ -312,7 +312,7 @@ struct SpeakerButton: View {
 struct TabMenu: View {
     let tab: Tab
     let selected: Bool
-    let window: BrowserWindow
+    unowned let window: BrowserWindow
 
     var body: some View {
         Button(tab.pinned ? "New Tab" : "New Tab Below") { window.askNewTab(below: tab) }
@@ -358,7 +358,7 @@ struct TabRow: View {
     let selected: Bool
     var inSplit = false
     let depth: Int
-    let window: BrowserWindow
+    unowned let window: BrowserWindow
     // `@State` is a macro in the macOS 27 SDK whose plugin ships only with
     // Xcode, so the State it would expand to is stored by hand.
     private var _hovering = State(initialValue: false)

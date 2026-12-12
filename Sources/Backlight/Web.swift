@@ -23,12 +23,22 @@ enum Web {
     /// The cookie jar every private tab shares: in memory only, never on
     /// disk, gone when the app quits. Shared, so that a site (Google behind a
     /// VPN, say) that wants proof you are a person asks once, not per tab.
-    private(set) static var privateStore: WKWebsiteDataStore?
+    /// Set otherwise only by a core taking over (Handover): the private tabs' cookies are in it.
+    static var privateStore: WKWebsiteDataStore?
 
     static func configuration(privately: Bool, store: WKWebsiteDataStore? = nil) -> WKWebViewConfiguration {
         let config = WKWebViewConfiguration()
         if privately, store == nil, privateStore == nil { privateStore = .nonPersistent() }
         config.websiteDataStore = store ?? (privately ? privateStore! : .default())
+        furnish(config)
+        // Extensions work in private tabs as well (see Extensions.opened).
+        config.webExtensionController = Extensions.shared.controller
+        return config
+    }
+
+    /// Everything of Backlight's on a configuration: its scripts, message handlers and preferences. Put on a new one,
+    /// and again on a view's own when a core takes it over (Tab.adopt).
+    static func furnish(_ config: WKWebViewConfiguration) {
         LastingSignIns.keep(config.websiteDataStore)
         Proxy.apply(to: config.websiteDataStore)
         // A page off screen is frozen: no script, no layout, no timers, but
@@ -38,27 +48,25 @@ enum Web {
         config.preferences.isElementFullscreenEnabled = true
         PiP.allow(in: config)
         config.allowsAirPlayForMediaPlayback = true
-        config.userContentController.addUserScript(Sleep.typingWatch)
-        config.userContentController.addUserScript(Keepsake.manualScroll)
-        config.userContentController.addUserScript(Keepsake.videoKeys)
-        config.userContentController.addUserScript(MediaKeys.watch)
-        config.userContentController.addUserScript(PageSmalls.imageBackdrop)
+        config.userContentController.addOwn(Sleep.typingWatch)
+        config.userContentController.addOwn(Keepsake.manualScroll)
+        config.userContentController.addOwn(Keepsake.videoKeys)
+        config.userContentController.addOwn(MediaKeys.watch)
+        config.userContentController.addOwn(PageSmalls.imageBackdrop)
         Curtain.attach(config.userContentController)
-        config.userContentController.addUserScript(PageEyeDropper.script)
+        config.userContentController.addOwn(PageEyeDropper.script)
         config.userContentController.addScriptMessageHandler(PageEyeDropper.shared, contentWorld: .page, name: PageEyeDropper.name)
-        config.userContentController.addUserScript(PageSmalls.blockedWatch)
+        config.userContentController.addOwn(PageSmalls.blockedWatch)
         config.userContentController.add(BlockedPopups.shared, contentWorld: .page, name: PageSmalls.blockedName)
         Geolocation.attach(to: config)
         WebNotifications.attach(to: config)
         LinkPreview.attach(to: config)
-        config.userContentController.addUserScript(LocalDev.jsonScript)
+        config.userContentController.addOwn(LocalDev.jsonScript)
         Debug.attach(to: config)
         config.userContentController.add(DuskRelay.shared, contentWorld: Dusk.world, name: DuskRelay.name)
         config.userContentController.add(MediaDownload.shared, contentWorld: MediaDownload.world, name: MediaDownload.name)
         YouTubeGuard.attach(to: config)
         AgentPage.attach(to: config)
-        // Extensions work in private tabs as well (see Extensions.opened).
-        config.webExtensionController = Extensions.shared.controller
         // Off in WebKit unless turned on, and so off in Safari: scripts that
         // ask for it then do their work at once instead of when the page is
         // idle. Bitwarden's, which look over the page for fields whenever it
@@ -77,7 +85,6 @@ enum Web {
         Features.applyRefresh(to: config.preferences)
         // What was chosen in the Develop and Debug menus.
         Features.applySaved(to: config.preferences)
-        return config
     }
 
     /// WebKit's private `_setDeveloperExtrasEnabled:`: without it a page's

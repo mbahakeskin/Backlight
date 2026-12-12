@@ -172,19 +172,30 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         window.isOpaque = false
         window.backgroundColor = .clear
         super.init(window: window)
+        takeUp(window, placing: true)
+    }
+
+    private init(with window: ShellWindow) {
+        super.init(window: window)
+        takeUp(window, placing: false)
+    }
+
+    /// What this core does with a window, a new one or one the core before it had (Handover).
+    private func takeUp(_ window: ShellWindow, placing: Bool) {
         window.delegate = self
+        window.hooks = WindowHooks()
         window.onFullScreen = { [weak self] in self?.fullScreenRequested() ?? false }
-        NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] _ in
+        NotificationCenter.default.watch(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.menuOpen = true }
         }
-        NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) { [weak self] _ in
+        NotificationCenter.default.watch(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.menuOpen = false
                 if self?.menuBarWatch != nil { self?.menuBarMoved() }
             }
         }
         build(in: window)
-        place(window)
+        if placing { place(window) }
         lights = Lights(window)
         layout(animated: false)
         watchPointer()
@@ -501,17 +512,17 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         // behind it or an invisible window of that app over this one. Heard
         // only when it came to this window, the sidebar now and then waited
         // for a click.
-        let pointer = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
+        let pointer = NSEvent.watchLocal(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
             MainActor.assumeIsolated { self?.pointerMoved() }
             return event
         }
-        let elsewhere = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
+        let elsewhere = NSEvent.watchGlobal(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
             MainActor.assumeIsolated { self?.pointerMoved() }
         }
         // Esc puts the address fields away: a text field hands Esc to
         // completion before SwiftUI's onExitCommand sees it. ⌃Tab walks the
         // tabs: the page would otherwise take it before the menu does.
-        let keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        let keys = NSEvent.watchLocal(matching: .keyDown) { [weak self] event in
             let tab = event.keyCode == 48 && event.modifierFlags.contains(.control)
             let plainTab = event.keyCode == 48 && event.modifierFlags.isDisjoint(with: [.control, .command, .option])
             guard event.keyCode == 53 || tab || plainTab else { return event }
@@ -538,7 +549,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         // A click anywhere but the top bar ends the address being edited.
         // SwiftUI doesn't always hear that its field lost focus to the page
         // (an AppKit view), and the bar then stayed out for good.
-        let clicks = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+        let clicks = NSEvent.watchLocal(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             MainActor.assumeIsolated {
                 if let self, event.window === self.window, event.type == .leftMouseDown { self.lastPress = event.locationInWindow }
                 // For the debug log: what a click reached, so that a click that did something else can be traced.
@@ -559,7 +570,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         }
         // For the debug log: a press that did not come to this app at all while a scrolling screenshot is being made (at the
         // very top of the screen, say).
-        let away = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] _ in
+        let away = NSEvent.watchGlobal(matching: [.leftMouseDown]) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard Debug.enabled, let self, self.scrollShot != nil, let screen = self.window?.screen else { return }
                 let at = NSEvent.mouseLocation
@@ -724,7 +735,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 
     private func watchMenuBar() {
         guard menuBarWatch == nil else { return }
-        menuBarWatch = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+        menuBarWatch = Timer.kept(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.menuBarMoved() }
         }
     }
@@ -803,7 +814,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     /// The pointer reached an edge: the panel comes out if it rests there.
     private func arm(_ edge: Edge) {
         guard revealing[edge] == nil else { return }
-        revealing[edge] = Timer.scheduledTimer(withTimeInterval: Motion.dwell, repeats: false) { [weak self] _ in
+        revealing[edge] = Timer.kept(withTimeInterval: Motion.dwell, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.revealing[edge] = nil
@@ -821,7 +832,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     private func linger(_ edge: Edge) {
         guard hiding[edge] == nil else { return }
         let wait = edge == .top && menuBarWasDown ? Motion.afterMenuBar : Motion.linger
-        hiding[edge] = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) { [weak self] _ in
+        hiding[edge] = Timer.kept(withTimeInterval: wait, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.hiding[edge] = nil
@@ -951,7 +962,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         Freeze.thaw(tab)
         let web = tab.makeWebView()
         PiP.keepAwake(web, true, for: "agent")
-        guard tab !== shell.selected else { return }
+        // Shown: the one selected, and the other half of a split, which went blank when it was hung backstage.
+        guard tab !== shell.selected, shell.split?.contains(tab) != true else { return }
         // A page kept in the window for its sound or its call (Sleep.keepsAwake) is moved backstage too while
         // the agent works in it: it plays on there; letRest puts it back.
         AgentBackstage.hang(web, sized: page.bounds.size)
@@ -1419,7 +1431,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             popover.show(relativeTo: rect, of: bar, preferredEdge: side ? .maxX : bar.isFlipped ? .maxY : .minY)
             Debug.log("extension", "popup on screen: \(popover.isShown), size \(Int(popover.contentSize.width))×\(Int(popover.contentSize.height))")
             if let old = self.popupWatch { NotificationCenter.default.removeObserver(old) }
-            self.popupWatch = NotificationCenter.default.addObserver(forName: NSPopover.didCloseNotification, object: popover, queue: .main) { [weak self] _ in
+            self.popupWatch = NotificationCenter.default.watch(forName: NSPopover.didCloseNotification, object: popover, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     Debug.log("extension", "popup closed")
@@ -1521,7 +1533,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             MainActor.assumeIsolated { self?.dismissToast() }
         }
         timer.fireDate = .distantFuture
-        RunLoop.main.add(timer, forMode: .common)
+        RunLoop.main.add(Hooks.keep(timer), forMode: .common)
         return timer
     }()
     private var toastHovering = false
@@ -1943,7 +1955,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 
     private func putDownloadsAway(after seconds: TimeInterval) {
         downloadsAutoClose?.invalidate()
-        downloadsAutoClose = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
+        downloadsAutoClose = Timer.kept(withTimeInterval: seconds, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.downloadsShownByApp, self.shell.downloadsOpen else { return }
                 // The pointer over the list (its popover's own window) keeps it out a little longer.
@@ -2238,9 +2250,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     /// Black behind the window while it grows into Backlight's full screen, on the desktop it grows on.
     private var edgeBackdrop: EdgeBackdrop?
 
-    private func moveToOwnDesktop(_ window: ShellWindow, screen: NSScreen) {
-        let anchor = SpaceAnchor(over: screen.frame)
-        self.anchor = anchor
+    private func watch(_ anchor: SpaceAnchor) {
         // fn F or the menu while the anchor is the key window: the browser's request.
         anchor.onAsked = { [weak self] in self?.window?.toggleFullScreen(nil) }
         // Out of full screen by some other way (Mission Control): the window comes out with it.
@@ -2248,6 +2258,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             guard let self, let anchor, self.anchor === anchor else { return }
             if self.edgeToEdge { self.toggleEdgeToEdge() } else { self.anchor = nil }
         }
+    }
+
+    private func moveToOwnDesktop(_ window: ShellWindow, screen: NSScreen) {
+        let anchor = SpaceAnchor(over: screen.frame)
+        self.anchor = anchor
+        watch(anchor)
         // The window, live, in the anchor, while macOS makes its desktop and goes there (macOS shows only the anchor then:
         // the window, on every desktop or not, was left out of the switch; recorded), and from then on.
         anchor.mirror(window)
@@ -2706,7 +2722,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         guard let window else { return }
         window.level = .statusBar
         coverTimer?.invalidate()
-        coverTimer = Timer.scheduledTimer(withTimeInterval: BrowserWindow.coverFor, repeats: false) { [weak self] _ in
+        coverTimer = Timer.kept(withTimeInterval: BrowserWindow.coverFor, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.coverTimer = nil
                 self?.settleLevel()
@@ -2822,7 +2838,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     private func holdAuto(for seconds: TimeInterval) {
         heldUntil = Date().addingTimeInterval(seconds)
         heldTimer?.invalidate()
-        heldTimer = Timer.scheduledTimer(withTimeInterval: seconds + 0.02, repeats: false) { [weak self] _ in
+        heldTimer = Timer.kept(withTimeInterval: seconds + 0.02, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.followPointerWithEdges() }
         }
     }
@@ -2861,7 +2877,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                 self.rowCover.mirror(image)
             }
         }
-        RunLoop.main.add(timer, forMode: .common)
+        RunLoop.main.add(Hooks.keep(timer), forMode: .common)
         rowMirror = timer
     }
 
@@ -2879,7 +2895,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         if edgeToEdge { setOptions([]) }
         if let anchor { self.anchor = nil; letGo(anchor) }
         toastTimer.invalidate()
-        monitors.forEach(NSEvent.removeMonitor)
+        monitors.forEach(Hooks.unmonitor)
         monitors = []
         menuBarWatch?.invalidate()
         coverTimer?.invalidate()
@@ -2892,6 +2908,172 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         shell.parked = [:]
         Windows.closed(self)
         Session.touch()
+    }
+
+    // MARK: - an update passing the window on (Handover)
+
+    /// The core taking over builds its own window round this one. Everything carried is values, AppKit's and WebKit's
+    /// objects, and the shell's: nothing the next core would have to read as one of this core's types.
+    convenience init(adopting d: NSDictionary) {
+        self.init(with: d["window"] as! ShellWindow)
+        adopt(d)
+    }
+
+    /// Why this window can't be passed on just now, or nil: what is open or under way here and would be lost.
+    var busy: String? {
+        if inTransit || frameAnimation != nil { return "full screen is changing" }
+        if omnibox != nil || shell.editingAddress { return "the address field is open" }
+        if panelHost != nil || shell.panel != nil { return "a panel is open" }
+        if shell.popout != nil || shell.popupOpen || shell.downloadsOpen && !downloadsShownByApp || shell.siteInfoOpen { return "a popover is open" }
+        if shell.finding { return "finding in the page" }
+        if shell.asking != nil { return "a question is up" }
+        if peekView != nil || scrollShot != nil || shooting { return "a peek or a screenshot" }
+        if window?.attachedSheet != nil { return "a sheet is up" }
+        if shell.selected?.isReading == true { return "the reader is open" }
+        if shell.allTabs.contains(where: { $0.dialog != nil }) { return "a page is asking something" }
+        for tab in shell.allTabs {
+            if let inspector = Develop.inspector(of: tab.webView), inspector.value(forKey: "isVisible") as? Bool == true { return "the Web Inspector is open" }
+        }
+        return nil
+    }
+
+    func carried() -> NSMutableDictionary {
+        let d = NSMutableDictionary()
+        guard let window = window as? ShellWindow else { return d }
+        d["window"] = window
+        d["anchor"] = anchor?.nsWindow
+        d["windowedFrame"] = windowedFrame.map { NSValue(rect: $0) }
+        d["behaviorBefore"] = behaviorBeforeAnchor.map { NSNumber(value: $0.rawValue) }
+        func states(_ tabs: [Tab]) -> [NSMutableDictionary] {
+            tabs.map { tab in
+                let state = tab.carried()
+                if let opener = tab.opener, let index = tabs.firstIndex(where: { $0 === opener }) { state["opener"] = index }
+                if let web = tab.webView, let at = page.subviews.firstIndex(of: web) {
+                    state["inPage"] = at
+                    state["hidden"] = web.isHidden
+                }
+                // For the extensions, which are told this tab became the next core's.
+                state["was"] = tab
+                return state
+            }
+        }
+        d["profile"] = shell.profile.id.uuidString
+        d["tabs"] = states(shell.tabs)
+        d["selected"] = shell.selected.flatMap { selected in shell.tabs.firstIndex { $0 === selected } }
+        d["parked"] = shell.parked.map { id, parked -> NSDictionary in
+            let saved = NSMutableDictionary()
+            saved["profile"] = id.uuidString
+            saved["tabs"] = states(parked.tabs)
+            saved["selected"] = parked.selected.flatMap { selected in parked.tabs.firstIndex { $0 === selected } }
+            return saved
+        }
+        if let split = shell.split, let first = shell.tabs.firstIndex(where: { $0 === split.first }),
+           let second = shell.tabs.firstIndex(where: { $0 === split.second }) {
+            d["split"] = [Double(first), Double(second), Double(split.ratio)]
+        }
+        d["recent"] = recent.map(\.uuidString)
+        // The page had the keyboard: it is given back to it.
+        if let web = shell.selected?.webView, let first = window.firstResponder as? NSView, first.isDescendant(of: web) { d["typing"] = true }
+        return d
+    }
+
+    /// Lets go of the window and its pages without closing anything.
+    func release() {
+        guard let window = window as? ShellWindow else { return }
+        window.delegate = nil
+        window.onFullScreen = nil
+        for child in window.childWindows ?? [] {
+            window.removeChildWindow(child)
+            child.orderOut(nil)
+        }
+        hideRowCover()
+        rowCover.remove()
+        NotificationCenter.default.removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        if let lights { NotificationCenter.default.removeObserver(lights) }
+        frameWait = nil
+        mirrorWait = nil
+        onKept = nil
+        anchor?.release()
+        anchor = nil
+        monitors.forEach(Hooks.unmonitor)
+        monitors = []
+        if let monitor = splitMonitor { Hooks.unmonitor(monitor) }
+        splitMonitor = nil
+        toastTimer.invalidate()
+        for timer in Array(revealing.values) + Array(hiding.values) { timer.invalidate() }
+        for tab in shell.allTabs { tab.release() }
+        window.hooks = nil
+        self.window = nil
+    }
+
+    private func adopt(_ d: NSDictionary) {
+        guard let window = window as? ShellWindow else { return }
+        // Told of before its tabs, which each take an old one's place (Extensions.replaced).
+        Extensions.shared.controller.didOpenWindow(self)
+        windowedFrame = (d["windowedFrame"] as? NSValue)?.rectValue
+        behaviorBeforeAnchor = (d["behaviorBefore"] as? NSNumber).map { NSWindow.CollectionBehavior(rawValue: $0.uintValue) }
+        shell.fullScreen = window.edgeToEdge || window.styleMask.contains(.fullScreen)
+        clockSettled = window.edgeToEdge
+        shell.profile = Profiles.shared.profile(id: (d["profile"] as? String).flatMap(UUID.init(uuidString:))) ?? Profiles.main
+        var pages: [(at: Int, web: WKWebView, hidden: Bool)] = []
+        var moved: [Tab] = []
+        func tabs(_ states: [NSDictionary], profile: Profile) -> [Tab] {
+            var groups: [String: TabGroup] = [:]
+            let made = states.map { state -> Tab in
+                let tab = Tab(adopting: state, groups: &groups)
+                tab.host = self
+                tab.profile = profile
+                if let at = state["inPage"] as? Int, let web = tab.webView { pages.append((at, web, state["hidden"] as? Bool ?? false)) }
+                if (state["flags"] as? [String: Bool])?["autoPicture"] == true { moved.append(tab) }
+                Extensions.shared.replaced(state["was"], with: tab)
+                return tab
+            }
+            for (tab, state) in zip(made, states) {
+                if let index = state["opener"] as? Int, made.indices.contains(index) { tab.opener = made[index] }
+            }
+            return made
+        }
+        shell.tabs = tabs(d["tabs"] as? [NSDictionary] ?? [], profile: shell.profile)
+        for parked in d["parked"] as? [NSDictionary] ?? [] {
+            guard let profile = Profiles.shared.profile(id: (parked["profile"] as? String).flatMap(UUID.init(uuidString:))) else { continue }
+            let kept = tabs(parked["tabs"] as? [NSDictionary] ?? [], profile: profile)
+            shell.parked[profile.id] = ParkedTabs(tabs: kept, selected: (parked["selected"] as? Int).flatMap { kept.indices.contains($0) ? kept[$0] : nil })
+        }
+        if let anchored = d["anchor"] as? SpaceAnchor.Window {
+            let anchor = SpaceAnchor(adopting: anchored)
+            self.anchor = anchor
+            watch(anchor)
+            anchor.mirrorShown = false
+            anchor.mirror(window)
+        }
+        lights?.refresh()
+        layout(animated: false)
+        for entry in pages.sorted(by: { $0.at < $1.at }) {
+            entry.web.frame = page.bounds
+            entry.web.autoresizingMask = [.width, .height]
+            page.addSubview(entry.web)
+            entry.web.isHidden = entry.hidden
+        }
+        recent = (d["recent"] as? [String] ?? []).compactMap(UUID.init(uuidString:))
+        let selected = (d["selected"] as? Int).flatMap { shell.tabs.indices.contains($0) ? shell.tabs[$0] : nil }
+        if let split = d["split"] as? [Double], split.count == 3, shell.tabs.indices.contains(Int(split[0])), shell.tabs.indices.contains(Int(split[1])) {
+            let first = shell.tabs[Int(split[0])], second = shell.tabs[Int(split[1])]
+            select(first)
+            splitWith(second)
+            shell.split?.ratio = CGFloat(split[2])
+            applySplit()
+            if selected === second { select(second) }
+        } else {
+            select(selected)
+        }
+        for tab in moved { PiP.adopt(movedItself: tab) }
+        if d["typing"] as? Bool == true, let web = shell.selected?.webView { window.makeFirstResponder(web) }
+        if window.edgeToEdge {
+            settleLevel()
+            followWithMirror()
+            showClock()
+        }
     }
 }
 
@@ -2951,7 +3133,7 @@ final class GrabFrame: NSView {
         waiting = nil
         pending = side
         guard let side else { return show(nil) }
-        waiting = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: false) { [weak self] _ in
+        waiting = Timer.kept(withTimeInterval: 0.2, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.pending == side else { return }
                 self.pending = nil
@@ -3048,87 +3230,78 @@ final class RootView: NSView {
     }
 }
 
-/// The browser's window: its full screen may be Backlight's own (see
-/// BrowserWindow.coversNotch), which covers the menu bar's place.
-final class ShellWindow: NSWindow {
-    var edgeToEdge = false {
-        didSet { if edgeToEdge != oldValue { squareCorners(edgeToEdge) } }
+/// The browser's window: its full screen may be Backlight's own (see BrowserWindow.coversNotch), which covers the
+/// menu bar's place. The class is the shell's (BLWindow), as the window outlives a core; what it does is here.
+typealias ShellWindow = BLWindow
+
+extension BLWindow {
+    /// Takes the request and answers whether it did; otherwise macOS's own.
+    var onFullScreen: (() -> Bool)? {
+        get { (hooks as? WindowHooks)?.onFullScreen }
+        set { (hooks as? WindowHooks)?.onFullScreen = newValue }
     }
+}
 
-    /// In Backlight's own full screen the window has square corners: the
-    /// screen's own curve at the top, square at the bottom, as the screen
-    /// is. AppKit rounds a titled window's corners whatever it is told
-    /// (its private radius, set or overridden, changed nothing: measured),
-    /// so the window leaves its title bar off meanwhile; the top bar draws
-    /// its own traffic lights there anyway.
-    private var titledStyle: NSWindow.StyleMask?
+final class WindowHooks: NSObject, BLWindowHooks {
+    var onFullScreen: (() -> Bool)?
 
-    private func squareCorners(_ square: Bool) {
+    /// In Backlight's own full screen the window has square corners: the screen's own curve at the top, square at the
+    /// bottom, as the screen is. AppKit rounds a titled window's corners whatever it is told (its private radius, set or
+    /// overridden, changed nothing: measured), so the window leaves its title bar off meanwhile; the top bar draws its
+    /// own traffic lights there anyway.
+    func window(_ window: BLWindow, edgeToEdgeChanged square: Bool) {
         // Changing the style hands the keyboard back to the window itself.
-        let responder = firstResponder
-        defer { if let responder, responder !== firstResponder { makeFirstResponder(responder) } }
+        let responder = window.firstResponder
+        defer { if let responder, responder !== window.firstResponder { window.makeFirstResponder(responder) } }
         if square {
-            titledStyle = styleMask
-            // Not resizable either: at the screen's edges the pointer
-            // turned into a resize arrow.
-            styleMask.remove([.titled, .resizable])
+            window.titledStyle = window.styleMask
+            // Not resizable either: at the screen's edges the pointer turned into a resize arrow.
+            window.styleMask.remove([.titled, .resizable])
             // Nor a shadow: its 1-point outline ran round the screen's edges.
-            hasShadow = false
-        } else if let titledStyle {
-            styleMask = titledStyle
-            hasShadow = true
-            self.titledStyle = nil
+            window.hasShadow = false
+        } else if window.titledStyle.rawValue != 0 {
+            window.styleMask = window.titledStyle
+            window.hasShadow = true
+            window.titledStyle = []
         }
     }
 
     /// AppKit gives a child window its parent's level whenever the parent's changes: the clock's window (ClockPanel)
     /// is put back over the strip that covers the menu bar's row (RowCover, at the status bar's level), where the
     /// Dock out took it under the strip, the clock gone (measured).
-    override var level: NSWindow.Level {
-        didSet { childWindows?.forEach { if let clock = $0 as? ClockPanel { clock.level = ClockPanel.over } } }
+    func windowLevelChanged(_ window: BLWindow) {
+        window.childWindows?.forEach { if let clock = $0 as? ClockPanel { clock.level = ClockPanel.over } }
     }
 
     /// A press on the handle at the window's top (GrabFrame) moves the window.
-    override func sendEvent(_ event: NSEvent) {
-        if event.type == .leftMouseDown, let grab = contentView?.subviews.lazy.compactMap({ $0 as? GrabFrame }).first,
+    func window(_ window: BLWindow, send event: NSEvent, next: @escaping (NSEvent) -> Void) {
+        if event.type == .leftMouseDown, let grab = window.contentView?.subviews.lazy.compactMap({ $0 as? GrabFrame }).first,
            grab.takes(event) {
             NSCursor.closedHand.push()
-            performDrag(with: event)
+            window.performDrag(with: event)
             NSCursor.pop()
             return
         }
-        super.sendEvent(event)
+        next(event)
     }
 
-    // Without a title bar a window would no longer take the keyboard.
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { true }
-
-    /// Without a title bar there is no close button, and AppKit would only
-    /// beep.
-    override func performClose(_ sender: Any?) {
-        guard !styleMask.contains(.titled) else { return super.performClose(sender) }
-        if delegate?.windowShouldClose?(self) ?? true { close() }
+    /// Without a title bar there is no close button, and AppKit would only beep.
+    func window(_ window: BLWindow, performCloseNext next: @escaping () -> Void) {
+        guard !window.styleMask.contains(.titled) else { return next() }
+        if window.delegate?.windowShouldClose?(window) ?? true { window.close() }
     }
 
-    /// Takes the request and answers whether it did; otherwise macOS's own.
-    var onFullScreen: (() -> Bool)?
-
-    override func toggleFullScreen(_ sender: Any?) {
+    func window(_ window: BLWindow, toggleFullScreenNext next: @escaping () -> Void) {
         Trail.note("fullscreen.toggle")
-        if onFullScreen?() != true { super.toggleFullScreen(sender) }
+        if onFullScreen?() != true { next() }
     }
 
-    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
-        edgeToEdge ? frameRect : super.constrainFrameRect(frameRect, to: screen)
-    }
-
-    override func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        if item.action == #selector(toggleFullScreen(_:)) {
-            item.title = edgeToEdge || styleMask.contains(.fullScreen) ? "Exit Full Screen" : "Enter Full Screen"
+    func window(_ window: BLWindow, validate item: NSMenuItem, next: @escaping () -> Bool) -> Bool {
+        if item.action == #selector(NSWindow.toggleFullScreen(_:)) {
+            item.title = window.edgeToEdge || window.styleMask.contains(.fullScreen) ? "Exit Full Screen" : "Enter Full Screen"
             return true
         }
-        return super.validateMenuItem(item)
+        return next()
     }
 }
 
@@ -3162,11 +3335,11 @@ final class Minute {
         schedule()
         // The Mac's clock or time zone changed, or it woke: the time and the next minute again.
         for name in [NSNotification.Name.NSSystemClockDidChange, .NSSystemTimeZoneDidChange] {
-            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+            NotificationCenter.default.watch(forName: name, object: nil, queue: .main) { _ in
                 MainActor.assumeIsolated { Minute.shared.tick() }
             }
         }
-        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
+        NSWorkspace.shared.notificationCenter.watch(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { Minute.shared.tick() }
         }
     }
@@ -3183,7 +3356,7 @@ final class Minute {
         let timer = Timer(fire: next, interval: 0, repeats: false) { _ in
             MainActor.assumeIsolated { Minute.shared.tick() }
         }
-        RunLoop.main.add(timer, forMode: .common)
+        RunLoop.main.add(Hooks.keep(timer), forMode: .common)
         self.timer = timer
     }
 }
@@ -3228,7 +3401,7 @@ final class SolidHost<V: View>: NSHostingView<V> {
         superview.addSubview(shield, positioned: .below, relativeTo: self)
         self.shield = shield
         postsFrameChangedNotifications = true
-        frameWatch = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: self, queue: .main) { [weak self] _ in
+        frameWatch = NotificationCenter.default.watch(forName: NSView.frameDidChangeNotification, object: self, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { if let self { self.shield?.frame = self.frame } }
         }
     }
@@ -3366,7 +3539,7 @@ final class FrameAnimation: NSObject {
         self.duration = duration
         self.done = done
         super.init()
-        let link = window.displayLink(target: self, selector: #selector(step(_:)))
+        let link = window.keptLink(target: self, selector: #selector(step(_:)))
         link.add(to: .main, forMode: .common)
         self.link = link
     }
@@ -3438,7 +3611,7 @@ final class FrameWait: NSObject {
         left = frames
         self.then = then
         super.init()
-        let link = window.displayLink(target: self, selector: #selector(step(_:)))
+        let link = window.keptLink(target: self, selector: #selector(step(_:)))
         link.add(to: .main, forMode: .common)
         self.link = link
     }
@@ -3806,7 +3979,7 @@ final class ScaledContent {
             self.live = live
             self.done = done
             super.init()
-            let link = view.displayLink(target: self, selector: #selector(step(_:)))
+            let link = view.keptLink(target: self, selector: #selector(step(_:)))
             link.add(to: .main, forMode: .common)
             self.link = link
         }

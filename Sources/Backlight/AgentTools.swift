@@ -602,6 +602,20 @@ enum AgentTools {
     private static var numbered: [Int: UUID] = [:]
     private static var lastNumber = 0
 
+    /// The numbers go on from where they were (Handover): an agent's tab keeps its number over an update.
+    static func carriedNumbers() -> NSDictionary {
+        ["last": lastNumber, "opened": lastOpened?.uuidString ?? "",
+         "numbered": Dictionary(uniqueKeysWithValues: numbered.map { (String($0.key), $0.value.uuidString) })]
+    }
+
+    static func takeNumbers(_ carried: NSDictionary) {
+        lastNumber = carried["last"] as? Int ?? 0
+        lastOpened = (carried["opened"] as? String).flatMap(UUID.init(uuidString:))
+        for (key, value) in carried["numbered"] as? [String: String] ?? [:] {
+            if let number = Int(key), let id = UUID(uuidString: value) { numbered[number] = id }
+        }
+    }
+
     static func number(of tab: Tab) -> Int {
         if let known = tab.agentNumber { return known }
         lastNumber += 1
@@ -3120,7 +3134,7 @@ enum AgentRecorder {
         let recording = Recording()
         recording.web = web
         recordings[tab.id] = recording
-        recording.timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
+        recording.timer = Timer.kept(withTimeInterval: 0.5, repeats: true) { _ in
             MainActor.assumeIsolated { frame(tab.id) }
         }
         frame(tab.id)
@@ -3194,7 +3208,7 @@ enum ClipboardGuard {
         let id = ObjectIdentifier(popover)
         guard closings[id] == nil else { return }
         began(popover)
-        closings[id] = NotificationCenter.default.addObserver(forName: NSPopover.didCloseNotification, object: popover, queue: .main) { _ in
+        closings[id] = NotificationCenter.default.watch(forName: NSPopover.didCloseNotification, object: popover, queue: .main) { _ in
             MainActor.assumeIsolated {
                 if let token = closings.removeValue(forKey: id) { NotificationCenter.default.removeObserver(token) }
                 guard let start = starts.removeValue(forKey: id) else { return }

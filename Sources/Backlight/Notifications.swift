@@ -24,7 +24,7 @@ enum WebNotifications {
 
     static func attach(to config: WKWebViewConfiguration) {
         let known = (try? JSONSerialization.data(withJSONObject: Permissions.shared.notifications)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-        config.userContentController.addUserScript(WKUserScript(source: script.replacingOccurrences(of: "__KNOWN__", with: known),
+        config.userContentController.addOwn(WKUserScript(source: script.replacingOccurrences(of: "__KNOWN__", with: known),
                                                                 injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
         config.userContentController.addScriptMessageHandler(Handler.shared, contentWorld: .page, name: handlerName)
     }

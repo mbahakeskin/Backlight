@@ -28,7 +28,7 @@ final class LinkPreview: NSObject, WKScriptMessageHandler {
 
     static func attach(to config: WKWebViewConfiguration) {
         guard enabled else { return }
-        config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: world))
+        config.userContentController.addOwn(WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: world))
         config.userContentController.add(shared, contentWorld: world, name: name)
     }
 
@@ -115,7 +115,7 @@ final class LinkPreview: NSObject, WKScriptMessageHandler {
         panel = made
         web = preview
         // ⌘ let go anywhere, or ten seconds of it: gone.
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+        monitor = NSEvent.watchLocal(matching: .flagsChanged) { [weak self] event in
             if !event.modifierFlags.contains(.command) { MainActor.assumeIsolated { self?.close() } }
             return event
         }
@@ -128,7 +128,7 @@ final class LinkPreview: NSObject, WKScriptMessageHandler {
     func close() {
         lasts?.cancel()
         lasts = nil
-        if let monitor { NSEvent.removeMonitor(monitor) }
+        if let monitor { Hooks.unmonitor(monitor) }
         monitor = nil
         web?.stopLoading()
         web = nil

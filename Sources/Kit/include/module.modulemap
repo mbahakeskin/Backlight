@@ -1,0 +1,5 @@
+module BacklightKit {
+    header "BacklightKit.h"
+    header "Catch.h"
+    export *
+}

@@ -73,14 +73,14 @@ final class WheelGlide: NSObject {
             // In step with the screen; a window on none, as a hidden probe's,
             // is stepped by a timer instead.
             if view.window?.occlusionState.contains(.visible) == true {
-                let link = view.displayLink(target: self, selector: #selector(frame))
+                let link = view.keptLink(target: self, selector: #selector(frame))
                 link.add(to: .main, forMode: .common)
                 self.link = link
             } else {
                 let timer = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] _ in
                     MainActor.assumeIsolated { self?.frame() }
                 }
-                RunLoop.main.add(timer, forMode: .common)
+                RunLoop.main.add(Hooks.keep(timer), forMode: .common)
                 self.timer = timer
             }
             frame()

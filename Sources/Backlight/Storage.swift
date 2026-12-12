@@ -45,7 +45,7 @@ enum DiskUse {
     /// A little after launch, then every hour.
     static func start() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 15) { MainActor.assumeIsolated { enforce() } }
-        timer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { _ in
+        timer = Timer.kept(withTimeInterval: 3600, repeats: true) { _ in
             MainActor.assumeIsolated { enforce() }
         }
     }

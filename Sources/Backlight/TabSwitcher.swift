@@ -31,7 +31,7 @@ final class TabSwitcher {
             view.autoresizingMask = [.width, .height]
             window.root.addSubview(view, positioned: .above, relativeTo: nil)
             host = view
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { [weak self] event in
+            monitor = NSEvent.watchLocal(matching: [.flagsChanged, .keyDown]) { [weak self] event in
                 guard let self else { return event }
                 if event.type == .flagsChanged, !event.modifierFlags.contains(.control) { self.finish(go: true); return event }
                 if event.type == .keyDown, event.keyCode == 53 { self.finish(go: false); return nil }
@@ -43,7 +43,7 @@ final class TabSwitcher {
     }
 
     private func finish(go: Bool) {
-        if let monitor { NSEvent.removeMonitor(monitor) }
+        if let monitor { Hooks.unmonitor(monitor) }
         monitor = nil
         host?.removeFromSuperview()
         host = nil

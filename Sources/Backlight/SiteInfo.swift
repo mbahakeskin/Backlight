@@ -44,7 +44,7 @@ extension BrowserWindow {
 /// The lock (or an "i", where the page isn't secure) in the address field.
 struct SiteInfoButton: View {
     let shell: Shell
-    let window: BrowserWindow
+    unowned let window: BrowserWindow
     /// Which side of the button the panel opens on.
     var edge: Edge = .bottom
 
@@ -76,7 +76,7 @@ struct SiteInfoButton: View {
 
 struct SiteInfoView: View {
     let tab: Tab
-    let window: BrowserWindow
+    unowned let window: BrowserWindow
     let close: () -> Void
 
     // `@State` is a macro in the macOS 27 SDK whose plugin ships only with

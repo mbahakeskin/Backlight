@@ -18,6 +18,7 @@ import WebKit
 enum Favicons {
     /// Kept icons, the most recently used last.
     private static var cache: [URL: NSImage] = [:]
+    static func forget() { cache = [:] }
     private static var used: [URL] = []
     private static let limit = 512
     private nonisolated static let session = URLSession(configuration: .ephemeral)

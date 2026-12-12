@@ -133,10 +133,11 @@ extension View {
 
     /// A tab that can be picked up and carried to another place in the sidebar.
     func carriedTab(_ tab: Tab, in window: BrowserWindow) -> some View {
+        // Unowned: these closures live in the window's own view graph, and a strong one kept every closed window.
         simultaneousGesture(
             DragGesture(minimumDistance: 6, coordinateSpace: .named(TabDragModel.space))
-                .onChanged { window.shell.drag.update(tab, to: $0.location, from: $0.startLocation, in: window) }
-                .onEnded { _ in window.shell.drag.finish(tab, in: window) }
+                .onChanged { [unowned window] in window.shell.drag.update(tab, to: $0.location, from: $0.startLocation, in: window) }
+                .onEnded { [unowned window] _ in window.shell.drag.finish(tab, in: window) }
         )
     }
 }

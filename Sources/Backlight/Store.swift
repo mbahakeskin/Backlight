@@ -15,6 +15,8 @@ enum Store {
     }
 
     nonisolated static func write<T: Encodable>(_ value: T, to name: String) {
+        // After an update has passed everything on, what this core holds is old (Handover).
+        guard !Retired.now else { return }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         do {
@@ -46,7 +48,7 @@ enum Store {
         func flush() {
             pending?.cancel()
             pending = nil
-            action()
+            if !Retired.now { action() }
         }
     }
 }

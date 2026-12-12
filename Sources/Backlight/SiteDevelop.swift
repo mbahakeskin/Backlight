@@ -107,7 +107,7 @@ final class SiteDevelop {
         })();
         """
         let script = WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
-        controller.addUserScript(script)
+        controller.addOwn(script)
         tab.scriptTruth = (script, controller)
     }
 

@@ -37,7 +37,7 @@ enum TouchEmulation {
         }
         if tab.touch {
             let script = WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
-            controller.addUserScript(script)
+            controller.addOwn(script)
             tab.touchScript = script
             web.evaluateJavaScript(source, in: nil, in: .page) { _ in }
         } else {

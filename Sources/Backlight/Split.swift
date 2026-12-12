@@ -79,6 +79,8 @@ extension BrowserWindow {
         web.isHidden = false
         if web.superview !== pageView { pageView.addSubview(web) }
         tab.lastSeen = Date()
+        // In sight again: a video that left by itself comes back to its page.
+        PiP.bringBack(tab)
         if splitDivider == nil {
             let divider = SplitDivider()
             divider.dragged = { [weak self] ratio in
@@ -93,7 +95,7 @@ extension BrowserWindow {
             splitFocus = focus
         }
         // A click in the half without the keyboard gives it the keyboard.
-        splitMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+        splitMonitor = NSEvent.watchLocal(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             MainActor.assumeIsolated {
                 if let self, event.window === self.window, let partner = self.shell.partner, let web = partner.webView, web.window != nil,
                    web.bounds.contains(web.convert(event.locationInWindow, from: nil)) {
@@ -119,7 +121,7 @@ extension BrowserWindow {
         guard let split = shell.split else { return }
         let gone = shell.selected.map { split.other(than: $0) } ?? split.second
         shell.split = nil
-        if let monitor = splitMonitor { NSEvent.removeMonitor(monitor) }
+        if let monitor = splitMonitor { Hooks.unmonitor(monitor) }
         splitMonitor = nil
         splitDivider?.removeFromSuperview()
         splitFocus?.removeFromSuperview()

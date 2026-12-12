@@ -42,6 +42,8 @@ nonisolated enum TranslateEngine: String, Sendable {
 enum Translate {
     private static let world = WKContentWorld.world(name: "BacklightTranslate")
     private static var busy = Set<UUID>()
+    /// A translation is being made somewhere.
+    static var working: Bool { !busy.isEmpty }
     /// Bumped each time a tab's translation is undone, so one still being made notices and stops.
     private static var epochs: [UUID: Int] = [:]
     private static var jobs: [UUID: Task<Void, Never>] = [:]
@@ -403,7 +405,7 @@ nonisolated enum OnlineTranslate {
 /// The button in the address field: lit while the page is translated.
 struct TranslateButton: View {
     let tab: Tab?
-    let window: BrowserWindow
+    unowned let window: BrowserWindow
 
     var body: some View {
         if let tab, let url = tab.url, ["http", "https"].contains(url.scheme ?? "") {

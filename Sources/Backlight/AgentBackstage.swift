@@ -68,6 +68,13 @@ enum AgentBackstage {
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: panel)
     }
 
+    /// For an update (Handover): every page out of the panel, and the panel gone.
+    static func retire() {
+        for view in panel?.contentView?.subviews ?? [] { view.removeFromSuperview() }
+        panel?.orderOut(nil)
+        panel = nil
+    }
+
     /// Whether the page is hung here.
     static func holds(_ web: WKWebView) -> Bool { panel != nil && web.window === panel }
 
@@ -99,9 +106,9 @@ enum AgentBackstage {
         guard watching.isEmpty else { return }
         let repark: @Sendable (Notification) -> Void = { _ in MainActor.assumeIsolated { reparkIfSeen() } }
         watching = [
-            NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main, using: repark),
-            NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: repark),
-            NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: panel, queue: .main, using: repark),
+            NotificationCenter.default.watch(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main, using: repark),
+            NSWorkspace.shared.notificationCenter.watch(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: repark),
+            NotificationCenter.default.watch(forName: NSWindow.didMoveNotification, object: panel, queue: .main, using: repark),
         ]
     }
 

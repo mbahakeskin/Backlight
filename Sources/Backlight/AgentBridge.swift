@@ -31,7 +31,7 @@ enum AgentBridge {
                     "protocolVersion": known.contains(asked) ? asked : "2025-06-18",
                     "capabilities": ["tools": [String: Any]()],
                     "serverInfo": ["name": "backlight", "title": "Backlight",
-                                   "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"],
+                                   "version": Running.version],
                     "instructions": AgentTools.instructions,
                 ])
             case "ping":

@@ -1,5 +1,4 @@
 import AppKit
-import Catch
 import Observation
 import WebKit
 
@@ -63,13 +62,27 @@ enum Sleep {
 
     // MARK: - watching the clock and the memory
 
+    /// Which tab a script opened which from, by id, for an update to pass on (Handover).
+    static func popups() -> [[String: String]] {
+        (scriptOpened.keyEnumerator().allObjects as? [Tab] ?? []).compactMap { child in
+            scriptOpened.object(forKey: child).map { ["child": child.id.uuidString, "opener": $0.id.uuidString] }
+        }
+    }
+
+    static func take(popups: [[String: String]]) {
+        let tabs = Dictionary(Windows.all.flatMap { $0.shell.allTabs }.map { ($0.id.uuidString, $0) }, uniquingKeysWith: { a, _ in a })
+        for pair in popups {
+            if let child = tabs[pair["child"] ?? ""], let opener = tabs[pair["opener"] ?? ""] { noteScriptWindow(child, opener: opener) }
+        }
+    }
+
     private static var timer: Timer?
     private static var pressure: DispatchSourceMemoryPressure?
 
     /// Started once, at launch.
     static func start() {
         let every: TimeInterval = min(300, (unloadAfter ?? 1200) / 4, (Archive.after ?? 1200) / 4)
-        timer = Timer.scheduledTimer(withTimeInterval: every, repeats: true) { _ in
+        timer = Timer.kept(withTimeInterval: every, repeats: true) { _ in
             MainActor.assumeIsolated {
                 archiveIdle()
                 if let after = unloadAfter { unloadIdle(olderThan: after) }
@@ -87,6 +100,7 @@ enum Sleep {
             MainActor.assumeIsolated { Trail.noteCounted("mac.memory_critical"); unloadIdle(olderThan: 60) }
         }
         source.resume()
+        Hooks.keep(source)
         pressure = source
         // Nothing plays by itself when the Mac wakes: WebKit stops every page's media as the Mac goes to sleep and plays
         // again on waking whatever it stopped, so a video left playing in a tab out of sight sounded at the lock screen
@@ -95,7 +109,7 @@ enum Sleep {
         // asleep with the Mac awake goes on playing, as music should.
         let center = NSWorkspace.shared.notificationCenter
         for (name, waking) in [(NSWorkspace.willSleepNotification, false), (NSWorkspace.didWakeNotification, true)] {
-            center.addObserver(forName: name, object: nil, queue: .main) { _ in
+            center.watch(forName: name, object: nil, queue: .main) { _ in
                 MainActor.assumeIsolated { hush(waking: waking) }
             }
         }
@@ -274,7 +288,7 @@ enum Freeze {
                 guard wake(view, for: name) else { return fail(b) }
                 run(view, name, completion: b) { original(view, selector, a, b) }
             }
-            method_setImplementation(found, imp_implementationWithBlock(wrapper))
+            Hooks.replace(found, with: wrapper)
         }
         for name in ["evaluateJavaScript:inFrame:inContentWorld:completionHandler:", "_evaluateJavaScript:inFrame:inContentWorld:completionHandler:"] {
             guard let (found, selector) = method(name) else { continue }
@@ -283,7 +297,7 @@ enum Freeze {
                 guard wake(view, for: name) else { return fail(d) }
                 run(view, name, completion: d) { original(view, selector, a, b, c, d) }
             }
-            method_setImplementation(found, imp_implementationWithBlock(wrapper))
+            Hooks.replace(found, with: wrapper)
         }
         for name in ["callAsyncJavaScript:arguments:inFrame:inContentWorld:completionHandler:",
                      "_callAsyncJavaScript:arguments:inFrame:inContentWorld:completionHandler:",
@@ -294,7 +308,7 @@ enum Freeze {
                 guard wake(view, for: name) else { return fail(e) }
                 run(view, name, completion: e) { original(view, selector, a, b, c, d, e) }
             }
-            method_setImplementation(found, imp_implementationWithBlock(wrapper))
+            Hooks.replace(found, with: wrapper)
         }
         for name in ["_evaluateJavaScript:withSourceURL:inFrame:inContentWorld:withUserGesture:completionHandler:",
                      "_callAsyncJavaScript:arguments:inFrame:inContentWorld:withUserGesture:completionHandler:"] {
@@ -304,7 +318,7 @@ enum Freeze {
                 guard wake(view, for: name) else { return fail(e) }
                 run(view, name, completion: e) { original(view, selector, a, b, c, d, flag, e) }
             }
-            method_setImplementation(found, imp_implementationWithBlock(wrapper))
+            Hooks.replace(found, with: wrapper)
         }
     }
 

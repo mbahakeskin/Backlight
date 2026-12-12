@@ -74,7 +74,7 @@ final class MediaDownload: NSObject, WKScriptMessageHandler {
         // What the page loads is watched only on the listed sites.
         tab.sniff(covers(url))
         guard covers(url) else { return }
-        controller.addUserScript(WKUserScript(source: MediaDownload.script, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: MediaDownload.world))
+        controller.addOwn(WKUserScript(source: MediaDownload.script, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: MediaDownload.world))
     }
 
     /// The list changed: every tab's next page, and the page each shows now.

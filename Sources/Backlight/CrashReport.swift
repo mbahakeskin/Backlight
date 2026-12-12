@@ -211,7 +211,7 @@ enum CrashReport {
         request.httpMethod = "POST"
         request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Backlight/\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] ?? "")", forHTTPHeaderField: "User-Agent")
+        request.setValue("Backlight/\(Running.version)", forHTTPHeaderField: "User-Agent")
         URLSession(configuration: configuration).dataTask(with: request) { _, response, error in
             let sent = error == nil && (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } == true
             DispatchQueue.main.async {

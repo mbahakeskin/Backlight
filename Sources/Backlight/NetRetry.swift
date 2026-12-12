@@ -78,6 +78,7 @@ enum NetRetry {
     private static func start() {
         guard monitor == nil else { return }
         let watch = NWPathMonitor()
+        Hooks.onRetire { watch.cancel() }
         watch.pathUpdateHandler = { path in
             let up = path.status == .satisfied
             DispatchQueue.main.async {

@@ -257,6 +257,17 @@ final class AgentAccess {
 
     func resume() { stopped = false }
 
+    /// For an update (Handover): what the person said stands, the listening ends.
+    /// A call is under way somewhere.
+    var working: Bool { calls.values.contains { $0 > 0 } }
+
+    func retire() -> Bool {
+        stop(listening: true)
+        return stopped
+    }
+
+    func takeOver(stopped: Bool) { self.stopped = stopped }
+
     // MARK: - connections
 
     @ObservationIgnored private var connections: [ObjectIdentifier: String] = [:]
@@ -702,6 +713,8 @@ nonisolated final class AgentConnection: @unchecked Sendable {
 nonisolated final class AgentListener: @unchecked Sendable {
     private let fd: Int32
     private let path: String
+    private let lock: NSLock
+    nonisolated(unsafe) private var open = Set<Int32>()
 
     init?(path: String, received: @escaping @Sendable (Data, AgentConnection) -> Void, closed: @escaping @Sendable (AgentConnection) -> Void) {
         guard var address = AgentWire.address(path) else { return nil }
@@ -717,7 +730,9 @@ nonisolated final class AgentListener: @unchecked Sendable {
         }
         self.fd = fd
         self.path = path
-        Thread.detachNewThread {
+        let lock = NSLock()
+        self.lock = lock
+        Thread.detachNewThread { [weak self] in
             while true {
                 let client = accept(fd, nil, nil)
                 guard client >= 0 else { return }
@@ -730,17 +745,27 @@ nonisolated final class AgentListener: @unchecked Sendable {
                 setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
                 AgentWire.widen(client)
                 let connection = AgentConnection(fd: client)
-                Thread.detachNewThread {
+                lock.lock()
+                self?.open.insert(client)
+                lock.unlock()
+                Thread.detachNewThread { [weak self] in
                     var pending = Data()
                     while let line = AgentWire.line(from: client, pending: &pending) { received(line, connection) }
                     closed(connection)
+                    lock.lock()
+                    self?.open.remove(client)
                     Darwin.close(client)
+                    lock.unlock()
                 }
             }
         }
     }
 
     func close() {
+        // The ones connected, too: shut, their reads end and the bridge connects again at its next call.
+        lock.lock()
+        for client in open { shutdown(client, SHUT_RDWR) }
+        lock.unlock()
         Darwin.close(fd)
         unlink(path)
     }
@@ -762,7 +787,7 @@ enum Headless {
     static func start() {
         guard on else { return }
         NSApp.setActivationPolicy(.accessory)
-        timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { _ in
+        timer = Timer.kept(withTimeInterval: 300, repeats: true) { _ in
             MainActor.assumeIsolated { idleQuit() }
         }
         timer?.tolerance = 60

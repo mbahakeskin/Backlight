@@ -23,6 +23,18 @@ nonisolated enum Trail {
     static var file: URL { Store.folder.appendingPathComponent("trail.jsonl") }
     static var previous: URL { Store.folder.appendingPathComponent("trail.previous.jsonl") }
 
+    /// An update's new core goes on writing the same run's lines.
+    @MainActor static func resume() {
+        handle = try? FileHandle(forWritingTo: file)
+        _ = try? handle?.seekToEnd()
+        started = Date(timeIntervalSince1970: (try? String(contentsOf: file, encoding: .utf8).split(separator: "\n").first)
+            .flatMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any] }.flatMap { $0["launched"] as? Double } ?? Date().timeIntervalSince1970)
+        lines = 1
+        watchTheMac()
+        catchReportedExceptions()
+        note("update.handover", ["build": Running.build])
+    }
+
     @MainActor static func start() {
         let manager = FileManager.default
         try? manager.createDirectory(at: Store.folder, withIntermediateDirectories: true)
@@ -30,13 +42,13 @@ nonisolated enum Trail {
         try? manager.moveItem(at: file, to: previous)
         started = Date()
         let defaults = UserDefaults.standard
-        let info = Bundle.main.infoDictionary
+        let info = Running.info
         let head: [String: Any] = [
             "pid": Int(getpid()),
             // Kept on this Mac: only the time from it to the crash goes in a report.
             "launched": Date().timeIntervalSince1970,
-            "version": info?["CFBundleShortVersionString"] ?? "",
-            "build": info?["CFBundleVersion"] ?? "",
+            "version": info["CFBundleShortVersionString"] ?? "",
+            "build": info["CFBundleVersion"] ?? "",
             // The settings that change how tabs and pages are handled.
             "settings": [
                 "freeze": Freeze.enabled,
@@ -60,6 +72,7 @@ nonisolated enum Trail {
 
     /// One thing that happened. `what` is a fixed word from the code; `extra` holds numbers or other fixed words.
     static func note(_ what: String, _ extra: [String: Any] = [:]) {
+        guard !Retired.now else { return }
         var event: [String: Any] = ["t": tenths(Date().timeIntervalSince(started)), "e": what]
         if let memory = footprint() { event["mb"] = memory }
         for (key, value) in extra { event[key] = value }
@@ -135,16 +148,16 @@ nonisolated enum Trail {
 
     @MainActor private static func watchTheMac() {
         let workspace = NSWorkspace.shared.notificationCenter
-        workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in note("mac.sleep") }
-        workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in note("mac.wake") }
-        workspace.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { _ in note("mac.desktop") }
+        workspace.watch(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in note("mac.sleep") }
+        workspace.watch(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in note("mac.wake") }
+        workspace.watch(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { _ in note("mac.desktop") }
         let center = NotificationCenter.default
-        center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in note("app.front") }
-        center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in note("app.back") }
-        center.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
+        center.watch(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in note("app.front") }
+        center.watch(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in note("app.back") }
+        center.watch(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
             note("mac.screens", ["screens": NSScreen.screens.count])
         }
-        center.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: nil) { _ in
+        center.watch(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: nil) { _ in
             note("mac.thermal", ["state": ProcessInfo.processInfo.thermalState.rawValue])
         }
     }
@@ -162,6 +175,6 @@ nonisolated enum Trail {
             note("exception.reported", ["name": scrub(exception.name.rawValue), "reason": scrub(exception.reason ?? "")])
             original(app, selector, exception)
         }
-        method_setImplementation(method, imp_implementationWithBlock(wrapper))
+        Hooks.replace(method, with: wrapper)
     }
 }

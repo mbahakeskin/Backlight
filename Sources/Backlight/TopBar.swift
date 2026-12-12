@@ -6,7 +6,7 @@ import WebKit
 /// side of the notch.
 struct TopBarView: View {
     let shell: Shell
-    let window: BrowserWindow
+    unowned let window: BrowserWindow
     private var _text = State(initialValue: "")
     private var text: String {
         get { _text.wrappedValue }
@@ -134,7 +134,7 @@ struct TopBarView: View {
 /// extensions, downloads, the bookmark.
 struct SiteTools: View {
     let shell: Shell
-    let window: BrowserWindow
+    unowned let window: BrowserWindow
     /// Which side of its button the downloads open on.
     var downloadsEdge: Edge = .bottom
     /// The extensions' buttons here; in the sidebar they are left to the
@@ -184,7 +184,7 @@ struct SiteTools: View {
 /// as it is, and every site's pages as they are made, until brought back.
 struct DuskButton: View {
     let tab: Tab
-    let window: BrowserWindow
+    unowned let window: BrowserWindow
 
     var body: some View {
         let paused = Dusk.shared.paused
@@ -213,7 +213,7 @@ struct DuskButton: View {
 /// brings the field up over the page with the whole address.
 struct SiteField: View {
     let shell: Shell
-    let window: BrowserWindow
+    unowned let window: BrowserWindow
 
     private var tab: Tab? { shell.selected }
 
@@ -248,7 +248,7 @@ struct SiteField: View {
 /// title bar it does not always bring down. Close, the one that can't be used
 /// in full screen, and leave full screen.
 struct FullScreenLights: View {
-    let window: BrowserWindow
+    unowned let window: BrowserWindow
     private var _hovering = State(initialValue: false)
     private var hovering: Bool {
         get { _hovering.wrappedValue }
@@ -287,7 +287,7 @@ struct FullScreenLights: View {
 /// been downloaded, as in Safari.
 struct DownloadsButton: View {
     let shell: Shell
-    let window: BrowserWindow
+    unowned let window: BrowserWindow
     var edge: Edge = .bottom
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 

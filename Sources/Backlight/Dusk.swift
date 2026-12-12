@@ -239,7 +239,7 @@ final class Dusk {
         guard Dusk.available, let controller = tab.webView?.configuration.userContentController else { return }
         controller.removeUserScripts(in: Dusk.world)
         guard let source = script(for: Dusk.host(of: url)) else { return }
-        controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Dusk.world))
+        controller.addOwn(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Dusk.world))
     }
 
     /// The darkening as it now stands, into every tab's next page and the

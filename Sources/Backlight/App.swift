@@ -1,7 +1,20 @@
 import AppKit
+@_exported import BacklightKit
 
-@main
+/// The core's way in, called by the shell at launch with nothing, and by the core before this one with what it hands
+/// over (Handover.swift).
+@_cdecl("backlight_core_start")
+public func backlightCoreStart(_ carried: NSMutableDictionary?) {
+    MainActor.assumeIsolated {
+        _ = Running.info
+        if let carried { Handover.take(carried) } else { Main.main() }
+    }
+}
+
 enum Main {
+    /// NSApplication only holds its delegate weakly.
+    static var delegate: AppDelegate?
+
     static func main() {
         // Started by the agent, to talk to the browser that is running (AgentBridge).
         if CommandLine.arguments.contains("--mcp") { AgentBridge.run() }
@@ -19,9 +32,10 @@ enum Main {
                                                   "WebAutomaticDashSubstitutionEnabled": false])
         let app = NSApplication.shared
         let delegate = AppDelegate()
+        Main.delegate = delegate
         app.delegate = delegate
         app.setActivationPolicy(.regular)
-        withExtendedLifetime(delegate) { app.run() }
+        app.run()
     }
 }
 
@@ -72,6 +86,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private var ready = false
     private var waiting: [URL] = []
+
+    /// Launched already, by the core before this one (Handover).
+    func takenOver() { ready = true }
 
     private func extensionsLoaded() {
         ready = true

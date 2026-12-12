@@ -80,7 +80,7 @@ enum Session {
         pending = nil
         // Nothing to write before the last session is back (quitting while
         // the extensions load): it would be written over with nothing.
-        guard restored else { return }
+        guard restored, !Retired.now else { return }
         // Front to back as AppKit orders them; restored back to front, so the
         // front one ends up in front again.
         let ordered = NSApp.orderedWindows.compactMap { $0.windowController as? BrowserWindow }
@@ -226,6 +226,9 @@ enum Session {
 
     /// Set once the session has been read, so nothing overwrites it before then.
     private(set) static var restored = false
+
+    /// Everything is up already, passed on by the core before (Handover): changes are written from now.
+    static func takenOver() { restored = true }
 
     /// Opens the windows saved last time; false when there were none.
     @discardableResult

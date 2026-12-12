@@ -122,7 +122,7 @@ final class PageFinder: NSObject {
 /// The field, on glass.
 struct FindBarView: View {
     let state: FindState
-    let window: BrowserWindow
+    unowned let window: BrowserWindow
     @FocusState private var focused: Bool
 
     var body: some View {

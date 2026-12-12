@@ -22,16 +22,8 @@ final class SpaceAnchor: NSObject, NSWindowDelegate {
     /// The anchor's window: plain, but a request for full screen made to it by the person (⌃⌘F or the menu while it is
     /// the key window, which macOS makes it on its desktop at times) is the browser's to take. Taken by the anchor
     /// itself, it left full screen alone, and if that was on the way in, the browser's window was left half way.
-    final class Window: NSWindow {
-        var asked: (() -> Void)?
-        /// Over the whole screen, the menu bar's row too, until macOS takes it into full screen (where it is kept below
-        /// the notch whatever it asks): what stands in it for the browser's window there while macOS makes the desktop
-        /// (half a second) covered the window's top row too; kept below that row, the row went black (recorded).
-        override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
-        override func toggleFullScreen(_ sender: Any?) {
-            if sender != nil, let asked { asked() } else { super.toggleFullScreen(sender) }
-        }
-    }
+    /// Its class is the shell's (BLAnchorWindow): the window outlives a core.
+    typealias Window = BLAnchorWindow
 
     private let window: Window
     /// Its window, for what stands over its content for a moment (BrowserWindow.handOver).
@@ -46,6 +38,24 @@ final class SpaceAnchor: NSObject, NSWindowDelegate {
     /// It left full screen without being asked (from Mission Control, say).
     var onLeftByItself: (() -> Void)?
     private var leaving = false
+
+    /// The anchor already standing, when a core takes over (Handover); its picture of the browser's window is put
+    /// back by `mirror`.
+    init(adopting window: Window) {
+        self.window = window
+        super.init()
+        window.delegate = self
+    }
+
+    /// Let go of, the window left as it is for the next core: its picture of the browser's window taken out.
+    func release() {
+        window.delegate = nil
+        window.asked = nil
+        host?.removeFromSuperlayer()
+        host = nil
+        mirrored = nil
+        wait = nil
+    }
 
     init(over frame: NSRect) {
         window = Window(contentRect: frame, styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)

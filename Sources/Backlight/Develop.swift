@@ -69,6 +69,8 @@ enum Develop {
 
     private static var imageRules: WKContentRuleList?
     private static var leanRules: WKContentRuleList?
+    /// The block lists made here: an extension's are on the same controllers, and only these are taken off.
+    static var ownRules: [WKContentRuleList]? { [imageRules, leanRules].compactMap { $0 } }
 
     /// For pages read in the background (`read_pages`): their pictures, video
     /// and fonts aren't loaded, which is most of what a page weighs.

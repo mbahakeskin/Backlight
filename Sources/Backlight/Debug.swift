@@ -142,7 +142,7 @@ final class Debug {
     /// At launch, when logging is on.
     static func start() {
         guard enabled else { return }
-        log("app", "Backlight \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "") started; location services \(CLLocationStatus.describe())")
+        log("app", "Backlight \(Running.build) started; location services \(CLLocationStatus.describe())")
         Receiver.shared.start()
     }
 
@@ -195,7 +195,7 @@ final class Debug {
     /// Adds the page script and its handler to a configuration, if logging is on.
     static func attach(to config: WKWebViewConfiguration) {
         guard enabled else { return }
-        config.userContentController.addUserScript(pageScript)
+        config.userContentController.addOwn(pageScript)
         config.userContentController.add(Handler.shared, contentWorld: .page, name: "backlightDebug")
     }
 
@@ -205,6 +205,11 @@ final class Debug {
     final class Receiver {
         static let shared = Receiver()
         private var listener: NWListener?
+
+        func stop() {
+            listener?.cancel()
+            listener = nil
+        }
 
         func start() {
             guard listener == nil else { return }

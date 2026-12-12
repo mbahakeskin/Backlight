@@ -280,7 +280,7 @@ extension BrowserWindow {
 struct GroupHeader: View {
     let group: TabGroup
     let count: Int
-    let window: BrowserWindow
+    unowned let window: BrowserWindow
     private var _hovering = State(initialValue: false)
     private var hovering: Bool {
         get { _hovering.wrappedValue }

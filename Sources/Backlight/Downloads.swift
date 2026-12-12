@@ -531,6 +531,50 @@ final class Downloads: NSObject, WKDownloadDelegate {
 
     func flush() { saver.flush() }
 
+    // MARK: - an update passing them on (Handover)
+
+    /// Every row as it is, the running ones with WebKit's download, which goes on; this core stops listening to them.
+    func carried() -> [NSDictionary] {
+        flush()
+        let states: [Item.State] = [.running, .paused, .finished, .failed, .cancelled]
+        let carried = items.map { item -> NSDictionary in
+            let d = NSMutableDictionary()
+            d["record"] = try? JSONEncoder().encode(Record(item))
+            d["private"] = item.isPrivate
+            d["state"] = states.firstIndex(of: item.state)
+            d["problem"] = item.problem
+            d["restartOnly"] = item.restartOnly
+            d["web"] = item.web
+            d["request"] = item.request.map { $0 as NSURLRequest }
+            if let download = item.download, item.state == .running {
+                d["download"] = download
+                download.delegate = nil
+            }
+            item.watching = []
+            return d
+        }
+        return carried
+    }
+
+    func take(_ carried: [NSDictionary]) {
+        let states: [Item.State] = [.running, .paused, .finished, .failed, .cancelled]
+        items = carried.compactMap { d in
+            guard let data = d["record"] as? Data, let record = try? JSONDecoder().decode(Record.self, from: data) else { return nil }
+            let item = record.item(private: d["private"] as? Bool ?? false)
+            item.state = (d["state"] as? Int).flatMap { states.indices.contains($0) ? states[$0] : nil } ?? item.state
+            item.problem = d["problem"] as? String
+            item.restartOnly = d["restartOnly"] as? Bool ?? false
+            item.web = d["web"] as? WKWebView
+            item.request = (d["request"] as? NSURLRequest).map { $0 as URLRequest }
+            if let download = d["download"] as? WKDownload {
+                download.delegate = self
+                attach(download, to: item)
+            }
+            return item
+        }
+        Dock.update()
+    }
+
     /// The last hundred finished, with the paused ones (and those with
     /// something to go on from) kept as they are.
     static let kept = 100
@@ -558,8 +602,10 @@ final class Downloads: NSObject, WKDownloadDelegate {
             total = item.total
         }
 
-        var item: Item {
-            let item = Item(id: id, source: source, name: name, isPrivate: false)
+        var item: Item { item(private: false) }
+
+        func item(private isPrivate: Bool) -> Item {
+            let item = Item(id: id, source: source, name: name, isPrivate: isPrivate)
             item.file = file.map { URL(fileURLWithPath: $0) }
             item.date = date
             item.received = received

@@ -214,7 +214,7 @@ enum Geolocation {
     }
 
     static func attach(to config: WKWebViewConfiguration) {
-        config.userContentController.addUserScript(script)
+        config.userContentController.addOwn(script)
         config.userContentController.addScriptMessageHandler(Handler.shared, contentWorld: .page, name: handlerName)
     }
 }

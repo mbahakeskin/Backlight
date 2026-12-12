@@ -62,7 +62,7 @@ enum MediaKeys {
 
     private static func start() {
         guard watching == nil else { return }
-        watching = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
+        watching = NotificationCenter.default.watch(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated {
                 let tabs = waiting.compactMap(\.tab)
                 waiting = []

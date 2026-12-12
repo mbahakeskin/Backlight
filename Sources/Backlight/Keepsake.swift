@@ -217,7 +217,7 @@ extension Tab {
         if let kept = sessionKept {
             let script = Keepsake.sessionScript(origin: kept.origin, items: kept.items)
             let controller = web.configuration.userContentController
-            controller.addUserScript(script)
+            controller.addOwn(script)
             sessionScript = (script, controller)
         }
         innerBack = innerScroll

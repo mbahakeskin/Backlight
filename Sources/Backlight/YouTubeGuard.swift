@@ -27,7 +27,7 @@ final class YouTubeGuard: NSObject, WKScriptMessageHandler {
         guard WKUserContentController.canRemoveScripts, let controller = tab.webView?.configuration.userContentController else { return }
         controller.removeUserScripts(in: Self.world)
         guard let host = url?.host(), SiteDevelop.isYouTube(host), SiteDevelop.chromeAgentOn, !tab.youTubeAsSafari else { return }
-        controller.addUserScript(WKUserScript(source: Self.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Self.world))
+        controller.addOwn(WKUserScript(source: Self.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Self.world))
     }
 
     nonisolated func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {

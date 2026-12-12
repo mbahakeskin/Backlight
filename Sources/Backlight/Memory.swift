@@ -28,13 +28,13 @@ enum Garbage {
         guard timer == nil else { return }
         awaySince = NSApp.isActive ? nil : Date()
         let center = NotificationCenter.default
-        center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
+        center.watch(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { awaySince = Date() }
         }
-        center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+        center.watch(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { awaySince = nil }
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
+        timer = Timer.kept(withTimeInterval: 60, repeats: true) { _ in
             MainActor.assumeIsolated { consider() }
         }
         timer?.tolerance = 30
@@ -73,7 +73,7 @@ nonisolated enum Trim {
     private static let margin: UInt64 = 24 << 20
 
     @MainActor static func start() {
-        NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
+        NotificationCenter.default.watch(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
             Trim.now(because: "the app went to the background")
         }
     }
@@ -130,7 +130,7 @@ enum MemoryCeiling {
 
     private static func schedule() {
         let every: TimeInterval = AgentAccess.shared.held.isEmpty ? 15 : 4
-        timer = Timer.scheduledTimer(withTimeInterval: every, repeats: false) { _ in
+        timer = Timer.kept(withTimeInterval: every, repeats: false) { _ in
             MainActor.assumeIsolated { look() }
         }
         timer?.tolerance = every / 3
@@ -235,10 +235,10 @@ nonisolated enum Watchdog {
 
     @MainActor static func start() {
         let center = NotificationCenter.default
-        center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+        center.watch(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             queue.async { run(true) }
         }
-        center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
+        center.watch(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
             queue.async { run(false) }
         }
         if NSApp.isActive { queue.async { run(true) } }
@@ -254,6 +254,7 @@ nonisolated enum Watchdog {
         source.schedule(deadline: .now() + 0.5, repeating: 0.5, leeway: .milliseconds(100))
         source.setEventHandler { tick() }
         source.resume()
+        Hooks.keep(source)
         timer = source
     }
 

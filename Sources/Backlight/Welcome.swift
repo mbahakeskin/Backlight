@@ -144,6 +144,8 @@ struct BacklightGround: View {
     }
 
     @MainActor private static var images: [String: NSImage] = [:]
+    /// Each a window's worth of pixels (13 MB at 1280×820): a retired core lets them go (Handover).
+    @MainActor static func forget() { images = [:] }
     @MainActor static func image(_ pattern: WelcomePattern, _ part: WelcomePart, canvas: CGSize, lit: Bool, dark: Bool) -> NSImage {
         let key = "\(pattern.rawValue) \(part.rawValue) \(Int(canvas.width))x\(Int(canvas.height)) \(lit) \(dark)"
         if let made = images[key] { return made }

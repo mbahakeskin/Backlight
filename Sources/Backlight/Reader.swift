@@ -503,7 +503,7 @@ final class ReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
         controls.safeAreaRegions = []
         addSubview(controls, positioned: .above, relativeTo: web)
         web.loadHTMLString(ReaderPage.html(article, prefs: .shared), baseURL: article.url)
-        watching = NotificationCenter.default.addObserver(forName: ReaderPrefs.changed, object: nil, queue: .main) { [weak self] _ in
+        watching = NotificationCenter.default.watch(forName: ReaderPrefs.changed, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.apply() }
         }
     }

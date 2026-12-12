@@ -112,7 +112,7 @@ final class PageFullScreen: NSObject {
                 MainActor.assumeIsolated { shared.measure(for: controller) }
                 original(controller, enter, handler)
             }
-            method_setImplementation(method, imp_implementationWithBlock(wrapper))
+            Hooks.replace(method, with: wrapper)
         }
 
         // Coming out begins here, as the page asks (the delegate hears of it a moment later): keys held from now.
@@ -123,7 +123,7 @@ final class PageFullScreen: NSObject {
                 MainActor.assumeIsolated { shared.transitioning = true }
                 original(controller, exit, handler)
             }
-            method_setImplementation(method, imp_implementationWithBlock(wrapper))
+            Hooks.replace(method, with: wrapper)
         }
 
         typealias Replace = @convention(c) (AnyObject, Selector, AnyObject?, AnyObject?) -> Void
@@ -136,7 +136,7 @@ final class PageFullScreen: NSObject {
                     MainActor.assumeIsolated { shared.placeholderShown(view, by: controller) }
                 }
             }
-            method_setImplementation(method, imp_implementationWithBlock(wrapper))
+            Hooks.replace(method, with: wrapper)
         }
 
         typealias Began = @convention(c) (AnyObject, Selector, CGRect, CGRect, UnsafeMutableRawPointer?) -> Void
@@ -187,7 +187,7 @@ final class PageFullScreen: NSObject {
                 original(controller, began, begun ? to : from, to, handler)
                 if begun { setInitialFrame(controller, from) }
             }
-            method_setImplementation(method, imp_implementationWithBlock(wrapper))
+            Hooks.replace(method, with: wrapper)
         }
 
         // The page's view back in Backlight's window: covered there at once (its picture, the video live in it), and
@@ -209,7 +209,7 @@ final class PageFullScreen: NSObject {
                     shared.landExitLead()
                 }
             }
-            method_setImplementation(method, imp_implementationWithBlock(wrapper))
+            Hooks.replace(method, with: wrapper)
         }
 
         typealias Finish = @convention(c) (AnyObject, Selector) -> Void
@@ -235,7 +235,7 @@ final class PageFullScreen: NSObject {
                     shared.landExitLead()
                 }
             }
-            method_setImplementation(method, imp_implementationWithBlock(wrapper))
+            Hooks.replace(method, with: wrapper)
         }
 
         typealias Mode = @convention(c) (AnyObject, Selector, AnyObject?) -> Void
@@ -251,7 +251,13 @@ final class PageFullScreen: NSObject {
                 }
                 if !taken { appKit(window, selector, sender) }
             }
-            class_addMethod(windowClass, selector, imp_implementationWithBlock(wrapper), method_getTypeEncoding(inherited))
+            // Replace, not add: a core before this one (Handover) added it, and left it as the class it came from had it.
+            class_replaceMethod(windowClass, selector, imp_implementationWithBlock(wrapper), method_getTypeEncoding(inherited))
+            // A method added can't be taken away: left as the class it came from had it.
+            nonisolated(unsafe) let added = (windowClass as AnyClass, inherited)
+            Hooks.onRetire {
+                if let own = class_getInstanceMethod(added.0, selector) { method_setImplementation(own, method_getImplementation(added.1)) }
+            }
         }
     }
 
@@ -275,7 +281,7 @@ final class PageFullScreen: NSObject {
     private var stateWatch: NSKeyValueObservation?
 
     private static func installHold() {
-        _ = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { event in
+        _ = NSEvent.watchLocal(matching: [.keyDown, .keyUp]) { event in
             let kept = MainActor.assumeIsolated { () -> Bool in
                 let shared = PageFullScreen.shared
                 guard shared.transitioning, !event.modifierFlags.contains(.command),
@@ -350,7 +356,7 @@ final class PageFullScreen: NSObject {
     private var globeFHeld = false
 
     private static func installGlobeF() {
-        _ = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { event in
+        _ = NSEvent.watchLocal(matching: [.keyDown, .keyUp, .flagsChanged]) { event in
             if Debug.enabled, event.keyCode == 3 || event.keyCode == 63 {
                 let kind = event.type == .keyDown ? "down" : event.type == .keyUp ? "up" : "flags"
                 let window = event.window.map { String(describing: type(of: $0)) } ?? "none"
@@ -1062,9 +1068,9 @@ final class PageFullScreen: NSObject {
             }
         }
         observers = [
-            NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main, using: rekey),
-            NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main, using: leave),
-            NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: leave),
+            NotificationCenter.default.watch(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main, using: rekey),
+            NotificationCenter.default.watch(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main, using: leave),
+            NSWorkspace.shared.notificationCenter.watch(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: leave),
         ]
     }
 
@@ -1120,7 +1126,7 @@ final class LiveVideo: NSObject {
         CATransaction.commit()
         // The screen's frames, not the view's: a view's display link stopped once its window went into full screen
         // (the anchor's), and the video stood at its old size in a box grown around it (recorded).
-        let link = (view.window?.screen ?? NSScreen.main)?.displayLink(target: self, selector: #selector(tick)) ?? view.displayLink(target: self, selector: #selector(tick))
+        let link = (view.window?.screen ?? NSScreen.main)?.keptLink(target: self, selector: #selector(tick)) ?? view.keptLink(target: self, selector: #selector(tick))
         link.add(to: .main, forMode: .common)
         self.link = link
         tick()
@@ -1284,7 +1290,7 @@ final class Lead: NSObject {
         CATransaction.commit()
         live = LiveVideo(web, inLayer: stage, linkedTo: content)
         window.orderFrontRegardless()
-        let link = window.displayLink(target: self, selector: #selector(step(_:)))
+        let link = window.keptLink(target: self, selector: #selector(step(_:)))
         link.add(to: .main, forMode: .common)
         self.link = link
     }

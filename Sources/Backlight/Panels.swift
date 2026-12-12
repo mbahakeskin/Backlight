@@ -22,7 +22,7 @@ enum Panel: String, CaseIterable {
 
 struct PanelView: View {
     let shell: Shell
-    let window: BrowserWindow
+    unowned let window: BrowserWindow
     // `@State` is a macro in the macOS 27 SDK whose plugin ships only with
     // Xcode, so the State it would expand to is stored by hand.
     private var _query = State(initialValue: "")
@@ -466,11 +466,11 @@ private struct RowButton: View {
 
 /// Backlight menu › About Backlight: the icon, the name, the version, who made it and where it lives.
 struct AboutCard: View {
-    let window: BrowserWindow
+    unowned let window: BrowserWindow
     private static let home = URL(string: "https://github.com/mbahakeskin/Backlight")!
 
     private var version: String {
-        let info = Bundle.main.infoDictionary ?? [:]
+        let info = Running.info ?? [:]
         let short = info["CFBundleShortVersionString"] as? String ?? "?"
         let build = info["CFBundleVersion"] as? String
         return build.map { "Version \(short) (\($0))" } ?? "Version \(short)"
@@ -498,7 +498,7 @@ struct AboutCard: View {
 /// Under the history's title matches, faintly: pages that said the words searched (PageWords).
 struct PageWordsSection: View {
     let query: String
-    let window: BrowserWindow
+    unowned let window: BrowserWindow
     private var _found = State<[PageWords.Found]>(initialValue: [])
     private var found: [PageWords.Found] {
         get { _found.wrappedValue }

@@ -52,6 +52,19 @@ enum SessionCookies {
         }
     }
 
+    /// For an update (Handover): the cookies are in the stores already; the watching passes from one core to the next.
+    static func retire() {
+        pending?.cancel()
+        pending = nil
+        for (_, store) in stores() { observers.forEach { store.httpCookieStore.remove($0) } }
+        observers = []
+    }
+
+    static func takeOver() {
+        watch()
+        soon()
+    }
+
     private static func watch() {
         for (_, store) in stores() {
             let watcher = Watcher()

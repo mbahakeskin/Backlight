@@ -476,6 +476,17 @@ final class ReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
     let web: WKWebView
     let article: Reader.Article
     private weak var tab: Tab?
+    /// How far down the article is read, as last asked (Handover).
+    var place = 0.0
+
+    func askPlace(then: @escaping () -> Void) {
+        web.callAsyncJavaScript("return scrollY", arguments: [:], in: nil, in: .defaultClient) { [weak self] result in
+            MainActor.assumeIsolated {
+                self?.place = (try? result.get()) as? Double ?? 0
+                then()
+            }
+        }
+    }
     private let controls: NSHostingView<ReaderBar>
     private var watching: NSObjectProtocol?
 
@@ -554,6 +565,10 @@ final class ReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         apply()
+        if let place = tab?.readerState.place {
+            tab?.readerState.place = nil
+            Task { [web] in _ = try? await web.callAsyncJavaScript("scrollTo(0, y)", arguments: ["y": place], in: nil, contentWorld: .defaultClient) }
+        }
         if Debug.enabled { audit() }
     }
 
@@ -705,6 +720,8 @@ final class ReaderState {
     /// A reader is being made (the page is being read): a second press waits for it.
     @ObservationIgnored var opening = false
     @ObservationIgnored var view: ReaderView?
+    /// Where the article is to be scrolled to once it is made again (Handover).
+    @ObservationIgnored var place: Double?
 }
 
 extension BrowserWindow {

@@ -257,16 +257,39 @@ final class AgentAccess {
 
     func resume() { stopped = false }
 
-    /// For an update (Handover): what the person said stands, the listening ends.
-    /// A call is under way somewhere.
-    var working: Bool { calls.values.contains { $0 > 0 } }
+    // MARK: - an update (Handover)
 
-    func retire() -> Bool {
-        stop(listening: true)
-        return stopped
+    /// A call is under way somewhere, its answer not yet written back.
+    var working: Bool { underway > 0 || calls.values.contains { $0 > 0 } }
+    @ObservationIgnored private var underway = 0
+    /// Calls kept back while an update waits for those under way to end.
+    @ObservationIgnored private var kept: [(Data, AgentConnection)]?
+
+    /// No new call is begun while `on`; off again (something else came up to wait for), those kept are run.
+    func hold(_ on: Bool) {
+        if on {
+            if kept == nil { kept = [] }
+        } else if let waiting = kept {
+            kept = nil
+            for (data, connection) in waiting { received(data, from: connection) }
+        }
     }
 
-    func takeOver(stopped: Bool) { self.stopped = stopped }
+    /// What the person said stands. The listening goes on until the next core listens in its place, and only then is
+    /// what is connected let go of: it connects there, and asks again what was kept here unrun.
+    func carried() -> NSDictionary {
+        let old = listener
+        listener = nil
+        stop(listening: true)
+        let close: @convention(block) () -> Void = { old?.close(leavingPath: true) }
+        return ["stopped": stopped, "close": unsafeBitCast(close, to: AnyObject.self)]
+    }
+
+    func takeOver(_ d: NSDictionary) {
+        stopped = d["stopped"] as? Bool ?? false
+        start()
+        if let close = d["close"] { unsafeBitCast(close as AnyObject, to: (@convention(block) () -> Void).self)() }
+    }
 
     // MARK: - connections
 
@@ -283,7 +306,12 @@ final class AgentAccess {
             Trail.note("agent.connect", ["clients": connections.count])
         }
         guard let id = message["id"], let tool = message["tool"] as? String else { return }
+        if kept != nil {
+            kept?.append((data, connection))
+            return
+        }
         let arguments = message["args"] as? [String: Any] ?? [:]
+        underway += 1
         Task {
             // Turned off while it was connected: nothing more.
             let reply = AgentAccess.enabled ? await AgentTools.run(tool, arguments, for: client)
@@ -293,6 +321,7 @@ final class AgentAccess {
             let answer = AgentAnswer(value: ["id": id, "content": reply.parts, "error": reply.failed])
             DispatchQueue.global(qos: .utility).async {
                 if let data = try? JSONSerialization.data(withJSONObject: answer.value) { connection.send(data) }
+                DispatchQueue.main.async { MainActor.assumeIsolated { AgentAccess.shared.underway -= 1 } }
             }
         }
     }
@@ -761,13 +790,14 @@ nonisolated final class AgentListener: @unchecked Sendable {
         }
     }
 
-    func close() {
+    /// `leavingPath`: another listener stands at the path by now (Handover), which is not to be taken from it.
+    func close(leavingPath: Bool = false) {
         // The ones connected, too: shut, their reads end and the bridge connects again at its next call.
         lock.lock()
         for client in open { shutdown(client, SHUT_RDWR) }
         lock.unlock()
         Darwin.close(fd)
-        unlink(path)
+        if !leavingPath { unlink(path) }
     }
 }
 

@@ -42,8 +42,6 @@ nonisolated enum TranslateEngine: String, Sendable {
 enum Translate {
     private static let world = WKContentWorld.world(name: "BacklightTranslate")
     private static var busy = Set<UUID>()
-    /// A translation is being made somewhere.
-    static var working: Bool { !busy.isEmpty }
     /// Bumped each time a tab's translation is undone, so one still being made notices and stops.
     private static var epochs: [UUID: Int] = [:]
     private static var jobs: [UUID: Task<Void, Never>] = [:]
@@ -170,7 +168,41 @@ enum Translate {
         web.callAsyncJavaScript(restore, arguments: [:], in: nil, in: world, completionHandler: { _ in })
     }
 
-    private static func translate(_ tab: Tab, in window: BrowserWindow) {
+    // MARK: - an update passing it on (Handover)
+
+    /// Stops what is being made, the page left as far as it got; the tabs it was stopped in.
+    static func retire() -> [String] {
+        let ids = Array(jobs.keys)
+        for id in ids {
+            epochs[id, default: 0] += 1
+            jobs[id]?.cancel()
+        }
+        for window in Windows.all {
+            for tab in window.shell.allTabs where ids.contains(tab.id) {
+                // The loop waiting for the page to be scrolled is let go of.
+                tab.webView?.callAsyncJavaScript("const s = window.__bsTranslate; if (s && s.wake) { const w = s.wake; s.wake = null; w() }",
+                                                 arguments: [:], in: nil, in: world, completionHandler: { _ in })
+            }
+        }
+        return ids.map(\.uuidString)
+    }
+
+    /// Goes on where the core before left off: what it took from the page and hadn't put back is to be taken again.
+    static func resume(_ ids: [String]) {
+        for window in Windows.all {
+            for tab in window.shell.allTabs where ids.contains(tab.id.uuidString) {
+                tab.webView?.callAsyncJavaScript("""
+                const s = window.__bsTranslate;
+                if (!s) return 0;
+                for (let i = 0; i < s.nodes.length; i++) if (s.given[i] && s.nodes[i].nodeValue === s.originals[i]) s.given[i] = false;
+                return 1;
+                """, arguments: [:], in: nil, in: world, completionHandler: { _ in })
+                translate(tab, in: window, resumed: true)
+            }
+        }
+    }
+
+    private static func translate(_ tab: Tab, in window: BrowserWindow, resumed: Bool = false) {
         guard let web = tab.webView, !tab.isFrozen, !busy.contains(tab.id) else { return }
         busy.insert(tab.id)
         tab.isTranslating = true
@@ -187,8 +219,10 @@ enum Translate {
                 guard let first = try await web.callAsyncJavaScript(next, arguments: ["limit": 14, "wait": false], in: nil, contentWorld: world) as? [String: Any],
                       let texts = first["texts"] as? [String]
                 else { return }
-                guard !texts.isEmpty else { return tell("There's no text on this page to translate.", window) }
-                let source = language(of: texts, declared: first["lang"] as? String ?? "")
+                guard resumed || !texts.isEmpty else { return tell("There's no text on this page to translate.", window) }
+                // Gone on with, what is near the screen may all be done: the language is told from the page's own texts.
+                let sample = resumed ? (try await web.callAsyncJavaScript("return window.__bsTranslate.originals.slice(0, 40)", arguments: [:], in: nil, contentWorld: world) as? [String]) ?? texts : texts
+                let source = language(of: sample, declared: first["lang"] as? String ?? "")
                 guard let source else { return tell("The page's language couldn't be told.", window) }
                 let goal = target
                 if source.minimalIdentifier == goal.minimalIdentifier {

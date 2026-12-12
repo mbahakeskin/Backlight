@@ -123,9 +123,19 @@ enum Dialogs {
         return alert
     }
 
+    /// Marks a sheet a page's question is on: it may stay up across an update (Handover), since its answer goes to
+    /// WebKit, which the code that asked can still tell.
+    static let pageSheet = NSUserInterfaceItemIdentifier("backlight.sheet.page")
+    /// Posted with the alert once it is answered, for a core that has taken over the tab since it was asked.
+    static let answeredElsewhere = Notification.Name("backlight.dialog.answered")
+
     static func show(_ alert: NSAlert, over webView: WKWebView, answered: @escaping (NSApplication.ModalResponse) -> Void) {
         if let window = webView.window {
-            alert.beginSheetModal(for: window, completionHandler: answered)
+            alert.window.identifier = pageSheet
+            alert.beginSheetModal(for: window) { response in
+                NotificationCenter.default.post(name: answeredElsewhere, object: alert)
+                answered(response)
+            }
         } else {
             answered(alert.runModal())
         }
@@ -214,6 +224,7 @@ extension Tab: WKUIDelegate {
         panel.allowsMultipleSelection = parameters.allowsMultipleSelection
         let finish: (NSApplication.ModalResponse) -> Void = { completionHandler($0 == .OK ? panel.urls : nil) }
         if let window = webView.window {
+            panel.identifier = Dialogs.pageSheet
             panel.beginSheetModal(for: window, completionHandler: finish)
         } else {
             finish(panel.runModal())

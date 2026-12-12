@@ -318,6 +318,7 @@ final class Updater: NSObject {
     private var pending: (app: URL, folder: URL, version: String, core: String)?
     private var waiting: CFRunLoopObserver?
     private var waitedFor: String?
+    private var placesAsked = false
 
     /// The core of the app at `app`, if it can be loaded into this one: built round the same shell, taking what this
     /// one passes on in the same form, and not the one already loaded.
@@ -350,12 +351,30 @@ final class Updater: NSObject {
     private func tryGoingIn() {
         guard let pending else { return }
         if let why = Handover.busy {
+            // Only an agent's calls in the way: those under way end, and no more are begun until the next core has them.
+            AgentAccess.shared.hold(why == Handover.agentAtWork)
             if why != waitedFor { Debug.log("update", "\(pending.version) waits: \(why)") }
             waitedFor = why
             watchForQuiet()
             return
         }
+        // A reader is closed and made again across it: where it was read to is asked first (it answers later).
+        let readers = Windows.all.flatMap { $0.shell.allTabs }.compactMap(\.readerState.view)
+        if !readers.isEmpty, !placesAsked {
+            placesAsked = true
+            var left = readers.count
+            for reader in readers {
+                reader.askPlace {
+                    left -= 1
+                    if left == 0 { self.tryGoingIn() }
+                }
+            }
+            return
+        }
+        placesAsked = false
         stopWatching()
+        AgentAccess.shared.hold(true)
+        defer { if !Retired.now { AgentAccess.shared.hold(false) } }
         self.pending = nil
         let bundle = Bundle.main.bundleURL, files = FileManager.default
         do {
@@ -389,7 +408,9 @@ final class Updater: NSObject {
         guard waiting == nil else { return }
         let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 0) { [weak self] _, _ in
             MainActor.assumeIsolated {
-                guard Handover.busy == nil else { return }
+                let why = Handover.busy
+                AgentAccess.shared.hold(why == Handover.agentAtWork || why == nil)
+                guard why == nil else { return }
                 self?.stopWatching()
                 self?.goIn()
             }

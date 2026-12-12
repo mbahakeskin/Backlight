@@ -51,6 +51,8 @@ final class Downloads: NSObject, WKDownloadDelegate {
         /// For one that isn't a WKDownload (a video saved piece by piece,
         /// see StreamSaver): what Cancel does.
         @ObservationIgnored var onCancel: (() -> Void)?
+        /// Told of a save's progress once another core has the list (Handover): this one goes on making it.
+        @ObservationIgnored var follower: ((NSDictionary) -> Void)?
         @ObservationIgnored var intent: Intent = .none
         /// Resumed, and nothing has arrived yet: a failure now is the site
         /// refusing to go on from the middle.
@@ -150,9 +152,47 @@ final class Downloads: NSObject, WKDownloadDelegate {
     }
 
     /// Its row shows more bytes.
-    func touch() { changed() }
+    func touch(_ item: Item) {
+        if passedOn(item) { return }
+        changed()
+    }
+
+    /// For a save this core still makes for the next one: what became of it, told there and not written here.
+    private func passedOn(_ item: Item, file: URL? = nil, problem: String? = nil, ended: String? = nil) -> Bool {
+        guard Retired.now else { return false }
+        var said: [String: Any] = ["received": item.received, "total": item.total, "speed": item.speed]
+        said["ended"] = ended
+        said["file"] = file?.path
+        said["problem"] = problem
+        item.follower?(said as NSDictionary)
+        return true
+    }
+
+    /// What the core before says of a save it goes on making.
+    private func hear(_ said: NSDictionary, of item: Item) {
+        item.received = said["received"] as? Int64 ?? item.received
+        item.total = said["total"] as? Int64 ?? item.total
+        item.speed = said["speed"] as? Double ?? item.speed
+        switch said["ended"] as? String {
+        case "finished":
+            guard let path = said["file"] as? String else { return }
+            let file = URL(fileURLWithPath: path)
+            finish(item, file: file)
+            Windows.front?.say("Saved \(file.lastPathComponent)", actions: [
+                Toast.Action(title: "Show", symbol: "magnifyingglass", help: "Show in Finder", label: "Show in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([file])
+                }
+            ])
+        case "failed":
+            fail(item, problem: said["problem"] as? String)
+            if let problem = said["problem"] as? String { Windows.front?.say(problem) }
+        default:
+            touch(item)
+        }
+    }
 
     func finish(_ item: Item, file: URL) {
+        if passedOn(item, file: file, ended: "finished") { return }
         item.file = file
         item.name = file.lastPathComponent
         item.state = .finished
@@ -168,6 +208,7 @@ final class Downloads: NSObject, WKDownloadDelegate {
 
     /// `problem` nil: it was cancelled.
     func fail(_ item: Item, problem: String?) {
+        if passedOn(item, problem: problem, ended: "failed") { return }
         item.state = problem == nil ? .cancelled : .failed
         item.problem = problem
         item.speed = 0
@@ -550,6 +591,15 @@ final class Downloads: NSObject, WKDownloadDelegate {
                 d["download"] = download
                 download.delegate = nil
             }
+            // A save made piece by piece goes on in this core: the next is given the means to stop it and to hear of it.
+            if item.state == .running, item.onCancel != nil {
+                let cancel: @convention(block) () -> Void = { MainActor.assumeIsolated { item.onCancel?() } }
+                let follow: @convention(block) (@escaping @convention(block) (NSDictionary) -> Void) -> Void = { told in
+                    MainActor.assumeIsolated { item.follower = { told($0) } }
+                }
+                d["cancel"] = unsafeBitCast(cancel, to: AnyObject.self)
+                d["follow"] = unsafeBitCast(follow, to: AnyObject.self)
+            }
             item.watching = []
             return d
         }
@@ -569,6 +619,14 @@ final class Downloads: NSObject, WKDownloadDelegate {
             if let download = d["download"] as? WKDownload {
                 download.delegate = self
                 attach(download, to: item)
+            }
+            if let cancel = d["cancel"], let follow = d["follow"] {
+                let stop = unsafeBitCast(cancel as AnyObject, to: (@convention(block) () -> Void).self)
+                item.onCancel = { stop() }
+                let heard: @convention(block) (NSDictionary) -> Void = { [weak item] said in
+                    MainActor.assumeIsolated { if let item { Downloads.shared.hear(said, of: item) } }
+                }
+                unsafeBitCast(follow as AnyObject, to: (@convention(block) (@escaping @convention(block) (NSDictionary) -> Void) -> Void).self)(heard)
             }
             return item
         }

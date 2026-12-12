@@ -74,7 +74,8 @@ struct TopBarView: View {
         }
         .coordinateSpace(.named("bar"))
         .onChange(of: shell.editingAddress) { _, editing in
-            if editing { text = tab?.url?.absoluteString ?? "" }
+            if editing { text = shell.carriedText ?? tab?.url?.absoluteString ?? "" }
+            shell.carriedText = nil
             focused = editing
         }
         .onChange(of: focused) { _, now in

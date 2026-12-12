@@ -59,6 +59,18 @@ extension BrowserWindow {
         return popout
     }
 
+    /// The one the core before had open (Handover): its page as it is.
+    func adoptPopout(_ tab: Tab, size: CGSize, was old: Any?) {
+        let popout = PopoutWindow(tab: tab, size: size, owner: self)
+        tab.popout = popout
+        shell.popout = popout
+        ClipboardGuard.began(popout)
+        Extensions.shared.controller.didOpenWindow(popout)
+        Extensions.shared.opened(tab)
+        if let old = old as? any WKWebExtensionWindow { Extensions.shared.controller.didCloseWindow(old) }
+        showPanel(.popout)
+    }
+
     /// Puts it away, wherever the request came from.
     func closePopout() {
         if shell.panel == .popout { closePanel() } else { endPopout() }

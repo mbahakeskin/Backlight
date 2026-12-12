@@ -44,7 +44,13 @@ struct PanelView: View {
                     .background(Color.clear.contentShape(Rectangle()).onTapGesture {})
             }
         }
-        .onAppear { focused = true }
+        .onAppear {
+            focused = true
+            if let carried = shell.carriedText {
+                shell.carriedText = nil
+                query = carried
+            }
+        }
     }
 
     @ViewBuilder private func card(_ panel: Panel) -> some View {

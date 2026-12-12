@@ -23,7 +23,30 @@ final class Permissions {
     /// Site to whether it may.
     private(set) var location: [String: Bool] = UserDefaults.standard.dictionary(forKey: "permissions.location") as? [String: Bool] ?? [:]
 
+    /// An answer given to a core that has been taken over since it asked (Handover): posted, for the one that has.
+    static let answeredElsewhere = Notification.Name("backlight.permission.answered")
+
+    private func passedOn(_ kind: String, _ site: String, _ allowed: Bool?) -> Bool {
+        guard Retired.now else { return false }
+        var said: [String: Any] = ["kind": kind, "site": site]
+        said["allowed"] = allowed
+        NotificationCenter.default.post(name: Permissions.answeredElsewhere, object: nil, userInfo: said)
+        return true
+    }
+
+    /// Takes the answers cores before this one are still given.
+    func takeAnswers() {
+        NotificationCenter.default.watch(forName: Permissions.answeredElsewhere, object: nil, queue: .main) { note in
+            guard let kind = note.userInfo?["kind"] as? String, let site = note.userInfo?["site"] as? String else { return }
+            let allowed = note.userInfo?["allowed"] as? Bool
+            MainActor.assumeIsolated {
+                if kind == "location" { Permissions.shared.set(site, allowed) } else { Permissions.shared.setNotifications(site, allowed) }
+            }
+        }
+    }
+
     func set(_ site: String, _ allowed: Bool?) {
+        if passedOn("location", site, allowed) { return }
         location[site] = allowed
         UserDefaults.standard.set(location, forKey: "permissions.location")
     }
@@ -32,6 +55,7 @@ final class Permissions {
     private(set) var notifications: [String: Bool] = UserDefaults.standard.dictionary(forKey: "permissions.notifications") as? [String: Bool] ?? [:]
 
     func setNotifications(_ site: String, _ allowed: Bool?) {
+        if passedOn("notifications", site, allowed) { return }
         notifications[site] = allowed
         UserDefaults.standard.set(notifications, forKey: "permissions.notifications")
     }

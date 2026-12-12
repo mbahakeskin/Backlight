@@ -72,7 +72,8 @@ final class StreamSaver {
                     }
                 ])
             } catch {
-                let cancelled = error is CancellationError || (error as? Failure).map { if case .cancelled = $0 { true } else { false } } == true
+                // A piece under way when it is cancelled ends with URLSession's own error.
+                let cancelled = Task.isCancelled || error is CancellationError || (error as? Failure).map { if case .cancelled = $0 { true } else { false } } == true
                 Downloads.shared.fail(item, problem: cancelled ? nil : error.localizedDescription)
                 if !cancelled { window?.say(error.localizedDescription) }
             }
@@ -145,7 +146,7 @@ final class StreamSaver {
         if let total, total > item.total { item.total = total }
         item.received = received
         if item.total < received { item.total = 0 }
-        Downloads.shared.touch()
+        Downloads.shared.touch(item)
     }
 
     private func get(_ url: URL, range: (Int64, Int64?)? = nil) async throws -> Data {

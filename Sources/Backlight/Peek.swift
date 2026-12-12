@@ -136,6 +136,12 @@ extension BrowserWindow {
         tab.host = self
         tab.profile = shell.profile
         let web = tab.makeWebView()
+        showPeek(tab, web, from: opener)
+        tab.load(url)
+    }
+
+    func showPeek(_ tab: Tab, _ web: WKWebView, from opener: Tab?) {
+        guard let host = pageView.superview else { return }
         let view = PeekView(tab: tab, web: web)
         view.onClose = { [weak self] in self?.closePeek() }
         view.onKeep = { [weak self] in self?.keepPeek() }
@@ -144,7 +150,6 @@ extension BrowserWindow {
         peekView = view
         peekOpener = opener ?? shell.selected
         view.needsLayout = true
-        tab.load(url)
         window?.makeFirstResponder(web)
     }
 

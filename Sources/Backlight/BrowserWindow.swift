@@ -33,6 +33,10 @@ final class Shell {
     var topBarPinned = UserDefaults.standard.bool(forKey: "topbar.pinned")
     var asking: Ask?
     var editingAddress = false
+    /// What was typed in the field that is being opened again (Handover), taken by it once.
+    @ObservationIgnored var carriedText: String?
+    /// The keyword whose chip is in the address field.
+    @ObservationIgnored var askChip: String?
     var fullScreen = false
     var toast: Toast?
     /// Which of the toast's buttons Tab brought the keyboard to.
@@ -1104,7 +1108,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         let wasUnloaded = tab.isUnloaded
         let web = tab.makeWebView()
         web.isHidden = false
-        if web.superview !== page {
+        if web.fullscreenState != .notInFullscreen, web.superview !== page {
+        } else if web.superview !== page {
             web.frame = page.bounds
             web.autoresizingMask = [.width, .height]
             page.addSubview(web)
@@ -1397,6 +1402,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 
     // MARK: - extensions
 
+    /// The extension popup last put up.
+    private weak var extensionPopup: NSPopover?
+
     /// The layout changed in Settings: the top bar, or everything in the
     /// sidebar.
     func setSidebarOnly(_ only: Bool) {
@@ -1411,6 +1419,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     func present(_ popover: NSPopover, for context: WKWebExtensionContext) {
         // What it copies is private to the agent (ClipboardGuard), counted from now until it closes.
         ClipboardGuard.watch(popover)
+        extensionPopup = popover
         if shell.sidebarOnly {
             window?.makeKeyAndOrderFront(nil)
             return presentFromMenu(popover)
@@ -2922,18 +2931,11 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     /// Why this window can't be passed on just now, or nil: what is open or under way here and would be lost.
     var busy: String? {
         if inTransit || frameAnimation != nil { return "full screen is changing" }
-        if omnibox != nil || shell.editingAddress { return "the address field is open" }
-        if panelHost != nil || shell.panel != nil { return "a panel is open" }
-        if shell.popout != nil || shell.popupOpen || shell.downloadsOpen && !downloadsShownByApp || shell.siteInfoOpen { return "a popover is open" }
-        if shell.finding { return "finding in the page" }
-        if shell.asking != nil { return "a question is up" }
-        if peekView != nil || scrollShot != nil || shooting { return "a peek or a screenshot" }
-        if window?.attachedSheet != nil { return "a sheet is up" }
-        if shell.selected?.isReading == true { return "the reader is open" }
-        if shell.allTabs.contains(where: { $0.dialog != nil }) { return "a page is asking something" }
-        for tab in shell.allTabs {
-            if let inspector = Develop.inspector(of: tab.webView), inspector.value(forKey: "isVisible") as? Bool == true { return "the Web Inspector is open" }
-        }
+        if scrollShot != nil || shooting { return "a screenshot is being taken" }
+        // Its page would be made anew, and what is typed in it lost.
+        if extensionPopup?.isShown == true { return "an extension's popup is open" }
+        // A page's question stays up across an update (its answer still reaches the page); Backlight's own sheets don't.
+        if let sheet = window?.attachedSheet, sheet.identifier != Dialogs.pageSheet { return "a sheet is up" }
         return nil
     }
 
@@ -2951,6 +2953,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                 if let web = tab.webView, let at = page.subviews.firstIndex(of: web) {
                     state["inPage"] = at
                     state["hidden"] = web.isHidden
+                } else if let web = tab.webView, web.fullscreenState != .notInFullscreen,
+                          let at = page.subviews.firstIndex(where: { $0.className == "WKFullScreenPlaceholderView" }) {
+                    state["inPage"] = at
+                    state["holder"] = page.subviews[at]
                 }
                 // For the extensions, which are told this tab became the next core's.
                 state["was"] = tab
@@ -2974,7 +2980,135 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         d["recent"] = recent.map(\.uuidString)
         // The page had the keyboard: it is given back to it.
         if let web = shell.selected?.webView, let first = window.firstResponder as? NSView, first.isDescendant(of: web) { d["typing"] = true }
+        // A Web Inspector docked in the page's view goes with its page.
+        d["docked"] = shell.allTabs.compactMap { tab -> NSDictionary? in
+            guard let web = tab.webView, web.superview === page, let inspector = Develop.inspector(of: web),
+                  let view = inspector.value(forKey: "inspectorWebView") as? NSView, view.superview === page else { return nil }
+            return ["view": view, "frame": NSValue(rect: view.frame), "mask": view.autoresizingMask.rawValue, "web": web,
+                    "webFrame": NSValue(rect: web.frame), "webMask": web.autoresizingMask.rawValue]
+        }
+        d["ui"] = carriedInterface()
         return d
+    }
+
+    /// What is open over the page, to be opened again by the next core: the address field and what is typed in it,
+    /// a panel, the finding, the popovers under the bar, a peek, an extension's window.
+    private func carriedInterface() -> NSDictionary {
+        let d = NSMutableDictionary()
+        // The bars brought out by the pointer, or by a key, stay out.
+        d["shown"] = [shell.sidebarShown, shell.topBarShown]
+        if let omnibox, let asking = shell.asking {
+            var ask: [String: Any] = ["kind": asking == .address ? "address" : asking == .newTab(privately: true) ? "private" : "new", "atTop": newTabAtTop]
+            if let below = newTabBelow, let index = shell.tabs.firstIndex(of: below) { ask["below"] = index }
+            if let group = pendingGroup { ask["group"] = group.id.uuidString }
+            if let chip = shell.askChip { ask["chip"] = chip }
+            ask.merge(typed(in: omnibox)) { $1 }
+            d["ask"] = ask
+        }
+        if shell.editingAddress { d["editing"] = typed(in: nil) }
+        if let panel = shell.panel, panel != .popout, let panelHost { d["panel"] = typed(in: panelHost).merging(["name": panel.rawValue]) { $1 } }
+        if shell.finding { d["find"] = typed(in: findHost).merging(["text": shell.find.text, "typing": typingInFind]) { $1 } }
+        if shell.downloadsOpen { d["downloads"] = downloadsShownByApp }
+        if shell.siteInfoOpen { d["siteInfo"] = true }
+        if let view = peekView {
+            let peek = NSMutableDictionary()
+            peek["tab"] = view.tab.carried()
+            if let opener = peekOpener, let index = shell.tabs.firstIndex(of: opener) { peek["opener"] = index }
+            d["peek"] = peek
+        }
+        if let popout = shell.popout, shell.panel == .popout {
+            d["popout"] = ["tab": popout.tab.carried(), "size": NSValue(size: popout.size), "was": popout]
+        }
+        return d
+    }
+
+    /// What is typed in a field of `host` (or in whichever has the keyboard) and what of it is chosen.
+    private func typed(in host: NSView?) -> [String: Any] {
+        if let editor = window?.firstResponder as? NSTextView, editor.isFieldEditor, host.map({ editor.isDescendant(of: $0) }) ?? true {
+            let range = editor.selectedRange()
+            return ["text": editor.string, "from": range.location, "length": range.length]
+        }
+        func field(_ view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField, field.isEditable { return field }
+            for sub in view.subviews { if let found = field(sub) { return found } }
+            return nil
+        }
+        guard let text = host.flatMap(field)?.stringValue else { return [:] }
+        return ["text": text, "from": (text as NSString).length, "length": 0]
+    }
+
+    /// The selection put back in the field that has the keyboard, once it has it.
+    private func reselect(_ d: [String: Any]) {
+        guard let from = d["from"] as? Int, let length = d["length"] as? Int else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let editor = self?.window?.firstResponder as? NSTextView, editor.isFieldEditor, from + length <= (editor.string as NSString).length else { return }
+            editor.setSelectedRange(NSRange(location: from, length: length))
+        }
+    }
+
+    private func takeInterface(_ d: NSDictionary) {
+        if let shown = d["shown"] as? [Bool], shown.count == 2, shown[0] || shown[1] {
+            shell.sidebarShown = shown[0]
+            shell.topBarShown = shown[1]
+            layout(animated: false)
+        }
+        if let ask = d["ask"] as? [String: Any] {
+            let kind = ask["kind"] as? String
+            shell.carriedText = ask["text"] as? String
+            shell.askChip = ask["chip"] as? String
+            self.ask(kind == "address" ? .address : .newTab(privately: kind == "private"), atTop: ask["atTop"] as? Bool ?? false)
+            if let index = ask["below"] as? Int, shell.tabs.indices.contains(index) { newTabBelow = shell.tabs[index] }
+            if let group = ask["group"] as? String { pendingGroup = shell.tabs.compactMap(\.group).first { $0.id.uuidString == group } }
+            reselect(ask)
+        }
+        if let editing = d["editing"] as? [String: Any] {
+            shell.carriedText = editing["text"] as? String
+            // Once the bar is there to see it change.
+            DispatchQueue.main.async { [weak self] in
+                self?.shell.editingAddress = true
+                self?.layout(animated: false)
+                self?.reselect(editing)
+            }
+        }
+        if let panel = d["panel"] as? [String: Any], let name = (panel["name"] as? String).flatMap(Panel.init(rawValue:)) {
+            shell.carriedText = panel["text"] as? String
+            showPanel(name)
+            reselect(panel)
+        }
+        if let find = d["find"] as? [String: Any] {
+            shell.find.text = find["text"] as? String ?? ""
+            findInPage(nil)
+            if find["typing"] as? Bool != true, let web = shownWeb {
+                DispatchQueue.main.async { [weak self] in self?.window?.makeFirstResponder(web) }
+            } else {
+                reselect(find)
+            }
+        }
+        if let peek = d["peek"] as? NSDictionary, let state = peek["tab"] as? NSDictionary {
+            var groups: [String: TabGroup] = [:]
+            let tab = Tab(adopting: state, groups: &groups)
+            let opener = (peek["opener"] as? Int).flatMap { shell.tabs.indices.contains($0) ? shell.tabs[$0] : nil }
+            tab.host = self
+            tab.profile = shell.profile
+            if let web = tab.webView { showPeek(tab, web, from: opener) }
+        }
+        if let popout = d["popout"] as? NSDictionary, let state = popout["tab"] as? NSDictionary, let size = (popout["size"] as? NSValue)?.sizeValue {
+            var groups: [String: TabGroup] = [:]
+            let tab = Tab(adopting: state, groups: &groups)
+            tab.host = self
+            adoptPopout(tab, size: size, was: popout["was"])
+        }
+        // The popovers hang from buttons that are not there until the bar is laid out.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard let self else { return }
+            if let byApp = d["downloads"] as? Bool {
+                self.shell.downloadsOpen = true
+                self.downloadsShownByApp = byApp
+                if byApp { self.putDownloadsAway(after: 4) }
+            }
+            if d["siteInfo"] as? Bool == true { self.shell.siteInfoOpen = true }
+            self.layout(animated: false)
+        }
     }
 
     /// Lets go of the window and its pages without closing anything.
@@ -2996,6 +3130,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         onKept = nil
         anchor?.release()
         anchor = nil
+        peekView?.tab.release()
+        peekView?.removeFromSuperview()
+        peekView = nil
+        shell.popout?.tab.release()
         monitors.forEach(Hooks.unmonitor)
         monitors = []
         if let monitor = splitMonitor { Hooks.unmonitor(monitor) }
@@ -3018,13 +3156,22 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         shell.profile = Profiles.shared.profile(id: (d["profile"] as? String).flatMap(UUID.init(uuidString:))) ?? Profiles.main
         var pages: [(at: Int, web: WKWebView, hidden: Bool)] = []
         var moved: [Tab] = []
+        var holders: [ObjectIdentifier: NSView] = [:]
+        var readers: [Tab] = []
         func tabs(_ states: [NSDictionary], profile: Profile) -> [Tab] {
             var groups: [String: TabGroup] = [:]
             let made = states.map { state -> Tab in
                 let tab = Tab(adopting: state, groups: &groups)
                 tab.host = self
                 tab.profile = profile
-                if let at = state["inPage"] as? Int, let web = tab.webView { pages.append((at, web, state["hidden"] as? Bool ?? false)) }
+                if let place = state["reader"] as? Double {
+                    tab.readerState.place = place
+                    readers.append(tab)
+                }
+                if let at = state["inPage"] as? Int, let web = tab.webView {
+                    pages.append((at, web, state["hidden"] as? Bool ?? false))
+                    if let holder = state["holder"] as? NSView { holders[ObjectIdentifier(web)] = holder }
+                }
                 if (state["flags"] as? [String: Bool])?["autoPicture"] == true { moved.append(tab) }
                 Extensions.shared.replaced(state["was"], with: tab)
                 return tab
@@ -3050,10 +3197,26 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         lights?.refresh()
         layout(animated: false)
         for entry in pages.sorted(by: { $0.at < $1.at }) {
+            // A page in its own full screen is in WebKit's window; what holds its place here goes back where it was.
+            if let holder = holders[ObjectIdentifier(entry.web)] {
+                holder.frame = page.bounds
+                holder.autoresizingMask = [.width, .height]
+                page.addSubview(holder)
+                continue
+            }
             entry.web.frame = page.bounds
             entry.web.autoresizingMask = [.width, .height]
             page.addSubview(entry.web)
             entry.web.isHidden = entry.hidden
+        }
+        for docked in d["docked"] as? [NSDictionary] ?? [] {
+            guard let view = docked["view"] as? NSView, let web = docked["web"] as? WKWebView,
+                  let frame = (docked["frame"] as? NSValue)?.rectValue, let webFrame = (docked["webFrame"] as? NSValue)?.rectValue else { continue }
+            view.frame = frame
+            view.autoresizingMask = NSView.AutoresizingMask(rawValue: docked["mask"] as? UInt ?? 0)
+            page.addSubview(view)
+            web.autoresizingMask = NSView.AutoresizingMask(rawValue: docked["webMask"] as? UInt ?? 0)
+            web.frame = webFrame
         }
         recent = (d["recent"] as? [String] ?? []).compactMap(UUID.init(uuidString:))
         let selected = (d["selected"] as? Int).flatMap { shell.tabs.indices.contains($0) ? shell.tabs[$0] : nil }
@@ -3068,7 +3231,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             select(selected)
         }
         for tab in moved { PiP.adopt(movedItself: tab) }
+        for tab in readers { openReader(of: tab) }
         if d["typing"] as? Bool == true, let web = shell.selected?.webView { window.makeFirstResponder(web) }
+        takeInterface(d["ui"] as? NSDictionary ?? [:])
         if window.edgeToEdge {
             settleLevel()
             followWithMirror()

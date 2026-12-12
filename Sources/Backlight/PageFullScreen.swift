@@ -24,6 +24,58 @@ final class PageFullScreen: NSObject {
     private(set) static var active = false
     private var watch: NSKeyValueObservation?
 
+    /// Going in or coming out: too much in flight to pass to another core (Handover). In or out, it is passed on.
+    static var moving: Bool { shared.transitioning || shared.lead != nil || shared.exitLead != nil || shared.returning != nil }
+
+    /// The page's full screen as it stands, for the next core: WebKit's controller and window, the black behind them,
+    /// what was measured going in (for the way out), and what stands where the page was.
+    static func carried() -> NSDictionary? {
+        guard active else { return nil }
+        let s = shared
+        s.stopWatching()
+        let d = NSMutableDictionary()
+        d["controller"] = s.controller
+        d["window"] = s.fullWindow
+        d["backdrop"] = s.backdrop
+        d["options"] = s.optionsBefore.map { NSNumber(value: $0.rawValue) }
+        if let (web, adjusted) = s.insetsAdjusted { d["insets"] = [web, NSNumber(value: adjusted)] }
+        d["page"] = s.heldPage
+        if let shot = s.shot {
+            d["shot"] = true
+            d["picture"] = shot.picture.map { NSValue(rect: $0) }
+            d["box"] = shot.box.map { NSValue(rect: $0) }
+            d["still"] = shot.still
+            d["web"] = shot.web
+        }
+        d["placeholder"] = s.placeholder
+        d["stillView"] = s.stillView
+        d["stillPicture"] = s.stillPicture
+        return d
+    }
+
+    static func take(_ d: NSDictionary) {
+        install()
+        let s = shared
+        active = true
+        s.controller = d["controller"] as? NSObject
+        s.fullWindow = d["window"] as? NSWindow
+        s.backdrop = d["backdrop"] as? NSWindow
+        s.optionsBefore = (d["options"] as? NSNumber).map { NSApplication.PresentationOptions(rawValue: $0.uintValue) }
+        if let insets = d["insets"] as? [Any], insets.count == 2, let web = insets[0] as? WKWebView, let adjusted = insets[1] as? Bool {
+            s.insetsAdjusted = (web, adjusted)
+        }
+        s.heldPage = d["page"] as? NSView
+        if d["shot"] != nil, let controller = s.controller {
+            s.shot = Shot(controller: ObjectIdentifier(controller), picture: (d["picture"] as? NSValue)?.rectValue, still: d["still"] as? NSImage,
+                          box: (d["box"] as? NSValue)?.rectValue, web: d["web"] as? WKWebView)
+        }
+        s.placeholder = d["placeholder"] as? NSView
+        s.stillView = d["stillView"] as? NSImageView
+        s.stillPicture = d["stillPicture"] as? CALayer
+        if s.fullWindow != nil { s.startWatching() }
+        Debug.log("fullscreen", "taken over, the page still in")
+    }
+
     /// In place (above), unless turned off (`defaults write … fullscreen.inPlace -bool false`): macOS's own then.
     static var inPlace: Bool { UserDefaults.standard.object(forKey: "fullscreen.inPlace") as? Bool ?? true }
     /// How long going in and coming out take, in place.

@@ -986,6 +986,12 @@ extension Tab {
                       "touch": touch, "picture": inPictureInPicture, "autoPicture": PiP.movedItself(self), "dusked": dusked]
         d["commits"] = commits
         d["waiting"] = waitingTurn != nil
+        d["reader"] = readerState.view?.place
+        if let dialog {
+            var question: [String: Any] = ["kind": dialog.kind, "message": dialog.message, "alert": dialog.alert]
+            question["field"] = dialog.field
+            d["dialog"] = question
+        }
         return d
     }
 
@@ -1060,6 +1066,17 @@ extension Tab {
         touch = flags["touch"] ?? false
         inPictureInPicture = flags["picture"] ?? false
         dusked = flags["dusked"] ?? false
+        if let asked = d["dialog"] as? [String: Any], let kind = asked["kind"] as? String, let message = asked["message"] as? String,
+           let alert = asked["alert"] as? NSAlert {
+            dialog = Question(kind: kind, message: message, alert: alert, field: asked["field"] as? NSTextField)
+            // It comes once: the alert is answered once.
+            NotificationCenter.default.watch(forName: Dialogs.answeredElsewhere, object: alert, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.dialog = nil
+                    self?.dialogEnded.wake()
+                }
+            }
+        }
         if let web = d["web"] as? PageView {
             adopt(web, playing: flags["playing"] ?? false)
         } else if url != nil {

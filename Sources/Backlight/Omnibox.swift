@@ -228,6 +228,11 @@ struct OmniboxView: View {
         .onAppear {
             // The tab's own address, to change.
             if shell.asking == .address, let url = shell.selected?.url { text = url.absoluteString }
+            if let carried = shell.carriedText {
+                shell.carriedText = nil
+                text = carried
+                chip = shell.askChip.flatMap { key in Keywords.all.first { $0.key == key } }
+            }
             commands = Commands.all(for: window.window) + Commands.extras(for: window)
             focused = true
             let choice = choice, rows = _rows.wrappedValue, owner = window
@@ -252,7 +257,9 @@ struct OmniboxView: View {
                 return nil
             }
         }
+        .onChange(of: chip?.key) { _, key in shell.askChip = key }
         .onDisappear {
+            shell.askChip = nil
             if let monitor = _watch.wrappedValue.monitor { Hooks.unmonitor(monitor) }
             _watch.wrappedValue.monitor = nil
             if let monitor = _rows.wrappedValue.monitor { Hooks.unmonitor(monitor) }

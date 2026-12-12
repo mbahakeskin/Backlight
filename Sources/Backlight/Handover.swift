@@ -27,17 +27,31 @@ enum Handover {
 
     private typealias Start = @convention(c) (NSMutableDictionary?) -> Void
 
-    /// Why the app can't be passed on just now, or nil: something is under way that only this core knows about.
+    /// Why the app can't be passed on just now, or nil: something is under way that only this core can finish. Most
+    /// of what is up is passed on as it is (BrowserWindow.carried); what is left here lasts moments, but for Backlight's
+    /// own questions, which stop the program on the line that asks them.
     static var busy: String? {
         if NSApp.modalWindow != nil { return "a dialog is up" }
-        if PageFullScreen.active { return "a page is full screen" }
-        if NSEvent.pressedMouseButtons != 0 { return "the mouse is down" }
-        if let key = NSApp.keyWindow, !(key is BLWindow), !(key is BLAnchorWindow), key.isVisible { return "another of Backlight's windows is in use" }
-        if AgentAccess.shared.working { return "an agent is at work" }
-        if Downloads.shared.items.contains(where: { $0.state == .running && $0.onCancel != nil }) { return "a video is being saved" }
-        if Translate.working { return "a page is being translated" }
+        if RunLoop.current.currentMode == .eventTracking { return "a menu or a drag is under way" }
+        if PageFullScreen.moving { return "full screen is changing" }
+        // In Backlight only: a press elsewhere is let go elsewhere, and nothing here would hear of it.
+        if NSApp.isActive, NSEvent.pressedMouseButtons != 0 { return "the mouse is down" }
+        if let key = NSApp.keyWindow, key.isVisible, !passable(key) { return "another of Backlight's windows is in use" }
         for window in Windows.all { if let why = window.busy { return why } }
+        // Asked last: the others' calls are held while an agent's end is all that is waited for (Updater).
+        if AgentAccess.shared.working { return agentAtWork }
         return nil
+    }
+
+    static let agentAtWork = "an agent is at work"
+
+    /// A window that may have the keyboard at a handover: Backlight's, a page's full screen, a popover (put up again),
+    /// a page's question, the Web Inspector.
+    private static func passable(_ window: NSWindow) -> Bool {
+        if window is BLWindow || window is BLAnchorWindow { return true }
+        if window.identifier == Dialogs.pageSheet { return true }
+        let name = window.className
+        return name == "WebCoreFullScreenWindow" || name.contains("Popover") || name.contains("Inspector")
     }
 
     /// Passes the app to the core at `library`. False, with everything left as it was, if it can't be loaded or
@@ -77,7 +91,9 @@ enum Handover {
         let carried = NSMutableDictionary()
         carried["format"] = format
         carried["privateStore"] = Web.privateStore
-        carried["agentStopped"] = AgentAccess.shared.retire()
+        carried["agent"] = AgentAccess.shared.carried()
+        carried["translating"] = Translate.retire()
+        carried["fullScreen"] = PageFullScreen.carried()
         InspectorWatch.liftAll()
         carried["agentNumbers"] = AgentTools.carriedNumbers()
         carried["extensions"] = Extensions.shared.carried()
@@ -131,9 +147,9 @@ enum Handover {
         Watchdog.start()
         HotKey.apply()
         DiskUse.start()
-        AgentAccess.shared.takeOver(stopped: carried["agentStopped"] as? Bool ?? false)
         AgentTools.takeNumbers(carried["agentNumbers"] as? NSDictionary ?? [:])
-        AgentAccess.shared.start()
+        AgentAccess.shared.takeOver(carried["agent"] as? NSDictionary ?? [:])
+        Permissions.shared.takeAnswers()
         if AgentAccess.enabled { Task { await AgentConnect.syncSkills() } }
         NSApp.mainMenu = Menus.build()
         Extensions.shared.takeOver()
@@ -144,6 +160,7 @@ enum Handover {
             URL(string: item["url"] ?? "").map { ($0, item["title"] ?? "") }
         }
         delegate.takenOver()
+        if let full = carried["fullScreen"] as? NSDictionary { PageFullScreen.take(full) }
         for state in carried["windows"] as? [NSDictionary] ?? [] {
             let window = BrowserWindow(adopting: state)
             Windows.all.append(window)
@@ -154,6 +171,7 @@ enum Handover {
             Windows.becameKey(front)
             Extensions.shared.controller.didFocusWindow(front)
         }
+        Translate.resume(carried["translating"] as? [String] ?? [])
         Session.touch()
         Updater.shared.start()
         Updater.shared.announceIfUpdated()

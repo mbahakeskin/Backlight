@@ -316,7 +316,8 @@ final class Updater: NSObject {
     // MARK: - without a restart
 
     private var pending: (app: URL, folder: URL, version: String, core: String)?
-    private var again: Timer?
+    private var waiting: CFRunLoopObserver?
+    private var waitedFor: String?
 
     /// The core of the app at `app`, if it can be loaded into this one: built round the same shell, taking what this
     /// one passes on in the same form, and not the one already loaded.
@@ -341,8 +342,7 @@ final class Updater: NSObject {
     }
 
     /// Puts the downloaded app in place and passes this one to its core, as soon as nothing is in the way (a page
-    /// full screen, a field being typed in, an agent at work: Handover.busy). Looked at again every second while one
-    /// waits, and only then.
+    /// full screen, a field being typed in, an agent at work: Handover.busy).
     private func goIn() {
         DispatchQueue.main.async { MainActor.assumeIsolated { self.tryGoingIn() } }
     }
@@ -350,13 +350,13 @@ final class Updater: NSObject {
     private func tryGoingIn() {
         guard let pending else { return }
         if let why = Handover.busy {
-            Debug.log("update", "\(pending.version) waits: \(why)")
-            again?.invalidate()
-            again = Timer.kept(withTimeInterval: 1, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.tryGoingIn() } }
+            if why != waitedFor { Debug.log("update", "\(pending.version) waits: \(why)") }
+            waitedFor = why
+            watchForQuiet()
             return
         }
+        stopWatching()
         self.pending = nil
-        again?.invalidate()
         let bundle = Bundle.main.bundleURL, files = FileManager.default
         do {
             guard files.isWritableFile(atPath: bundle.deletingLastPathComponent().path) else {
@@ -381,6 +381,26 @@ final class Updater: NSObject {
         if Handover.hand(to: bundle.appendingPathComponent("Contents/Frameworks/\(pending.core)")) { return }
         // The new one is in place and couldn't be loaded here: opened anew instead.
         relaunch()
+    }
+
+    /// Looked at again each time the main run loop has dealt with what it had, while an update waits and only then:
+    /// whatever ends the wait (a panel closed, a page out of full screen, an agent done) is something it dealt with.
+    private func watchForQuiet() {
+        guard waiting == nil else { return }
+        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 0) { [weak self] _, _ in
+            MainActor.assumeIsolated {
+                guard Handover.busy == nil else { return }
+                self?.stopWatching()
+                self?.goIn()
+            }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+        waiting = observer
+    }
+
+    private func stopWatching() {
+        if let waiting { CFRunLoopObserverInvalidate(waiting) }
+        waiting = nil
     }
 
     /// Quits, and opens what is where this app was once it has gone.

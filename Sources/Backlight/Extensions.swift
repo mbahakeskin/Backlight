@@ -69,6 +69,7 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
             controller = running
             super.init()
             contexts = carried["contexts"] as? [WKWebExtensionContext] ?? []
+            inherited = carried["native"] as? [NSDictionary] ?? []
         } else {
             controller = WKWebExtensionController(configuration: configuration)
             super.init()
@@ -77,8 +78,22 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
     }
 
     func carried() -> NSDictionary {
-        for key in Array(native.keys) { native[key]?.close() }
-        return ["controller": controller, "contexts": contexts]
+        // Helper apps stay connected (a password manager would ask for its code again): the pipes go on running on
+        // this core's code, which stays in memory, and the next one is given the means to end them.
+        let open = native.values.map { connection -> NSDictionary in
+            let end: @convention(block) () -> Void = { MainActor.assumeIsolated { connection.close() } }
+            return ["owner": connection.owner ?? "", "end": unsafeBitCast(end, to: AnyObject.self)]
+        }
+        return ["controller": controller, "contexts": contexts, "native": open + inherited]
+    }
+
+    /// Ends the helpers `owner` had open through the cores before this one.
+    private func endInherited(of owner: String) {
+        inherited.removeAll { item in
+            guard item["owner"] as? String == owner, let end = item["end"] else { return false }
+            unsafeBitCast(end as AnyObject, to: (@convention(block) () -> Void).self)()
+            return true
+        }
     }
 
     /// Loaded already, passed on: only listened to from here.
@@ -938,6 +953,8 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
 
     /// Open connections, kept until either side closes them.
     private var native: [ObjectIdentifier: NativeConnection] = [:]
+    /// Those opened before an update (see `carried`): whose they are, and how to end them.
+    private var inherited: [NSDictionary] = []
 
     func webExtensionController(_ controller: WKWebExtensionController, connectUsing port: WKWebExtension.MessagePort, for extensionContext: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
         let host = port.applicationIdentifier ?? ""
@@ -953,6 +970,7 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
                 Debug.log("native", "\(old.name): ended, its worker is gone")
                 old.close()
             }
+            endInherited(of: owner)
             port.disconnect()
             return completionHandler(nil)
         }

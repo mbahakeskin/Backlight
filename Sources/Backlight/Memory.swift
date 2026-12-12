@@ -149,12 +149,16 @@ enum MemoryCeiling {
         let limit = ceiling
         queue.async {
             var over: [pid_t: UInt64] = [:]
+            var made: [pid_t: String] = [:]
             for pid in Set(pids) {
                 var usage = rusage_info_v4()
                 let result = withUnsafeMutablePointer(to: &usage) {
                     $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
                 }
-                if result == 0, usage.ri_phys_footprint > limit { over[pid] = usage.ri_phys_footprint }
+                if result == 0, usage.ri_phys_footprint > limit {
+                    over[pid] = usage.ri_phys_footprint
+                    made[pid] = breakdown(pid)
+                }
             }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
@@ -165,7 +169,7 @@ enum MemoryCeiling {
                             // measured at a 1.7 GB peak, and a page someone is watching is not a runaway one.
                             let watched = tab.isPlayingAudio || (tab.host as? BrowserWindow)?.shell.selected === tab
                             if watched, bytes < ceiling * 2 { continue }
-                            stop(tab, bytes: bytes)
+                            stop(tab, bytes: bytes, made: made[pid] ?? "")
                         }
                     }
                     schedule()
@@ -174,8 +178,37 @@ enum MemoryCeiling {
         }
     }
 
-    private static func stop(_ tab: Tab, bytes: UInt64) {
+    /// What each page past the ceiling was made of (the JavaScript heap, WebKit's own, graphics), by macOS's `footprint`,
+    /// asked once per process: a page ended for its memory otherwise leaves only a number to go on.
+    nonisolated(unsafe) private static var described: [pid_t: String] = [:]
+
+    /// Called on `queue` alone.
+    nonisolated private static func breakdown(_ pid: pid_t) -> String {
+        if let known = described[pid] { return known }
+        let process = Process(), pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/footprint")
+        process.arguments = ["-p", "\(pid)"]
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return "" }
+        nonisolated(unsafe) let running = process
+        DispatchQueue.global().asyncAfter(deadline: .now() + 6) { if running.isRunning { running.terminate() } }
+        let said = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile().prefix(12_000), as: UTF8.self)
+        described[pid] = said
+        return said
+    }
+
+    /// memory-report.txt beside the session, newest first, kept under 100 KB. On this Mac only.
+    private static func report(_ tab: Tab, _ web: WKWebView, _ bytes: UInt64, _ made: String) {
+        let file = Store.folder.appendingPathComponent("memory-report.txt")
+        let head = "\(ISO8601DateFormatter().string(from: Date())) \(web.url?.host ?? "?"): \(bytes >> 20) MB, the agent watching: \(tab.agentWatched), on screen: \(tab.isOnScreen)\n"
+        let old = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        try? String((head + made + "\n" + old).prefix(100_000)).write(to: file, atomically: true, encoding: .utf8)
+    }
+
+    private static func stop(_ tab: Tab, bytes: UInt64, made: String) {
         guard let web = tab.webView else { return }
+        report(tab, web, bytes, made)
         Trail.noteCounted("memory.stop", ["page_mb": Int(bytes >> 20), "frozen_tab": tab.isFrozen, "shown": tab.isOnScreen])
         if tab.isFrozen {
             Debug.log("memory", "\(tab.name): \(bytes >> 20) MB, past the ceiling of \(ceiling >> 20) MB; frozen page unloaded")

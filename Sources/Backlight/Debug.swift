@@ -177,10 +177,11 @@ final class Debug {
         if (t && t !== window && (t.src || t.href)) return report("couldn't load", (t.tagName || "") + " " + String(t.src || t.href).split("?")[0]);
         report("error", (e.message || e) + " @" + (e.filename || "").split("?")[0] + ":" + e.lineno);
       }, true);
-      const describe = (x) => x && typeof x === "object" ? (x.name || "") + ": " + (x.message || JSON.stringify(x)) + " @" + String(x.stack || "").split("\\n")[0] : String(x);
+      \(JSBrief.source)
+      const describe = (x) => x && typeof x === "object" ? (x.name || "") + ": " + (x.message || brief(x, 300)) + " @" + String(x.stack || "").split("\\n")[0] : String(x);
       addEventListener("unhandledrejection", (e) => report("unhandled rejection", describe(e.reason)));
       const original = console.error.bind(console);
-      console.error = (...a) => { report("console.error", a.map((x) => x && x.message ? x.message : String(x)).join(" ")); return original(...a); };
+      console.error = (...a) => { report("console.error", a.map((x) => x && x.message ? String(x.message) : brief(x, 300)).join(" ")); return original(...a); };
     })();
     """, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
 

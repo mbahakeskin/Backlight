@@ -2321,7 +2321,8 @@ private struct Call {
             if (!window.__backlightLog) {
               const log = window.__backlightLog = { lines: [] };
               const sensitive = /pass(word|wd)?|pwd|secret|token|otp|cvv|cvc|card.?num|credential|authoriz|api.?key|session|jwt|ssn|private/i;
-              const text = (x) => { try { if (x && x.message) return String(x.message); if (typeof x === "string") return x; return JSON.stringify(x); } catch (e) { return String(x); } };
+              \(JSBrief.source)
+              const text = (x) => { try { if (x && x.message) return String(x.message).slice(0, 600); return brief(x, 600); } catch (e) { return "[unreadable]"; } };
               const add = (kind, args) => {
                 let t = args.map(text).join(" ");
                 if (sensitive.test(t)) t = "[hidden: it may hold a secret]";

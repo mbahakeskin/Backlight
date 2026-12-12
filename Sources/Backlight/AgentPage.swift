@@ -1348,7 +1348,7 @@ enum AgentPage {
     /// `bodies` the page's own fetch and XHR calls are told in full: headers
     /// and bodies, with what looks like a secret replaced.
     static func watch(bodies: Bool) -> WKUserScript {
-        WKUserScript(source: watchSource.replacingOccurrences(of: "__BODIES__", with: bodies ? "true" : "false"),
+        WKUserScript(source: watchSource.replacingOccurrences(of: "__BRIEF__", with: JSBrief.source).replacingOccurrences(of: "__BODIES__", with: bodies ? "true" : "false"),
                      injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
     }
 
@@ -1364,11 +1364,8 @@ enum AgentPage {
       const off = () => window.__backlightWatchOff === true;
       const bodies = __BODIES__;
       const post = (kind, text, detail) => { if (off()) return; try { bridge.postMessage({ kind, text: String(text).slice(0, 2000), detail: detail ? String(detail).slice(0, 14000) : "", frame: window === top ? "" : location.host }); } catch (e) {} };
-      const show = (x) => {
-        if (x instanceof Error) return (x.name || "Error") + ": " + x.message;
-        if (typeof x === "object" && x !== null) { try { return JSON.stringify(x); } catch (e) { return String(x); } }
-        return String(x);
-      };
+      __BRIEF__
+      const show = (x) => brief(x, 2000);
       for (const level of ["log", "info", "warn", "error", "debug"]) {
         const original = console[level];
         if (typeof original !== "function") continue;
@@ -1392,6 +1389,7 @@ enum AgentPage {
       const textual = (type) => /(json|text|xml|javascript|html|x-www-form-urlencoded|graphql)/i.test(type || "");
       const bodyText = (value, type) => {
         let text = String(value);
+        if (text.length > 2e6) return "[too long to keep: " + text.length + " characters]";
         try { if (/json/i.test(type || "") || /^\s*[\[{]/.test(text)) return JSON.stringify(scrub(JSON.parse(text), 0)).slice(0, 6000); } catch (e) {}
         if (/x-www-form-urlencoded/i.test(type || "") || /^[\w.%+\-\[\]]+=/.test(text)) {
           try { const p = new URLSearchParams(text); for (const k of [...p.keys()]) if (sensitive.test(k)) p.set(k, "[hidden]"); return p.toString().slice(0, 6000); } catch (e) {}
@@ -1427,6 +1425,16 @@ enum AgentPage {
           .then((m) => post("network", line, m ? detail(method, url, status, ms, m.req, m.res) : ""), () => post("network", line));
       };
 
+      const readSome = async (r) => {
+        const reader = r.body.getReader(), decoder = new TextDecoder();
+        let text = "";
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) return text + decoder.decode();
+          text += decoder.decode(value, { stream: true });
+          if (text.length > 2e6) { reader.cancel(); return "[too long to keep]"; }
+        }
+      };
       const realFetch = window.fetch;
       if (realFetch) window.fetch = function (input, init) {
         if (off()) return realFetch.apply(this, arguments);
@@ -1441,7 +1449,8 @@ enum AgentPage {
           if (bodies) {
             const type = r.headers.get("content-type") || "", size = Number(r.headers.get("content-length") || 0);
             const res = { headers: headersOf(r.headers), body: "" };
-            more = textual(type) && size < 2e6 ? r.clone().text().then((t) => ({ req, res: { ...res, body: t } }), () => ({ req, res })) : { req, res };
+            // A stream that never ends (server-sent events) is not read, and no body past 2 MB is kept.
+            more = textual(type) && !/event-stream/i.test(type) && size < 2e6 && r.body ? readSome(r.clone()).then((t) => ({ req, res: { ...res, body: t } }), () => ({ req, res })) : { req, res };
           }
           sent(method, url, r.status, started, more);
         }, (e) => sent(method, url, "failed: " + (e && e.message), started, null));
@@ -1466,7 +1475,7 @@ enum AgentPage {
               const raw = this.getAllResponseHeaders().trim().split(/\r?\n/).filter(Boolean).reduce((h, l) => { const i = l.indexOf(":"); if (i > 0) h[l.slice(0, i).trim()] = l.slice(i + 1).trim(); return h; }, {});
               const type = this.getResponseHeader("content-type") || "";
               let text = "";
-              if (textual(type)) text = this.responseType === "" || this.responseType === "text" ? this.responseText : this.responseType === "json" ? JSON.stringify(this.response) : "";
+              if (textual(type)) text = this.responseType === "" || this.responseType === "text" ? this.responseText : this.responseType === "json" ? brief(this.response, 6000, sensitive) : "";
               more = { req: { headers: headersOf(this.__agentHeaders || {}), body: sentBody(body) }, res: { headers: headersOf(raw), body: text } };
             } catch (e) { more = null; }
           }

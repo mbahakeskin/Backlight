@@ -12,6 +12,19 @@ final class PopoutWindow: NSObject, WKWebExtensionWindow {
     let size: CGSize
     weak var owner: BrowserWindow?
 
+    /// What extensions are given for this window (ExtensionStand).
+    private var standing: (any WKWebExtensionWindow)?
+    var stand: any WKWebExtensionWindow {
+        if let standing { return standing }
+        let made = WindowStand()
+        made.target = self
+        standing = made
+        return made
+    }
+
+    /// The one an earlier core gave them for it.
+    func take(_ kept: Any?) { standing = ExtensionStand.adopt(kept, for: self) as? any WKWebExtensionWindow }
+
     init(tab: Tab, size: CGSize, owner: BrowserWindow) {
         self.tab = tab
         self.size = size
@@ -19,8 +32,8 @@ final class PopoutWindow: NSObject, WKWebExtensionWindow {
         super.init()
     }
 
-    func tabs(for context: WKWebExtensionContext) -> [any WKWebExtensionTab] { [tab] }
-    func activeTab(for context: WKWebExtensionContext) -> (any WKWebExtensionTab)? { tab }
+    func tabs(for context: WKWebExtensionContext) -> [any WKWebExtensionTab] { [tab.stand] }
+    func activeTab(for context: WKWebExtensionContext) -> (any WKWebExtensionTab)? { tab.stand }
     func windowType(for context: WKWebExtensionContext) -> WKWebExtension.WindowType { .popup }
     func windowState(for context: WKWebExtensionContext) -> WKWebExtension.WindowState { .normal }
     func isPrivate(for context: WKWebExtensionContext) -> Bool { false }
@@ -52,7 +65,7 @@ extension BrowserWindow {
         tab.makeWebView().isHidden = false
         shell.popout = popout
         ClipboardGuard.began(popout)
-        Extensions.shared.controller.didOpenWindow(popout)
+        Extensions.shared.controller.didOpenWindow(popout.stand)
         Extensions.shared.opened(tab)
         if let url = urls.first { tab.load(url) }
         showPanel(.popout)
@@ -60,14 +73,12 @@ extension BrowserWindow {
     }
 
     /// The one the core before had open (Handover): its page as it is.
-    func adoptPopout(_ tab: Tab, size: CGSize, was old: Any?) {
+    func adoptPopout(_ tab: Tab, size: CGSize, stand: Any?) {
         let popout = PopoutWindow(tab: tab, size: size, owner: self)
+        popout.take(stand)
         tab.popout = popout
         shell.popout = popout
         ClipboardGuard.began(popout)
-        Extensions.shared.controller.didOpenWindow(popout)
-        Extensions.shared.opened(tab)
-        if let old = old as? any WKWebExtensionWindow { Extensions.shared.controller.didCloseWindow(old) }
         showPanel(.popout)
     }
 
@@ -82,7 +93,7 @@ extension BrowserWindow {
         shell.popout = nil
         ClipboardGuard.ended(popout)
         Extensions.shared.closed(popout.tab, windowClosing: true)
-        Extensions.shared.controller.didCloseWindow(popout)
+        Extensions.shared.controller.didCloseWindow(popout.stand)
         popout.tab.popout = nil
         popout.tab.discard()
     }

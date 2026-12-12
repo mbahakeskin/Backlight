@@ -246,7 +246,7 @@ enum Windows {
         let window = BrowserWindow()
         all.append(window)
         Trail.note("window.open", ["windows": all.count, "private": privately])
-        Extensions.shared.controller.didOpenWindow(window)
+        Extensions.shared.controller.didOpenWindow(window.stand)
         window.showWindow(nil)
         if !empty { window.ask(.newTab(privately: privately)) }
         return window
@@ -256,6 +256,6 @@ enum Windows {
         all.removeAll { $0 === window }
         Trail.note("window.closed", ["windows": all.count])
         if keyed === window { keyed = nil }
-        Extensions.shared.controller.didCloseWindow(window)
+        Extensions.shared.controller.didCloseWindow(window.stand)
     }
 }

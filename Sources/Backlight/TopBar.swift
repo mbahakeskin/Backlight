@@ -370,7 +370,7 @@ struct ExtensionButton: View {
         // Read so the button redraws when the extension changes it.
         let _ = Extensions.shared.actions
         let target = tab?.isPrivate == false ? tab : nil
-        let action = context.action(for: target)
+        let action = context.action(for: target?.stand)
         let icon = action?.icon(for: CGSize(width: 16, height: 16)) ?? context.webExtension.icon(for: CGSize(width: 16, height: 16))
         Button {
             // Nothing here may read the action's popup web view or popover:
@@ -379,7 +379,7 @@ struct ExtensionButton: View {
             let name = context.webExtension.displayName ?? "extension"
             Debug.log("extension", "\(name) button pressed; popup: \(action?.presentsPopup == true ? "yes" : "no"), enabled: \(action?.isEnabled ?? false)")
             let asked = Extensions.shared.popupsAsked
-            context.performAction(for: target)
+            context.performAction(for: target?.stand)
             if action?.presentsPopup == true {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
                     if Extensions.shared.popupsAsked == asked { Debug.log("extension", "\(name): WebKit never asked for the popup") }

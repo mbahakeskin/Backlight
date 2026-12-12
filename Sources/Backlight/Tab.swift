@@ -143,6 +143,15 @@ final class Tab: NSObject, Identifiable {
     @ObservationIgnored var stageSize: CGSize?
     /// The window an extension asked for, when this page is its popup (Popout.swift).
     @ObservationIgnored var popout: PopoutWindow?
+    /// What extensions are given for this tab, the same one for as long as it lasts (ExtensionStand).
+    @ObservationIgnored private var standing: (any WKWebExtensionTab)?
+    var stand: any WKWebExtensionTab {
+        if let standing { return standing }
+        let made = TabStand()
+        made.target = self
+        standing = made
+        return made
+    }
     @ObservationIgnored var look: NSAppearance.Name?
     @ObservationIgnored var javaScriptOff = false
     @ObservationIgnored var imagesOff = false
@@ -958,6 +967,7 @@ extension Tab {
     func carried() -> NSMutableDictionary {
         let d = NSMutableDictionary()
         d["id"] = id.uuidString
+        d["stand"] = stand
         d["private"] = isPrivate
         d["saved"] = try? JSONEncoder().encode(Session.snapshot(of: self))
         d["unloaded"] = isUnloaded
@@ -997,6 +1007,7 @@ extension Tab {
 
     /// The page let go of, not closed: nothing of this core's left on it or watching it.
     func release() {
+        standing = nil
         guard let web = webView else { return }
         AgentPage.watch(self, false)
         watching = []
@@ -1012,6 +1023,7 @@ extension Tab {
 
     convenience init(adopting d: NSDictionary, groups: inout [String: TabGroup]) {
         self.init(privately: d["private"] as? Bool ?? false)
+        standing = ExtensionStand.adopt(d["stand"], for: self) as? any WKWebExtensionTab
         id = (d["id"] as? String).flatMap(UUID.init(uuidString:)) ?? id
         let flags = d["flags"] as? [String: Bool] ?? [:]
         if let data = d["saved"] as? Data, let saved = try? JSONDecoder().decode(Session.SavedTab.self, from: data) {

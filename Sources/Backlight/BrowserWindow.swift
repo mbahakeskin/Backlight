@@ -1404,6 +1404,15 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 
     /// The extension popup last put up.
     private weak var extensionPopup: NSPopover?
+    /// What extensions are given for this window (ExtensionStand).
+    private var standing: (any WKWebExtensionWindow)?
+    var stand: any WKWebExtensionWindow {
+        if let standing { return standing }
+        let made = WindowStand()
+        made.target = self
+        standing = made
+        return made
+    }
 
     /// The layout changed in Settings: the top bar, or everything in the
     /// sidebar.
@@ -2625,7 +2634,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 
     func windowDidBecomeKey(_ notification: Notification) {
         Windows.becameKey(self)
-        Extensions.shared.controller.didFocusWindow(self)
+        Extensions.shared.controller.didFocusWindow(stand)
         settleLevel()
         // The menu bar and the Dock hide for a window in Backlight's full
         // screen only. Only what it set is taken back: macOS's own full
@@ -2943,6 +2952,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         let d = NSMutableDictionary()
         guard let window = window as? ShellWindow else { return d }
         d["window"] = window
+        d["stand"] = stand
         d["anchor"] = anchor?.nsWindow
         d["windowedFrame"] = windowedFrame.map { NSValue(rect: $0) }
         d["behaviorBefore"] = behaviorBeforeAnchor.map { NSNumber(value: $0.rawValue) }
@@ -2958,8 +2968,6 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                     state["inPage"] = at
                     state["holder"] = page.subviews[at]
                 }
-                // For the extensions, which are told this tab became the next core's.
-                state["was"] = tab
                 return state
             }
         }
@@ -3017,7 +3025,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             d["peek"] = peek
         }
         if let popout = shell.popout, shell.panel == .popout {
-            d["popout"] = ["tab": popout.tab.carried(), "size": NSValue(size: popout.size), "was": popout]
+            d["popout"] = ["tab": popout.tab.carried(), "size": NSValue(size: popout.size), "stand": popout.stand]
         }
         return d
     }
@@ -3096,7 +3104,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             var groups: [String: TabGroup] = [:]
             let tab = Tab(adopting: state, groups: &groups)
             tab.host = self
-            adoptPopout(tab, size: size, was: popout["was"])
+            adoptPopout(tab, size: size, stand: popout["stand"])
         }
         // The popovers hang from buttons that are not there until the bar is laid out.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
@@ -3141,14 +3149,15 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         toastTimer.invalidate()
         for timer in Array(revealing.values) + Array(hiding.values) { timer.invalidate() }
         for tab in shell.allTabs { tab.release() }
+        standing = nil
         window.hooks = nil
         self.window = nil
     }
 
     private func adopt(_ d: NSDictionary) {
         guard let window = window as? ShellWindow else { return }
-        // Told of before its tabs, which each take an old one's place (Extensions.replaced).
-        Extensions.shared.controller.didOpenWindow(self)
+        // Extensions know the window and its tabs already: what they were given for each is pointed here.
+        standing = ExtensionStand.adopt(d["stand"], for: self) as? any WKWebExtensionWindow
         windowedFrame = (d["windowedFrame"] as? NSValue)?.rectValue
         behaviorBeforeAnchor = (d["behaviorBefore"] as? NSNumber).map { NSWindow.CollectionBehavior(rawValue: $0.uintValue) }
         shell.fullScreen = window.edgeToEdge || window.styleMask.contains(.fullScreen)
@@ -3173,7 +3182,6 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                     if let holder = state["holder"] as? NSView { holders[ObjectIdentifier(web)] = holder }
                 }
                 if (state["flags"] as? [String: Bool])?["autoPicture"] == true { moved.append(tab) }
-                Extensions.shared.replaced(state["was"], with: tab)
                 return tab
             }
             for (tab, state) in zip(made, states) {

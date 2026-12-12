@@ -128,7 +128,7 @@ enum Unbreak {
         window.say("Page not working? The ad blocker may have taken something it needs", actions: [
             Toast.Action(title: "uBlock", symbol: "shield.slash", help: "Open uBlock to let this site off", label: "Open uBlock's panel") { [weak tab] in
                 guard let tab, let blocker = Extensions.shared.contexts.first(where: { $0.uniqueIdentifier == Extensions.blockerID }) else { return }
-                blocker.performAction(for: tab)
+                blocker.performAction(for: tab.stand)
             }
         ], lasting: true)
     }

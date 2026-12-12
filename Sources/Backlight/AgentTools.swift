@@ -3383,7 +3383,7 @@ extension Call {
                 }
                 return nil
             }
-            if let items = walk(context.menuItems(for: tab)) { return (name, items) }
+            if let items = walk(context.menuItems(for: tab.stand)) { return (name, items) }
         }
         return (nil, [])
     }

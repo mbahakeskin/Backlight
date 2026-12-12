@@ -101,12 +101,6 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
         for context in contexts { listen(to: context) }
     }
 
-    /// The tab `old`, of the core before, is `tab` from now.
-    func replaced(_ old: Any?, with tab: Tab) {
-        guard let old = old as? any WKWebExtensionTab else { return }
-        controller.didReplaceTab(old, with: tab)
-    }
-
     /// At launch: every extension added before, then the ad blocker (see
     /// below). `loaded` is called once those added before are in (or after
     /// three seconds at most), for the pages to open then: a page already
@@ -420,7 +414,7 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
         Debug.log("extension", "loaded \(found.displayName ?? id) \(found.version ?? "")")
         for error in found.errors { Debug.log("extension", "\(found.displayName ?? id) manifest: \(error.localizedDescription)") }
         listen(to: context)
-        for window in Windows.all { context.didOpenWindow(window) }
+        for window in Windows.all { context.didOpenWindow(window.stand) }
     }
 
     private func listen(to context: WKWebExtensionContext) {
@@ -839,25 +833,25 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
     // access to private data as it loads). WebKit knows privacy by window,
     // and private tabs here share windows with ordinary ones, so to an
     // extension they look like any other tab.
-    func opened(_ tab: Tab) { controller.didOpenTab(tab) }
-    func closed(_ tab: Tab, windowClosing: Bool = false) { controller.didCloseTab(tab, windowIsClosing: windowClosing) }
+    func opened(_ tab: Tab) { controller.didOpenTab(tab.stand) }
+    func closed(_ tab: Tab, windowClosing: Bool = false) { controller.didCloseTab(tab.stand, windowIsClosing: windowClosing) }
     func activated(_ tab: Tab?, previous: Tab?) {
         guard let tab else { return }
-        controller.didActivateTab(tab, previousActiveTab: previous)
+        controller.didActivateTab(tab.stand, previousActiveTab: previous?.stand)
     }
     func changed(_ tab: Tab, _ properties: WKWebExtension.TabChangedProperties) {
-        controller.didChangeTabProperties(properties, for: tab)
+        controller.didChangeTabProperties(properties, for: tab.stand)
     }
 
     // MARK: - WKWebExtensionControllerDelegate
 
     func webExtensionController(_ controller: WKWebExtensionController, openWindowsFor extensionContext: WKWebExtensionContext) -> [any WKWebExtensionWindow] {
         let ordered = NSApp.orderedWindows.compactMap { $0.windowController as? BrowserWindow }
-        return ordered.isEmpty ? Windows.all : ordered
+        return (ordered.isEmpty ? Windows.all : ordered).map(\.stand)
     }
 
     func webExtensionController(_ controller: WKWebExtensionController, focusedWindowFor extensionContext: WKWebExtensionContext) -> (any WKWebExtensionWindow)? {
-        Windows.front
+        Windows.front?.stand
     }
 
     func webExtensionController(_ controller: WKWebExtensionController, openNewTabUsing configuration: WKWebExtension.TabConfiguration, for extensionContext: WKWebExtensionContext, completionHandler: @escaping ((any WKWebExtensionTab)?, (any Error)?) -> Void) {
@@ -870,24 +864,24 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
             completionHandler(nil, nil)
             return
         }
-        let window = (configuration.window as? BrowserWindow) ?? Windows.front ?? Windows.open(empty: true)
+        let window = (ExtensionStand.behind(configuration.window) as? BrowserWindow) ?? Windows.front ?? Windows.open(empty: true)
         let tab = Tab(privately: false, opening: configuration.url)
         tab.pinned = configuration.shouldBePinned
-        window.insert(tab, after: configuration.parentTab as? Tab, select: configuration.shouldBeActive)
+        window.insert(tab, after: ExtensionStand.behind(configuration.parentTab) as? Tab, select: configuration.shouldBeActive)
         if let url = configuration.url { tab.load(url) }
-        completionHandler(tab, nil)
+        completionHandler(tab.stand, nil)
     }
 
     func webExtensionController(_ controller: WKWebExtensionController, openNewWindowUsing configuration: WKWebExtension.WindowConfiguration, for extensionContext: WKWebExtensionContext, completionHandler: @escaping ((any WKWebExtensionWindow)?, (any Error)?) -> Void) {
         // A popup (Bitwarden's pop out) is a panel over the front window, not a window of its own.
         if configuration.windowType == .popup, !configuration.tabURLs.isEmpty, let front = Windows.front {
-            completionHandler(front.openPopout(urls: configuration.tabURLs, size: configuration.frame.size), nil)
+            completionHandler(front.openPopout(urls: configuration.tabURLs, size: configuration.frame.size).stand, nil)
             return
         }
         let window = Windows.open(empty: true)
         for url in configuration.tabURLs { window.open(url, select: true) }
         if configuration.frame != .zero { window.window?.setFrame(configuration.frame, display: true) }
-        completionHandler(window, nil)
+        completionHandler(window.stand, nil)
     }
 
     func webExtensionController(_ controller: WKWebExtensionController, openOptionsPageFor extensionContext: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
@@ -1040,14 +1034,40 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
 
 // MARK: - tabs and windows, as extensions see them
 
+/// What WebKit is given for a tab or a window. It numbers them by the object it was handed, and extensions keep what
+/// they know of a page under that number: a password manager offers nothing for a page whose tab has a new one. So the
+/// object stays for as long as the tab does, across updates too, and each core points it at its own (see Handover).
+/// What it answers to is asked once, when WebKit first sees it: a method a tab or window has must stay.
+nonisolated class ExtensionStand: NSObject {
+    @objc nonisolated(unsafe) weak var target: NSObject?
+
+    override func responds(to selector: Selector!) -> Bool { super.responds(to: selector) || target?.responds(to: selector) == true }
+    override func forwardingTarget(for selector: Selector!) -> Any? { target }
+
+    /// The tab or window behind what WebKit hands back, whichever core made it.
+    static func behind(_ object: Any?) -> Any? {
+        (object as? NSObject).flatMap { $0.responds(to: NSSelectorFromString("target")) ? $0.value(forKey: "target") : nil }
+    }
+
+    /// The one an earlier core made, now standing for `object`.
+    static func adopt(_ stand: Any?, for object: NSObject) -> NSObject? {
+        guard let stand = stand as? NSObject else { return nil }
+        stand.setValue(object, forKey: "target")
+        return stand
+    }
+}
+
+nonisolated final class TabStand: ExtensionStand, WKWebExtensionTab {}
+nonisolated final class WindowStand: ExtensionStand, WKWebExtensionWindow {}
+
 extension Tab: WKWebExtensionTab {
     private var browser: BrowserWindow? { host as? BrowserWindow }
 
-    func window(for context: WKWebExtensionContext) -> (any WKWebExtensionWindow)? { popout ?? browser }
+    func window(for context: WKWebExtensionContext) -> (any WKWebExtensionWindow)? { popout?.stand ?? browser?.stand }
     func indexInWindow(for context: WKWebExtensionContext) -> Int {
         popout != nil ? 0 : browser?.shell.tabs.firstIndex(of: self) ?? NSNotFound
     }
-    func parentTab(for context: WKWebExtensionContext) -> (any WKWebExtensionTab)? { opener }
+    func parentTab(for context: WKWebExtensionContext) -> (any WKWebExtensionTab)? { opener?.stand }
     /// None while frozen: WebKit's extension code would run scripts in it,
     /// and a frozen view throws (see Freeze).
     func webView(for context: WKWebExtensionContext) -> WKWebView? { isFrozen ? nil : webView }
@@ -1106,9 +1126,9 @@ extension Tab: WKWebExtensionTab {
 }
 
 extension BrowserWindow: WKWebExtensionWindow {
-    func tabs(for context: WKWebExtensionContext) -> [any WKWebExtensionTab] { shell.tabs }
+    func tabs(for context: WKWebExtensionContext) -> [any WKWebExtensionTab] { shell.tabs.map(\.stand) }
     func activeTab(for context: WKWebExtensionContext) -> (any WKWebExtensionTab)? {
-        shell.selected
+        shell.selected?.stand
     }
     func windowType(for context: WKWebExtensionContext) -> WKWebExtension.WindowType { .normal }
     func windowState(for context: WKWebExtensionContext) -> WKWebExtension.WindowState {

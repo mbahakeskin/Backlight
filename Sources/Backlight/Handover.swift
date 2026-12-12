@@ -20,7 +20,7 @@ nonisolated enum Running {
 }
 
 enum Handover {
-    static let format = 1
+    static let format = 2
 
     /// What the core before passed on, while it is being taken up.
     static private(set) var carried: NSDictionary?
@@ -164,12 +164,10 @@ enum Handover {
         for state in carried["windows"] as? [NSDictionary] ?? [] {
             let window = BrowserWindow(adopting: state)
             Windows.all.append(window)
-            if let old = state["was"] as? any WKWebExtensionWindow { Extensions.shared.controller.didCloseWindow(old) }
         }
         Sleep.take(popups: carried["popups"] as? [[String: String]] ?? [])
         if let front = (carried["front"] as? NSWindow)?.windowController as? BrowserWindow {
             Windows.becameKey(front)
-            Extensions.shared.controller.didFocusWindow(front)
         }
         Translate.resume(carried["translating"] as? [String] ?? [])
         Session.touch()

@@ -25,7 +25,7 @@ enum ExtensionsMenu {
             let tab = Windows.front?.shell.selected
             let target = tab?.isPrivate == false ? tab : nil
             for context in Extensions.shared.contexts {
-                let action = context.action(for: target)
+                let action = context.action(for: target?.stand)
                 let item = NSMenuItem(title: context.webExtension.displayName ?? "Extension", action: #selector(chosen(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = context.uniqueIdentifier
@@ -61,7 +61,7 @@ enum ExtensionsMenu {
             ExtensionsMenu.chosenAt = NSEvent.mouseLocation
             let tab = Windows.front?.shell.selected
             Debug.log("extension", "\(context.webExtension.displayName ?? "extension") chosen from the Extensions menu")
-            context.performAction(for: tab?.isPrivate == false ? tab : nil)
+            context.performAction(for: tab?.isPrivate == false ? tab?.stand : nil)
         }
 
         @objc func manage(_ item: NSMenuItem) {

@@ -318,7 +318,7 @@ final class AgentAccess {
                 : .failure("The agent was turned off in Backlight's Settings › Agents. Tell the person; don't try another way.")
             // Written down and sent on another thread: a picture is hundreds of kilobytes of text,
             // and the main thread is the person's.
-            let answer = AgentAnswer(value: ["id": id, "content": reply.parts, "error": reply.failed])
+            let answer = AgentAnswer(value: ["id": id, "content": reply.parts, "error": reply.failed, "missed": reply.missed])
             DispatchQueue.global(qos: .utility).async {
                 if let data = try? JSONSerialization.data(withJSONObject: answer.value) { connection.send(data) }
                 DispatchQueue.main.async { MainActor.assumeIsolated { AgentAccess.shared.underway -= 1 } }
@@ -334,7 +334,15 @@ final class AgentAccess {
         if connections.isEmpty {
             // No network limit stays on a tab once the agent that put it there is gone.
             InspectorWatch.liftAll()
-            stop(listening: false, announce: true)
+            if client == "Backlight --call" {
+                // A shell's `--call` ends with each call, and the next one comes in a moment: its tabs are not let go (and their
+                // console and network not unwatched, which lost what a page logged between two calls) until they have been quiet
+                // for as long as any agent's are (`letGoAfter`).
+                Features.clearTransient()
+                once = [:]
+            } else {
+                stop(listening: false, announce: true)
+            }
         }
     }
 

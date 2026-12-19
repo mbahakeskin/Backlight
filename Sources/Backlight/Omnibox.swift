@@ -216,14 +216,17 @@ struct OmniboxView: View {
                     .padding(6)
                 }
             }
-            .frame(width: 640)
+            .frame(maxWidth: 640)
             .glassEffect(.regular, in: .rect(cornerRadius: 18))
             // The site's colour, barely there.
             .overlay(RoundedRectangle(cornerRadius: 18).fill((tint ?? .clear).opacity(0.07)).allowsHitTesting(false))
             .animation(.easeOut(duration: 0.2), value: tint)
             // Where the card is, for a click beside it that SwiftUI does not take (BrowserWindow.ask).
             .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { window.omniboxCard = $0 }
-            .padding(.top, 150)
+            // A narrow window gives the card its width less a margin each side, not a card cut at both edges.
+            .padding(.horizontal, 20)
+            // On the empty page the card sits higher, so that the sites have the sky under it to themselves.
+            .padding(.top, shell.selected == nil ? 96 : 150)
         }
         .onAppear {
             // The tab's own address, to change.
@@ -378,39 +381,46 @@ struct EmptyPage: View {
 
     var body: some View {
         let sites = sites
-        ZStack {
-        BacklightGround()
-        VStack(spacing: 28) {
-            if !sites.isEmpty {
-                HStack(spacing: 10) {
-                    ForEach(sites, id: \.host) { site in
-                        Button { window.open(site.url, select: true) } label: {
-                            VStack(spacing: 8) {
-                                Text(site.host.first?.isLetter == true ? String(site.host.prefix(1)).uppercased() : "·")
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .frame(width: 34, height: 34)
-                                    .background(Circle().fill(Color.primary.opacity(0.08)))
-                                Text(site.host)
-                                    .font(.system(size: 11))
-                                    .lineLimit(1)
-                                    .foregroundStyle(.secondary)
+        GeometryReader { geo in
+            let w = geo.size.width, h = geo.size.height
+            // As many sites as the width holds (92 wide, 10 apart, a margin each side): a narrow window shows fewer, not a row cut off.
+            let fit = max(1, Int((w - 40 + 10) / 102))
+            ZStack {
+                BacklightGround()
+                // The places visited most are in the sky between the search field and the peaks (the ranges rise to about a
+                // third of the way down, so the row ends there); the button is in the middle, on the land.
+                if !sites.isEmpty {
+                    HStack(spacing: 10) {
+                        ForEach(Array(sites.prefix(fit)), id: \.host) { site in
+                            Button { window.open(site.url, select: true) } label: {
+                                VStack(spacing: 8) {
+                                    Text(site.host.first?.isLetter == true ? String(site.host.prefix(1)).uppercased() : "·")
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .frame(width: 34, height: 34)
+                                        .background(Circle().fill(Color.primary.opacity(0.08)))
+                                    Text(site.host)
+                                        .font(.system(size: 11))
+                                        .lineLimit(1)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.horizontal, 6)
+                                .frame(width: 92, height: 84)
+                                .glassEffect(.regular, in: .rect(cornerRadius: Metrics.radius))
+                                .contentShape(Rectangle())
                             }
-                            .padding(.horizontal, 6)
-                            .frame(width: 92, height: 84)
-                            .glassEffect(.regular, in: .rect(cornerRadius: Metrics.radius))
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                            .help(site.url.absoluteString)
                         }
-                        .buttonStyle(.plain)
-                        .help(site.url.absoluteString)
                     }
+                    .position(x: w / 2, y: max(96 + 54 + 24, h * 0.36 - 84) + 42)
                 }
+                Button { window.ask(.newTab(privately: false)) } label: {
+                    Label("New Tab", systemImage: "plus").padding(.horizontal, 8)
+                }
+                .buttonStyle(.glass)
+                .controlSize(.large)
+                .position(x: w / 2, y: h * 0.5)
             }
-            Button { window.ask(.newTab(privately: false)) } label: {
-                Label("New Tab", systemImage: "plus").padding(.horizontal, 8)
-            }
-            .buttonStyle(.glass)
-            .controlSize(.large)
-        }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

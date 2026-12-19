@@ -217,19 +217,24 @@ struct BacklightGround: View {
                     .draw(in: CGRect(x: 0, y: h * 0.30, width: w, height: h * 0.60), angle: 90)
             }
             if part != .land {
-                // The sky: calm, sparse lines, only above the ridge.
-                NSGraphicsContext.saveGraphicsState()
-                let above = NSBezierPath()
-                above.move(to: CGPoint(x: -8, y: h + 8))
-                row(above, w, start: false) { ground($0) + 6 }
-                above.line(to: CGPoint(x: w + 8, y: h + 8))
-                above.close()
-                above.addClip()
+                // The sky is a layer of its own, lines across the whole canvas; then the mountains are put over it: the land under
+                // the highest outline of any range is cleared from the layer, so that a line ends exactly where a mountain begins
+                // (it ran on through the nearer ranges, whose peaks stand higher than the far one's valleys, and stopped short of the
+                // ridge by a few points).
                 let sky = NSBezierPath()
                 var y0 = h * 0.30
                 while y0 < h + 20 { let base = y0; row(sky, w) { base + 3 * sin($0 / 380 * 2 * .pi + base / 50) }; y0 += 19 }
                 stroke(sky, width: thin.0, alpha: thin.1 * 0.8)
-                NSGraphicsContext.restoreGraphicsState()
+                let outline = { (x: CGFloat) in pattern == .layers ? (0..<5).map { ridge(x, w: w, h: h, layer: $0) }.max()! : ground(x) }
+                let land = NSBezierPath()
+                land.move(to: CGPoint(x: -8, y: -8))
+                row(land, w, start: false, outline)
+                land.line(to: CGPoint(x: w + 8, y: -8))
+                land.close()
+                NSGraphicsContext.current?.compositingOperation = .clear
+                NSColor.black.setFill()
+                land.fill()
+                NSGraphicsContext.current?.compositingOperation = .sourceOver
             }
             if part != .sky {
                 if pattern == .mountains {

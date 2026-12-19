@@ -11,6 +11,9 @@ enum AgentTools {
     struct Reply {
         var parts: [[String: Any]]
         var failed = false
+        /// The call was understood and answered, and the answer is "no": nothing found, the wait ran out. A shell reads it
+        /// as exit status 4, so `until` and `if` can use these calls.
+        var missed = false
 
         static func text(_ text: String) -> Reply { Reply(parts: [["type": "text", "text": text]]) }
         static func failure(_ text: String) -> Reply { Reply(parts: [["type": "text", "text": text]], failed: true) }
@@ -35,7 +38,7 @@ enum AgentTools {
 
     private static func tool(_ name: String, _ description: String, _ properties: [String: [String: Any]] = [:], required: [String] = [], reads: Bool = false) -> [String: Any] {
         var all = properties
-        if all["tab"] == nil, !["tabs", "open", "batch", "history", "bookmarks", "downloads", "clipboard", "extensions", "features", "read_pages", "help", "settle"].contains(name) {
+        if all["tab"] == nil, !["tabs", "open", "batch", "history", "bookmarks", "downloads", "clipboard", "extensions", "features", "read_pages", "help", "settle", "codegen"].contains(name) {
             all["tab"] = ["type": "integer", "description": "The tab's number from `tabs`. Left out: the tab you opened last (not the one the person is looking at: for one of theirs, give its number)."]
         }
         // What the acting tools take besides: a few words on the effect, for the person's list of what the agent did.
@@ -137,6 +140,7 @@ enum AgentTools {
             "full_page": ["type": "boolean", "description": "The page beyond the view: with `tile`, one view of it (tile 1 is the top, and the answer says how many there are); with `overview`, all of it as one small picture. Positions in either are not the ones `click` takes."],
             "tile": ["type": "integer", "description": "With full_page: which view of the page, from 1 (the top) down."],
             "overview": ["type": "boolean", "description": "With full_page: the whole page as one picture no taller than 1600 pixels, to see its shape; on a long page it can take several seconds."],
+            "if_changed": ["type": "boolean", "description": "Say so, and send no picture, when the view looks exactly as it did in your last screenshot of this tab taken the same way: for watching a page without paying for the same picture again."],
         ], reads: true),
         tool("click", "Clicks something on the page: by its ref, by what it says (`label`) or a CSS `selector`, or at a position in a screenshot.", [
             "ref": ref, "label": label, "selector": selector, "role": role, "nth": nth, "x": x, "y": y, "picture": picture,
@@ -209,6 +213,7 @@ enum AgentTools {
             "limit": ["type": "integer", "description": "With structured: how many products from each page, 40 unless said."],
             "extract": ["type": "string", "description": "Instead of each page's text: JavaScript run on each page once it has loaded, the body of an async function as in `evaluate` (`return` what you want from the page, e.g. `return document.querySelector('.infobox')?.innerText`), and only what it returns comes back, cut at max_chars. So many pages cost little to read: take from each only what the task needs. A page where it throws says why. Needs the developer tools turned on in Backlight's Settings › Agents."],
             "args": ["type": "object", "description": "With extract: values for the code, seen there as `args`."],
+            "profile": ["type": "string", "description": "Read them in this profile's session (\"Agent\" is the agent's own, signed in nowhere: pages are read as a stranger would see them). Left out: as `open` does, the profile shown unless Settings says otherwise."],
         ], required: ["urls"], reads: true),
         tool("upload", "Gives files from this Mac to a page's file field. The person is asked each time, with the files named.", [
             "ref": ["type": "integer", "description": "The file field, or the button that opens the file chooser."],
@@ -218,15 +223,16 @@ enum AgentTools {
             "accept": ["type": "boolean", "description": "OK (true) or Cancel (false)."],
             "text": ["type": "string", "description": "What to answer a prompt with."],
         ], required: ["accept"]),
-        tool("wait", "Waits: for a number of seconds, or until the page is as said (or the wait runs out). Several conditions must all hold.", [
-            "seconds": ["type": "number", "description": "How long, 10 at most; with a condition, how long to wait for it."],
+        tool("wait", "Waits: for a number of seconds, or until the page is as said (or the wait runs out). Several conditions must all hold. `until_change` waits for the page to change at all (its text or its address): one call instead of looking again and again at a build that is running, an export being made, a mail that is on its way. Your own client may give up on a long call sooner than the 120 seconds allowed.", [
+            "seconds": ["type": "number", "description": "How long: 10 at most for a plain wait; with a condition or `until_change`, how long to wait for it, 120 at most."],
+            "until_change": ["type": "boolean", "description": "Return when the page's text or address is different from what it was when you called, saying what is new. A page that changes by itself (a clock) returns at once: use `text` or `selector` for those."],
             "text": ["type": "string", "description": "Text to wait for on the page."],
             "gone": ["type": "string", "description": "Text to wait to disappear from the page."],
             "selector": ["type": "string", "description": "A CSS selector to wait to match something on the page."],
             "url_contains": ["type": "string", "description": "Words to wait for in the tab's address."],
             "network_idle": ["type": "boolean", "description": "Wait until the page is loaded and nothing more is being fetched."],
         ], reads: true),
-        tool("console", "What the page wrote to its console, and its errors, newest last. Needs the developer tools turned on in Backlight's Settings › Agents. A tab is watched from when you first work in it: reload it to see what the page logged as it loaded.", [
+        tool("console", "What the page wrote to its console, and its errors, newest last. Needs the developer tools turned on in Backlight's Settings › Agents. A tab you `open` is watched from its first load; one the person already had open, from when you first work in it (reload it to see what it logged as it loaded).", [
             "pattern": ["type": "string", "description": "Only lines with this in them."],
             "only_errors": ["type": "boolean"],
             "clear": ["type": "boolean", "description": "Forget them after."],
@@ -236,8 +242,11 @@ enum AgentTools {
             "show": ["type": "integer", "description": "The number of a request: its headers and bodies, secrets replaced by [hidden]."],
             "clear": ["type": "boolean", "description": "Forget them after."],
         ], reads: true),
-        tool("api", "The calls the page itself made to fetch its data (fetch and XHR), and what one of them returns: with nothing asked, the list; with a `request` number from it, or an `url` of the page's own site, the JSON it gives (as the tab's own session, signed in as the tab is) as its shape and a sample, or with `path` and `fields` just the values wanted, one row each. For getting a listing from the site's own data instead of scraping its page, and for reading many pages' worth with one call. Only GET requests are repeated; a POST (GraphQL, say) is not: `network` with `show` has its body if the person turned bodies on. Needs the developer tools turned on in Settings › Agents; pages opened before that have no list.", [
+        tool("api", "The calls the page itself made to fetch its data (fetch and XHR), and what one of them returns: with nothing asked, the list; with a `request` number from it, or an `url` of the page's own site, the JSON it gives (as the tab's own session, signed in as the tab is) as its shape and a sample, or with `path` and `fields` just the values wanted, one row each. For getting a listing from the site's own data instead of scraping its page, and for reading many pages' worth with one call. A GET is repeated at once. A call that changes something (POST, PUT, PATCH, DELETE: a GraphQL query is a POST too) is repeated as the page sent it, with its own headers and body kept inside the page (you never see a token), after the person says yes for that site: unless they turned the asking off, they are asked, and a GraphQL query that is only a query needs no asking. Give `body` to send another one (other variables, another page number) in its place. Needs the developer tools turned on in Settings › Agents; pages opened before that have no list.", [
             "request": ["type": "integer", "description": "The number of a call in the list, to repeat it."],
+            "method": ["type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"], "description": "With `url`: the method (GET unless said). With `request` it is the call's own."],
+            "body": ["type": "string", "description": "For a call that is not a GET: the body to send, as the page sends it (a JSON text, a form string), instead of the one it sent. Left out: the page's own."],
+            "set": ["type": "object", "description": "For a call that is not a GET with a JSON body: fields to change in the page's own body (`{\"id\": 8}`, or `\"a.b\"` for a nested one); everything else, tokens too, stays as the page sent it, and you never see it."],
             "url": ["type": "string", "description": "Instead, an address on the page's own site, or one the page called (relative ones are taken from the page)."],
             "pattern": ["type": "string", "description": "For the list: only calls with this in their address."],
             "path": ["type": "string", "description": "Where in the JSON to look: names and [n] or [*], as in data.items[*] or products[0].price. Left out: the shape and a sample."],
@@ -319,6 +328,25 @@ enum AgentTools {
             "max_chars": ["type": "integer", "description": "How much to give, 30000 unless said."],
             "offset": ["type": "integer", "description": "Where to start, to read on through a long page."],
         ], reads: true),
+        tool("table", "The tables on the page (or one of them) as data: JSON rows, CSV, TSV or Markdown. Merged cells are spread over the cells they cover (`merge: repeat`, the default, says the same value in each; `blank` leaves the rest empty), header rows of more than one line become names like \"2025 / Q1\", and ARIA grids (role table, grid, treegrid) count as tables. With nothing asked and several tables on the page, it lists them (number, size, caption); with `index` or `selector`, or a page with one table, it gives the rows. The way to take a listing, a price table or a ranking from a page without reading its whole text.", [
+            "index": ["type": "integer", "description": "Which table of the list, from 1."],
+            "selector": ["type": "string", "description": "A CSS selector for the table, or for something that holds tables."],
+            "format": ["type": "string", "enum": ["json", "csv", "tsv", "markdown"], "description": "json (the default): a list of objects named by the header; the others are text."],
+            "next": ["type": "string", "description": "The words on the page's Next link or button: the table of each following page is added to the rows (the page is clicked through; stops when there is no Next, nothing new, or `pages`)."],
+            "pages": ["type": "integer", "description": "With `next`: how many pages at most, 5 unless said, 50 at most."],
+            "notes": ["type": "boolean", "description": "csv and tsv end with a `# …` line of notes (pages followed, merged cells, caption); `false` leaves it out, for a program that reads the rows as they are."],
+            "merge": ["type": "string", "enum": ["repeat", "blank"], "description": "A merged cell's value in each cell it covers (repeat, the default) or only in the first."],
+            "header": ["type": "boolean", "description": "True: the first row is the header even if the page does not mark it so; false: there is none (columns are col1, col2...). Left out: as the page marks it."],
+            "max_rows": ["type": "integer", "description": "How many rows, 200 unless said, 5000 at most."],
+            "max_chars": ["type": "integer", "description": "How much to give, 30000 unless said."],
+        ], reads: true),
+        tool("codegen", "Writes down what you have done as a script that does it again, from the calls themselves (nothing to switch on first). From a shell, every `--call` run is the same agent, so it holds the calls of all your earlier runs: `last=N` takes only the last N, and `clear=true` before a piece of work makes the next script begin there. `shell` (the default) is a runnable script for Backlight's command line, `sh file` does it, `sh file --dry-run` does only what looks and lists what it left out; `json` is the list of steps. A ref is said as the name it had, the tabs it opened by their order; calls that failed and ones that only inspect (`read_page`, `screenshot`, `tabs`) are left out unless `all`. Each step that changes something is marked. Does nothing to any page.", [
+            "format": ["type": "string", "enum": ["shell", "json"], "description": "shell (the default) or json."],
+            "last": ["type": "integer", "description": "Only the last N calls."],
+            "all": ["type": "boolean", "description": "Also the calls that failed and the ones that only inspect."],
+            "name": ["type": "string", "description": "A title for the script's first line."],
+            "clear": ["type": "boolean", "description": "Forget the calls after, so the next script begins from here."],
+        ], reads: true),
         tool("site_info", "What the person's browser knows of the tab's site: whether the connection is secure and the certificate's holder, issuer and expiry, whether parts of the page are not secure, what the person allowed it (location, notifications), how many cookies it has kept, the zoom, and how this tab is set (user agent, light or dark look, size, what is switched off).", reads: true),
         tool("features", "WebKit's experimental and debugging features (the same ones as the Develop and Debug menus): list them, switch one, or put back what you switched. A switch lasts while you are connected, and most show only after the page is loaded again. Anything about privacy or security is the person's alone. Needs \"WebKit features\" (under the developer tools) turned on in Settings › Agents.", [
             "action": ["type": "string", "enum": ["list", "set", "reset"], "description": "list (the default); set one; or reset all that you set."],
@@ -380,6 +408,7 @@ enum AgentTools {
             reply = await work()
         }
         if let used { AgentAccess.shared.ended(used) }
+        AgentJournal.note(name, arguments, reply, client: client)
         let took = Int(Date().timeIntervalSince(started) * 1000)
         // A batch is noted by what is in it.
         if name != "batch" {
@@ -393,11 +422,11 @@ enum AgentTools {
     /// The tools whose answer is what a page says (its text, its controls' names, its console, what its code
     /// gave): sent inside a fence the page can't close itself, so words of the page's never read as Backlight's.
     private static let fenced: Set<String> = ["tabs", "read_text", "read_page", "find", "read_pages", "source", "console", "network", "api",
-                                              "evaluate", "selection", "open", "navigate"]
+                                              "evaluate", "selection", "open", "navigate", "table"]
 
     /// The answer's text between two lines that carry a word made for this answer alone: a page can write
     /// "end of page content" but not the word, which it can't know.
-    private static func fence(_ reply: Reply) -> Reply {
+    fileprivate static func fence(_ reply: Reply) -> Reply {
         let word = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8)).lowercased()
         var out = reply
         out.parts = reply.parts.map { part in
@@ -410,10 +439,10 @@ enum AgentTools {
     }
 
     /// What takes a tab to itself while it runs.
-    private static let alone: Set<String> = ["click", "hover", "drag", "type", "key", "scroll", "fill", "fill_form", "search", "navigate", "upload", "dialog",
+    private static let alone: Set<String> = ["click", "hover", "drag", "type", "key", "scroll", "fill", "fill_form", "search", "navigate", "upload",
                                              "close", "resize", "block", "throttle", "render", "evaluate", "screenshot", "record", "arrange", "api", "save_page"]
     /// The tools that are not about one tab.
-    private static let tabless: Set<String> = ["tabs", "open", "batch", "history", "bookmarks", "downloads", "clipboard", "extensions", "features", "read_pages", "help", "settle"]
+    private static let tabless: Set<String> = ["tabs", "open", "batch", "history", "bookmarks", "downloads", "clipboard", "extensions", "features", "read_pages", "help", "settle", "codegen"]
     private static var busy: Set<UUID> = []
     private static var queued: [UUID: [CheckedContinuation<Void, Never>]] = [:]
 
@@ -490,6 +519,8 @@ enum AgentTools {
             case "throttle": return try await call.throttle()
             case "render": return try await call.render()
             case "source": return try await call.source()
+            case "table": return try await call.table()
+            case "codegen": return AgentTools.codegen(arguments, for: client)
             case "site_info": return try await call.siteInfo()
             case "features": return try await call.features()
             case "settle": return call.settle()
@@ -502,6 +533,21 @@ enum AgentTools {
         } catch {
             return .failure("That didn't work: \(error.localizedDescription)")
         }
+    }
+
+    // MARK: - codegen
+
+    /// What a client did, as a script (AgentCodegen).
+    static func codegen(_ arguments: [String: Any], for client: String) -> Reply {
+        var entries = AgentJournal.recent(for: client)
+        if let last = (arguments["last"] as? NSNumber)?.intValue, last > 0, last < entries.count { entries = Array(entries.suffix(last)) }
+        let steps = AgentCodegen.steps(from: entries, everything: arguments["all"] as? Bool == true)
+        guard !steps.isEmpty else { return .text("Nothing to write down yet: no calls of this connection that change or read a page (or `all: true` for every call).") }
+        if arguments["clear"] as? Bool == true { AgentJournal.forget(for: client) }
+        if arguments["format"] as? String == "json" { return .text(AgentCodegen.json(steps)) }
+        let binary = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/Backlight").path
+        let title = (arguments["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Script made by Backlight's codegen"
+        return .text(AgentCodegen.shell(steps, binary: binary, title: title))
     }
 
     // MARK: - several at once
@@ -526,7 +572,11 @@ enum AgentTools {
             var failure: Reply?
             var done = 0
             for _ in 0..<times {
-                guard executions < 100 else { break }
+                // Past the limit nothing more is done, and it is said (silence read as "done, nothing to click").
+                guard executions < 100 else {
+                    parts.append(["type": "text", "text": "[\(index + 1)] \(name): not done. A `batch` runs 100 calls at most (a `repeat` counts each time); ask again for the rest."])
+                    return Reply(parts: parts, failed: true)
+                }
                 executions += 1
                 let one = await run(name, input, for: client)
                 if one.failed { failure = one; break }
@@ -654,6 +704,12 @@ enum AgentTools {
 
 // MARK: - one call
 
+@MainActor private final class QuestionGate {
+    private var continuation: CheckedContinuation<Void, Never>?
+    init(_ continuation: CheckedContinuation<Void, Never>) { self.continuation = continuation }
+    func open() { continuation?.resume(); continuation = nil }
+}
+
 private struct Call {
     typealias Reply = AgentTools.Reply
     typealias Refusal = AgentAccess.Refusal
@@ -664,7 +720,11 @@ private struct Call {
     private var access: AgentAccess { AgentAccess.shared }
 
     private func integer(_ key: String) -> Int? { (arguments[key] as? NSNumber)?.intValue ?? (arguments[key] as? String).flatMap(Int.init) }
-    private func number(_ key: String) -> Double? { (arguments[key] as? NSNumber)?.doubleValue ?? (arguments[key] as? String).flatMap(Double.init) }
+    /// A number that is one: `NaN` and `inf` (which `Double("NaN")` accepts) are left out, since a clamp lets NaN through and `Int(NaN)` ends the program.
+    private func number(_ key: String) -> Double? {
+        let found = (arguments[key] as? NSNumber)?.doubleValue ?? (arguments[key] as? String).flatMap(Double.init)
+        return found?.isFinite == true ? found : nil
+    }
     private func string(_ key: String) -> String? { arguments[key] as? String }
     private func flag(_ key: String) -> Bool { (arguments[key] as? Bool) ?? ((arguments[key] as? String).map { $0 == "true" } ?? false) }
     /// A true or false that may be left out.
@@ -789,6 +849,7 @@ private struct Call {
 
     /// Before an action: everything going on in the page now is background (see AgentPage.tracker, InspectorWatch).
     private func beginAction(_ tab: Tab, _ web: WKWebView) async {
+        tab.actionMark = tab.logSerial
         if Call.mode == .inspector, let watch = await InspectorWatch.attach(to: tab, web) { return await watch.begin() }
         guard await trackerAllowed(web) else { return }
         _ = try? await script(AgentPage.tracker + "\nreturn window[Symbol.for('backlight.quiet')].begin();", in: web, world: .page, timeout: 3)
@@ -824,6 +885,13 @@ private struct Call {
 
     /// An answer of the page's `diff` or `since`, as lines.
     private func changeLines(_ result: [String: Any], since: Bool = false) -> String {
+        let base = changeLinesOfControls(result, since: since)
+        // What the page now says that it did not say before the action (the answer of a form, a message): in its words.
+        let said = (result["text"] as? [String] ?? []).filter { !$0.isEmpty }
+        return said.isEmpty ? base : base + "\nNew text on the page: " + said.map { "\"\($0)\"" }.joined(separator: "; ") + "."
+    }
+
+    private func changeLinesOfControls(_ result: [String: Any], since: Bool) -> String {
         let lines = result["lines"] as? [String] ?? []
         if result["fresh"] as? Bool == true {
             let count = result["count"] as? Int ?? 0
@@ -839,31 +907,79 @@ private struct Call {
         return "\n\(since ? "Since your last `read_page`" : "Changed"): \(counts) (+ new, - gone, ~ changed)\(added + removed + changed > shown ? "; first \(shown)" : ""):\n" + lines.joined(separator: "\n") + rebuilt
     }
 
+    /// `work` until it is over or the page puts up a question, whichever comes first.
+    private func unlessAsked(_ tab: Tab, _ work: @escaping @MainActor () async -> Void) async {
+        if tab.dialog != nil { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let gate = QuestionGate(continuation)
+            Task { @MainActor in await work(); gate.open(); tab.dialogBegan.wake() }
+            Task { @MainActor in await tab.dialogBegan.wait(atMost: 120); if tab.dialog != nil { gate.open() } }
+        }
+    }
+
     /// After something was done: lets what it started get under way, waits
     /// for a load and for the page to come to rest, and says where the tab
     /// is and, if it was marked before, what changed.
     private func after(_ tab: Tab, _ web: WKWebView, observing marked: Bool = false) async -> String {
+        // A question the page asked (confirm, alert) stops its scripts until it is answered: nothing it started can be waited for.
+        if let dialog = tab.dialog { return "\nThe page now asks (\(dialog.kind)): \"\(dialog.message)\". Answer it with `dialog`." }
         // A navigation the page decided on (a click on a link) may not show as loading yet.
         let navigated = tab.navigationIntents != tab.agentIntents
         if navigated {
             await tab.beginning(atMost: 0.5)
             tab.agentIntents = tab.navigationIntents
         }
-        await tab.settled()
-        if let (condition, seconds) = expectation() {
-            // The call says what it is waiting for: that is waited for, not for the page to be quiet.
-            _ = try? await hold(condition, for: seconds, in: tab, web)
-        } else if navigated {
-            // A new document: what it started is not known, only that nothing has changed for a while.
-            await rest(web, leaving: tab)
-        } else {
-            await effectsOver(web, tab)
+        // The page may put up a question (confirm, alert) while this waits: its scripts stop until it is answered, so nothing it
+        // started can be waited for, and the wait ends when the question comes.
+        await unlessAsked(tab) {
+            await tab.settled()
+            if let (condition, seconds) = self.expectation() {
+                // The call says what it is waiting for: that is waited for, not for the page to be quiet.
+                _ = try? await self.hold(condition, for: seconds, in: tab, web)
+            } else if navigated {
+                // A new document: what it started is not known, only that nothing has changed for a while.
+                await self.rest(web, leaving: tab)
+            } else {
+                await self.effectsOver(web, tab)
+            }
         }
         if let dialog = tab.dialog { return "\nThe page now asks (\(dialog.kind)): \"\(dialog.message)\". Answer it with `dialog`." }
         var text = "\nNow at: \(tab.name) — \(tab.url?.absoluteString ?? "")"
         text += opened(from: tab)
-        if marked { text += await changes(web) }
+        if marked { text += requestsSince(tab) + (await changes(web)) }
         return text
+    }
+
+    /// What the page asked of its own servers (fetch and XHR) since the action began, when the network is watched:
+    /// the calls that failed, the ones that change something, and how many others went through. So "I pressed Sign in
+    /// and nothing happened" comes with its answer ("POST /api/login → 403") and needs no look at `network`.
+    private func requestsSince(_ tab: Tab) -> String {
+        guard tab.agentWatched, tab.logSerial > tab.actionMark else { return "" }
+        let host = tab.url?.host()?.lowercased()
+        func short(_ address: String) -> String {
+            guard let url = URL(string: address), let h = url.host()?.lowercased() else { return String(address.prefix(80)) }
+            var path = url.path.isEmpty ? "/" : url.path
+            if let query = url.query, !query.isEmpty { path += "?" + query }
+            let text = (h == host ? "" : h) + path
+            return text.count > 90 ? String(text.prefix(89)) + "…" : text
+        }
+        var notable: [String] = [], others = 0
+        for entry in tab.logged where entry.kind == "network" && entry.id > tab.actionMark {
+            let text = entry.text as NSString
+            guard let m = Call.calling.firstMatch(in: entry.text, range: NSRange(location: 0, length: text.length)) else { continue }
+            let method = text.substring(with: m.range(at: 1)), address = text.substring(with: m.range(at: 2)), status = text.substring(with: m.range(at: 3))
+            let code = Int(status) ?? 0
+            if method != "GET" || code >= 400 || code == 0 {
+                notable.append("\(method) \(short(address)) → \(status)")
+            } else {
+                others += 1
+            }
+        }
+        guard !notable.isEmpty || others > 0 else { return "" }
+        let shown = notable.suffix(5).joined(separator: "; ")
+        let more = notable.count > 5 ? " (and \(notable.count - 5) more)" : ""
+        let rest = others > 0 ? "\(notable.isEmpty ? "" : "; ")\(others) more call\(others == 1 ? "" : "s") went through" : ""
+        return "\nThe page asked its server: \(shown)\(more)\(rest). (`network` has them all.)"
     }
 
 
@@ -888,6 +1004,8 @@ private struct Call {
     /// Runs `body` in the agent's world of the page, with the helper there.
     /// The page began to load something else while a script was running in it.
     private struct PageLeft: Error {}
+    /// The page put a question up (alert, confirm, prompt) while a script of ours was waiting: its script can't go on until it is answered.
+    private struct QuestionUp: Error { let kind: String; let message: String }
 
     /// With `leaving`, a script that is still running when the tab begins another document is given up at that
     /// moment (PageLeft): WebKit never answers a script whose document went, so only the time-out would end it.
@@ -903,7 +1021,16 @@ private struct Call {
 
     private func run(_ source: String, _ values: [String: Any], in web: WKWebView, world: WKContentWorld, timeout: Double, leaving tab: Tab?) async throws -> Any? {
         let before = tab?.navigationIntents ?? 0, documents = tab?.commits ?? 0
+        // The tab, to hear of a question the page puts up: a script waits behind an `alert` for as long as it stays unanswered.
+        let owner = tab ?? Windows.all.lazy.flatMap { $0.shell.allTabs }.first { $0.webView === web }
+        if let asked = owner?.dialog { throw Refusal(message: "The page has a question up (\(asked.kind): \"\(asked.message)\"). Answer it with `dialog` (accept=true or false), then go on.") }
         let result: Result<Any?, any Error>? = await within(timeout) { done in
+            if let owner {
+                Task { @MainActor in
+                    await owner.dialogBegan.wait(atMost: timeout)
+                    if let asked = owner.dialog { done(.failure(QuestionUp(kind: asked.kind, message: asked.message))) }
+                }
+            }
             web.callAsyncJavaScript(source, arguments: values, in: nil, in: world) { result in
                 switch result {
                 case .success(let value): done(.success(value is NSNull ? nil : value))
@@ -924,6 +1051,7 @@ private struct Call {
         case .success(let value): return value
         case .failure(let error):
             if error is PageLeft { throw error }
+            if let up = error as? QuestionUp { throw Refusal(message: "The page put a question up (\(up.kind): \"\(up.message)\"). Answer it with `dialog` (accept=true or false), then go on.") }
             let detail = (error as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String ?? error.localizedDescription
             throw Refusal(message: "The page's script failed: \(detail)")
         }
@@ -1016,12 +1144,10 @@ private struct Call {
         return url
     }
 
-    func open() async throws -> Reply {
-        let url = try address(string("url") ?? "")
-        let window = Windows.front ?? Windows.open(empty: true)
-        // Which profile: the one named, else the agent's own when Settings says so, else the one shown.
+    /// Which profile pages go in: the one named, else the agent's own when Settings says so, else the one shown.
+    private func profile(named requested: String?, window: BrowserWindow) throws -> Profile {
         let chosen: Profile
-        let asked = AgentAccess.profileMode == "shown" && string("profile")?.caseInsensitiveCompare(AgentAccess.ownProfileName) == .orderedSame ? nil : string("profile")
+        let asked = AgentAccess.profileMode == "shown" && requested?.caseInsensitiveCompare(AgentAccess.ownProfileName) == .orderedSame ? nil : requested
         if let named = asked {
             if let found = Profiles.shared.list.first(where: { $0.name.caseInsensitiveCompare(named) == .orderedSame }) {
                 chosen = found
@@ -1036,6 +1162,13 @@ private struct Call {
         } else {
             chosen = window.shell.profile
         }
+        return chosen
+    }
+
+    func open() async throws -> Reply {
+        let url = try address(string("url") ?? "")
+        let window = Windows.front ?? Windows.open(empty: true)
+        let chosen = try profile(named: string("profile"), window: window)
         try await access.permit(.read, site: AgentAccess.site(AgentAccess.site(url)!, in: chosen), for: client, over: window.window)
         // The same page already open in a tab of the agent's own, in that profile and not the one shown: that tab,
         // loaded again, rather than one more copy left open (yab's AgentTabReuse). The person's tabs never are.
@@ -1205,6 +1338,7 @@ private struct Call {
     func readPage() async throws -> Reply {
         let (tab, web) = try await page(.read)
         // Only what is different from the last time: the same listing the actions give.
+        let ignoredNote = flag("since_last") && string("filter") == "all" ? "(`since_last` is ignored with `filter: \"all\"`: it works on the interactive listing. This is the whole tree.)\n" : ""
         if flag("since_last"), integer("ref") == nil, string("filter") != "all",
            let said = try await script("return __agent.since(limit);", ["limit": 60], in: web) as? [String: Any] {
             let header = try await script("return __agent.header();", in: web) as? String ?? ""
@@ -1217,8 +1351,156 @@ private struct Call {
         if options["ref"] == nil, let name = await language(of: tab, web), let view = text.range(of: "\nView: "), let end = text[view.upperBound...].firstIndex(of: "\n") {
             text.insert(contentsOf: ", language \(name)", at: end)
         }
-        return .text(text)
+        return .text(ignoredNote + text)
     }
+
+    func table() async throws -> Reply {
+        let (_, web) = try await page(.read)
+        let format = string("format") ?? "json"
+        let limit = min(max(integer("max_rows") ?? 200, 1), 5000)
+        var values: [String: Any] = ["selector": string("selector") ?? "", "index": integer("index") ?? 0, "merge": string("merge") ?? "repeat", "limit": limit, "header": NSNull()]
+        if let header = arguments["header"] as? Bool { values["header"] = header }
+        guard let result = try await script(Call.tableScript, values, in: web, timeout: 20) as? [String: Any] else { throw Refusal(message: "The tables couldn't be read just now.") }
+        if let list = result["list"] as? [String] {
+            if list.isEmpty { return .text("No table on the page" + (string("selector") != nil ? " for that selector." : ". (`read_text` with `structured` or `find` is for lists that are not tables.)")) }
+            return .text("Tables on the page (\(list.count)): `table` with `index` gives one.\n" + list.joined(separator: "\n"))
+        }
+        guard let columns = result["columns"] as? [String], let firstRows = result["data"] as? [[String]] else { throw Refusal(message: result["error"] as? String ?? "That table couldn't be read.") }
+        var data = firstRows
+        var followedNote: String?
+        // `next`: the words on the page's "Next" link or button; the table of each page is added to the rows, up to `pages` pages.
+        if let next = string("next"), !next.isEmpty {
+            let wanted = min(max(integer("pages") ?? 5, 1), 50)
+            let (tab, _) = try await page(.read)
+            let number = AgentTools.number(of: tab)
+            var followed = 1, last = firstRows, why = "reached \(wanted) pages"
+            var seenPages: Set<[[String]]> = [firstRows]
+            while followed < wanted {
+                if data.count >= limit { why = "reached `max_rows`"; break }
+                // The click is part of this `table`, not a step of its own in what `codegen` writes down.
+                AgentJournal.quiet += 1
+                let clicked = await AgentTools.run("click", ["label": next, "tab": number], for: client)
+                AgentJournal.quiet -= 1
+                if clicked.failed { why = "no \"\(next)\" left"; break }
+                let (_, current) = try await page(.read)
+                guard let again = try await script(Call.tableScript, values, in: current, timeout: 20) as? [String: Any], let rows = again["data"] as? [[String]], again["columns"] as? [String] == columns else { why = "the next page has no such table"; break }
+                if rows == last || !seenPages.insert(rows).inserted { why = "the same rows again"; break }
+                data += rows; last = rows; followed += 1
+            }
+            if data.count > limit { data = Array(data.prefix(limit)) }
+            followedNote = "\(followed) page\(followed == 1 ? "" : "s") followed (\(why))"
+        }
+        let most = min(max(integer("max_chars") ?? 30000, 500), 100_000)
+        var body: String
+        func cell(_ value: String, _ quote: Character) -> String {
+            guard format == "csv" || format == "tsv" else { return value.replacingOccurrences(of: "|", with: "\\|") }
+            return value.contains(quote) || value.contains("\"") || value.contains("\n") ? "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : value
+        }
+        switch format {
+        case "csv", "tsv":
+            let sep: Character = format == "csv" ? "," : "\t"
+            body = ([columns] + data).map { $0.map { cell($0, sep) }.joined(separator: String(sep)) }.joined(separator: "\n")
+        case "markdown":
+            body = "| " + columns.map { cell($0, "|") }.joined(separator: " | ") + " |\n| " + columns.map { _ in "---" }.joined(separator: " | ") + " |\n"
+                + data.map { "| " + $0.map { cell($0, "|") }.joined(separator: " | ") + " |" }.joined(separator: "\n")
+        default:
+            let rows: [[String: Any]] = data.map { row in
+                var object: [String: Any] = [:]
+                for (i, name) in columns.enumerated() { object[name] = i < row.count ? row[i] : "" }
+                return object
+            }
+            // Keys in the table's own order: written by hand, since a dictionary has none.
+            body = "[\n" + data.map { row in
+                "  {" + columns.enumerated().map { i, name in
+                    let key = String(decoding: (try? JSONSerialization.data(withJSONObject: [name], options: [.withoutEscapingSlashes])) ?? Data("[\"\"]".utf8), as: UTF8.self).dropFirst().dropLast()
+                    let value = String(decoding: (try? JSONSerialization.data(withJSONObject: [i < row.count ? row[i] : ""], options: [.withoutEscapingSlashes])) ?? Data("[\"\"]".utf8), as: UTF8.self).dropFirst().dropLast()
+                    return "\(key): \(value)"
+                }.joined(separator: ", ") + "}"
+            }.joined(separator: ",\n") + "\n]"
+            _ = rows
+        }
+        var notes: [String] = []
+        if let followedNote { notes.append(followedNote) }
+        let total = followedNote == nil ? (result["total"] as? Int ?? data.count) : data.count
+        let merged = result["merged"] as? Int ?? 0
+        if total > data.count { notes.append("\(data.count) of \(total) rows (`max_rows` gives more)") }
+        if merged > 0 { notes.append("\(merged) cells came from merged cells, " + (string("merge") == "blank" ? "left empty" : "repeated in each cell they cover")) }
+        if let caption = result["caption"] as? String, !caption.isEmpty { notes.append("caption: \(caption)") }
+        if body.count > most { body = String(body.prefix(most)) + "\n… cut at \(most) characters (`max_chars`, or fewer `max_rows`)." }
+        // Notes after the data for csv and tsv, as comment lines, so what is printed is the file; before it otherwise.
+        if format == "csv" || format == "tsv" { return .text(body + (notes.isEmpty || arguments["notes"] as? Bool == false ? "" : "\n# " + notes.joined(separator: "; "))) }
+        return .text((notes.isEmpty ? "" : notes.joined(separator: "; ") + "\n") + body)
+    }
+
+    /// The tables of a page, as grids: spans spread out, header rows found and named.
+    static let tableScript = """
+    const KINDS = 'table,[role="table"],[role="grid"],[role="treegrid"]';
+    const visible = (e) => { const r = e.getBoundingClientRect(), cs = getComputedStyle(e); return cs.display !== "none" && cs.visibility !== "hidden" && (r.width > 0 || r.height > 0); };
+    let tables = [];
+    try {
+      for (const e of document.querySelectorAll(selector || KINDS)) {
+        if (!visible(e)) continue;
+        if (e.matches(KINDS)) tables.push(e); else for (const t of e.querySelectorAll(KINDS)) if (visible(t)) tables.push(t);
+      }
+    } catch (err) { return { error: selector + " isn't a CSS selector." }; }
+    tables = [...new Set(tables)];
+    const text = (c) => (c.innerText || c.textContent || "").replace(/\\s+/g, " ").trim();
+    const owner = (e) => e.closest(KINDS);
+    const caption = (t) => {
+      const c = t.querySelector(":scope > caption"); if (c) return text(c);
+      const label = t.getAttribute("aria-label"); if (label) return label;
+      for (let n = t.previousElementSibling, i = 0; n && i < 3; n = n.previousElementSibling, i++) if (/^H[1-6]$/.test(n.tagName)) return text(n);
+      const h = t.closest("section,article,div"); const hd = h && h.querySelector("h1,h2,h3,h4"); return hd ? text(hd) : "";
+    };
+    const build = (t) => {
+      const aria = t.tagName !== "TABLE";
+      const rows = aria ? [...t.querySelectorAll('[role="row"]')].filter((r) => owner(r) === t) : [...t.rows].filter((r) => owner(r) === t);
+      const grid = [], full = [], head = []; let merged = 0;
+      rows.forEach((row, ri) => {
+        const cells = aria ? [...row.querySelectorAll('[role="cell"],[role="gridcell"],[role="columnheader"],[role="rowheader"]')].filter((c) => c.closest('[role="row"]') === row) : [...row.cells];
+        grid[ri] = grid[ri] || []; full[ri] = full[ri] || [];
+        let ci = 0, allHead = cells.length > 0;
+        for (const c of cells) {
+          while (grid[ri][ci] !== undefined) ci++;
+          const cs = Math.min(1000, Math.max(1, aria ? (+c.getAttribute("aria-colspan") || 1) : (c.colSpan || 1)));
+          const rs = Math.min(rows.length - ri, 1000, Math.max(1, aria ? (+c.getAttribute("aria-rowspan") || 1) : (c.rowSpan || 1)));
+          const isHead = aria ? /columnheader/.test(c.getAttribute("role") || "") : c.tagName === "TH";
+          if (!isHead) allHead = false;
+          const v = text(c);
+          for (let i = 0; i < rs; i++) for (let j = 0; j < cs; j++) {
+            const r = ri + i; grid[r] = grid[r] || []; full[r] = full[r] || [];
+            grid[r][ci + j] = (i === 0 && j === 0) || merge === "repeat" ? v : ""; full[r][ci + j] = v;
+            if (i || j) merged++;
+          }
+          ci += cs;
+        }
+        head[ri] = allHead || (!aria && row.parentElement && row.parentElement.tagName === "THEAD");
+      });
+      const width = Math.max(0, ...grid.map((r) => r ? r.length : 0));
+      for (let r = 0; r < grid.length; r++) { grid[r] = grid[r] || []; full[r] = full[r] || []; for (let c = 0; c < width; c++) { if (grid[r][c] === undefined) grid[r][c] = ""; if (full[r][c] === undefined) full[r][c] = ""; } }
+      let hrows = 0;
+      if (typeof header === "boolean") hrows = header ? 1 : 0; else while (hrows < head.length && head[hrows]) hrows++;
+      const names = [];
+      for (let c = 0; c < width; c++) {
+        const parts = [];
+        for (let r = 0; r < hrows; r++) { const v = full[r][c]; if (v && parts[parts.length - 1] !== v) parts.push(v); }
+        let name = parts.join(" / ") || "col" + (c + 1);
+        let n = name, k = 2; while (names.includes(n)) n = name + "_" + k++;
+        names.push(n);
+      }
+      const data = grid.slice(hrows).filter((r) => r.some((v) => v !== ""));
+      return { columns: names, data, merged, caption: caption(t) };
+    };
+    if (!index && !selector && tables.length > 1) {
+      return { list: tables.map((t, i) => { const b = build(t); return "[" + (i + 1) + "] " + b.data.length + " rows × " + b.columns.length + " columns" + (b.caption ? " — " + b.caption : "") + " — " + b.columns.slice(0, 5).join(", ") + (b.columns.length > 5 ? ", …" : ""); }) };
+    }
+    if (tables.length === 0) return { list: [] };
+    const t = tables[(index || 1) - 1];
+    if (!t) return { error: "There is no table " + index + "; the page has " + tables.length + "." };
+    const b = build(t);
+    const total = b.data.length;
+    return { columns: b.columns, data: b.data.slice(0, limit), total, merged: b.merged, caption: b.caption };
+    """
 
     func find() async throws -> Reply {
         let (tab, web) = try await page(.read)
@@ -1238,7 +1520,11 @@ private struct Call {
             if let name = await language(of: tab, web) { answer += "\nThe page is in \(name): ask for what it says, in \(name)." }
             if let words = (try? await script("return __agent.vocabulary();", in: web)) as? String, !words.isEmpty { answer += "\nOn the page, by name (in view first) — " + words + "." }
         }
-        return .text(answer)
+        if answer.hasPrefix("That isn't a regular expression") { throw Refusal(message: answer) }
+        var reply = Reply.text(answer)
+        // One of the things looked for is not there (for a program: `find` found everything, or it did not).
+        reply.missed = answer.contains("Nothing on the page matches")
+        return reply
     }
 
     /// The language the page is in when it is not English, by its name ("Turkish"): what the page says itself, and the
@@ -1314,6 +1600,14 @@ private struct Call {
             throw Refusal(message: "The page couldn't be pictured just now. Try again, or read it with `read_page`.")
         }
         if part == nil { tab.agentScale = picture.scale }
+        // `if_changed`: the same picture as the last one asked for the same way is not sent again.
+        let key = "\(integer("ref") ?? 0)|\(arguments["region"] ?? "")|\(Int(widest))|\(quality)|\(marks)"
+        let hash = picture.jpeg.hashValue
+        let unchanged = tab.agentLastPicture.map { $0.key == key && $0.hash == hash } ?? false
+        tab.agentLastPicture = (key, hash)
+        if flag("if_changed"), unchanged {
+            return .text("Unchanged: the view of \(tab.name) looks exactly as it did in your last screenshot of it asked for this way (no picture sent).")
+        }
         let number = keep(PictureFrame(origin: part?.origin ?? .zero, scale: picture.scale, scroll: part == nil ? nil : scrolled.flatMap { $0.count == 2 ? CGPoint(x: $0[0], y: $0[1]) : nil }), in: tab)
         let size = "\(picture.width)×\(picture.height)"
         var note = part == nil
@@ -1852,6 +2146,11 @@ private struct Call {
         }
         let reading = PageReading(main: flag("main"), structured: flag("structured"), limit: min(max(integer("limit") ?? 40, 1), 200), extract: extract, argsJSON: argsJSON)
         let window = Windows.front ?? Windows.open(empty: true)
+        // Only when asked: the profile shown, as before, unless a profile is named.
+        let chosen = string("profile") == nil ? window.shell.profile : try profile(named: string("profile"), window: window)
+        // Settings can say that pages go in the profile shown whatever the agent asks: said, not done quietly.
+        let ignored = string("profile") != nil && chosen === window.shell.profile && !AgentAccess.ownProfile && chosen.name.caseInsensitiveCompare(string("profile") ?? "") != .orderedSame
+            ? "Not read in \"\(string("profile") ?? "")\": Settings › Agents has the agent's pages go in the profile shown (\"\(chosen.name)\"), signed in as the person is.\n" : ""
         // Asked about first, a site at a time, so the questions don't come together.
         var results = Array(repeating: "", count: urls.count)
         var jobs: [(index: Int, url: URL)] = []
@@ -1861,7 +2160,7 @@ private struct Call {
                 let url = try address(text)
                 let site = AgentAccess.site(url)!
                 if let known = refused[site] { throw Refusal(message: known) }
-                do { try await access.permit(.read, site: site, for: client, over: window.window) }
+                do { try await access.permit(.read, site: AgentAccess.site(site, in: chosen), for: client, over: window.window) }
                 catch let refusal as Refusal { refused[site] = refusal.message; throw refusal }
                 jobs.append((index, url))
             } catch let refusal as Refusal {
@@ -1877,7 +2176,7 @@ private struct Call {
             var waiting = jobs[...]
             func begin() {
                 guard let job = waiting.popFirst() else { return }
-                group.addTask { await self.readOne(job.index, job.url, in: window, perPage: perPage, links: wantLinks, reading: reading, lean: lean) }
+                group.addTask { await self.readOne(job.index, job.url, in: window, profile: chosen, perPage: perPage, links: wantLinks, reading: reading, lean: lean) }
             }
             for _ in 0..<width { begin() }
             while let finished = await group.next() {
@@ -1885,17 +2184,26 @@ private struct Call {
                 begin()
             }
         }
-        return .text(results.joined(separator: "\n\n"))
+        return .text(ignored + results.joined(separator: "\n\n"))
     }
 
     /// One page of `read_pages`: opened in a tab of its own, read, closed.
     /// What `read_pages` takes of each page.
     private struct PageReading: Sendable { let main: Bool, structured: Bool, limit: Int, extract: String?, argsJSON: String? }
 
-    private func readOne(_ index: Int, _ url: URL, in window: BrowserWindow, perPage: Int, links: Bool, reading: PageReading, lean: WKContentRuleList?) async -> (Int, String) {
+    private func readOne(_ index: Int, _ url: URL, in window: BrowserWindow, profile: Profile, perPage: Int, links: Bool, reading: PageReading, lean: WKContentRuleList?) async -> (Int, String) {
         let title = "## [\(index + 1)] \(url.absoluteString)"
         let tab = Tab(privately: false, opening: url)
-        window.insert(tab, after: nil, select: false)
+        if profile !== window.shell.profile {
+            // As `open` does: parked with that profile's tabs, loading there, never shown.
+            tab.host = window
+            tab.profile = profile
+            let parked = window.shell.parked[profile.id] ?? ParkedTabs(tabs: [], selected: nil)
+            parked.tabs.append(tab)
+            window.shell.parked[profile.id] = parked
+        } else {
+            window.insert(tab, after: nil, select: false)
+        }
         access.hold(tab)
         let web = tab.makeWebView()
         if let lean { web.configuration.userContentController.add(lean) }
@@ -2002,12 +2310,15 @@ private struct Call {
         // The page's question is over when its own answer handler has run.
         if tab.dialog != nil { await tab.dialogEnded.wait(atMost: 1) }
         guard let web = tab.webView else { return .text("Answered.") }
-        return .text("Answered the \(dialog.kind)." + (await after(tab, web)))
+        // The mark was made when the page's action began (the click that asked): what changed is told against it.
+        return .text("Answered the \(dialog.kind)." + (await after(tab, web, observing: true)))
     }
 
     func wait() async throws -> Reply {
         let condition = Condition(text: string("text"), gone: string("gone"), selector: string("selector"), address: string("url_contains"), idle: flag("network_idle"))
-        let seconds = min(max(number("seconds") ?? (condition.conditional ? 10 : 1), 0), 10)
+        let untilChange = flag("until_change")
+        let seconds = min(max(number("seconds") ?? (condition.conditional || untilChange ? 10 : 1), 0), condition.conditional || untilChange ? 120 : 10)
+        if untilChange { return try await waitForChange(seconds: seconds, also: condition) }
         guard condition.conditional else {
             try? await Task.sleep(for: .milliseconds(Int(seconds * 1000)))
             return .text("Waited \(seconds) seconds.")
@@ -2016,7 +2327,61 @@ private struct Call {
         let result = try await hold(condition, for: seconds, in: tab, web)
         if result.ok { return .text("Done: " + result.holding.joined(separator: ", ") + ".") }
         let where_ = await after(tab, web)
-        return .text("Not yet after \(seconds) seconds" + (result.holding.isEmpty ? "." : "; so far: \(result.holding.joined(separator: ", ")).") + where_)
+        var timedOut = Reply.text("Not yet after \(seconds) seconds" + (result.holding.isEmpty ? "." : "; so far: \(result.holding.joined(separator: ", ")).") + where_)
+        timedOut.missed = true
+        return timedOut
+    }
+
+    /// `wait` with `until_change`: one call for what would be a look, a wait and another look, again and again.
+    /// The page is woken by its own changes, and what is compared is its text and its address.
+    private func waitForChange(seconds: Double, also condition: Condition) async throws -> Reply {
+        let (tab, web) = try await page(.read, settled: false)
+        let fingerprint = """
+        const t = __agent.pageText();
+        let h = 5381; for (let i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) | 0;
+        return { h, n: t.length, url: location.href, title: document.title, head: t.slice(0, 120).replace(/\\s+/g, " ") };
+        """
+        func look() async -> [String: Any]? { try? await script(fingerprint, in: web, timeout: 8, leaving: tab) as? [String: Any] }
+        if condition.idle { throw Refusal(message: "`until_change` can't be used with `network_idle`: that one waits for quiet, this for a change.") }
+        if let selector = condition.selector,
+           (try? await script("try { document.querySelector(selector); return true; } catch (e) { return false; }", ["selector": selector], in: web, timeout: 5, leaving: tab)) as? Bool == false {
+            throw Refusal(message: "\(selector) isn't a CSS selector.")
+        }
+        var before = await look()
+        let startURL = tab.url?.absoluteString
+        let until = Date().addingTimeInterval(seconds)
+        var lastLook = Date.distantPast
+        while true {
+            let remaining = until.timeIntervalSinceNow
+            if remaining <= 0 { break }
+            if web.isLoading { await tab.settled(atMost: remaining) }
+            else {
+                do { _ = try await script("return await __agent.changed(ms);", ["ms": remaining * 1000], in: web, timeout: remaining + 5, leaving: tab) }
+                catch { await tab.settled(atMost: min(remaining, 10)) }
+            }
+            // Not more than 5 looks a second: a page that never stops changing is not read as fast as it changes.
+            let gap = 0.2 - Date().timeIntervalSince(lastLook)
+            if gap > 0 { try? await Task.sleep(for: .milliseconds(Int(gap * 1000) + 1)) }
+            lastLook = Date()
+            let now = await look()
+            if before == nil { before = now; continue }
+            let moved = tab.url?.absoluteString != startURL
+            let same = (now?["h"] as? Int) == (before?["h"] as? Int) && (now?["n"] as? Int) == (before?["n"] as? Int)
+            if moved || (now != nil && before != nil && !same) {
+                let held = condition.conditional ? try await hold(condition, for: 0, in: tab, web).ok : true
+                if !held { continue }
+                var said = moved ? "The address changed." : "The page's text changed (\(before?["n"] as? Int ?? 0) → \(now?["n"] as? Int ?? 0) characters)."
+                if !moved, let head = now?["head"] as? String, !head.isEmpty { said += " It begins: \"\(head)\"." }
+                // What the page begins with is the page's, not Backlight's: inside the same kind of fence as a read.
+                var reply = Reply.text(said)
+                reply = AgentTools.fence(reply)
+                reply.parts.append(["type": "text", "text": await after(tab, web)])
+                return reply
+            }
+        }
+        var quiet = Reply.text("No change in the page's text or address after \(Int(seconds)) seconds." + (await after(tab, web)))
+        quiet.missed = true
+        return quiet
     }
 
     /// What a page is to be, for `wait` and for `expect`.
@@ -2044,7 +2409,7 @@ private struct Call {
         var steady = Date()
         var lastLook = Date.distantPast
         let check = """
-        const t = (document.body && document.body.innerText || "").toLowerCase();
+        const t = __agent.pageText().toLowerCase();
         // What a control is called (aria-label, title, alt, value) counts as being on the page: a button that becomes
         // "Selected colour Black" has said so, in the listing, in words the page does not show as text.
         let named = null;
@@ -2370,9 +2735,9 @@ private struct Call {
         let (tab, web) = try await page(.act)
         try await access.permit(.read, site: AgentAccess.site(url)!, for: client, over: web.window)
         try await confirm("Let an agent download this file?", "\(url.absoluteString)\n\nIt goes into your Downloads folder, fetched as \(AgentAccess.site(tab.url) ?? "this tab") would.", over: web)
-        let started: WKDownload = await withCheckedContinuation { continuation in
-            web.startDownload(using: URLRequest(url: url)) { continuation.resume(returning: $0) }
-        }
+        guard let started: WKDownload = await within(30, { done in
+            web.startDownload(using: URLRequest(url: url)) { done($0) }
+        }) else { throw Refusal(message: "The download did not start in 30 seconds: the page's engine never answered. Try again, or `open` the address.") }
         Downloads.shared.adopt(started)
         let item = Downloads.shared.items.first { $0.download === started }
         if let item, item.state == .running { await item.ended.wait(atMost: 30) }
@@ -2490,40 +2855,129 @@ private struct Call {
             } else if JSONSerialization.isValidJSONObject(value), let data = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys]) {
                 text = String(decoding: data, as: UTF8.self)
             } else {
-                text = String(describing: value)
+                var budget = 30000
+                text = Call.bounded(value, depth: 0, budget: &budget)
             }
         }
         if text.count > 30000 { text = String(text.prefix(30000)) + "\n… cut at 30000 characters." }
         return text
     }
 
-    /// Fetch and XHR calls the page made: `Tab.logged` lines like "GET https://… → 200 (123 ms)".
-    private static let calling = try! NSRegularExpression(pattern: #"^([A-Z]+) (\S+) → (\S+) \((\d+) ms\)$"#)
+    /// A script's answer that JSON can't hold (a DOM node, a cyclic or very deep object, NaN) as text, cut short: `String(describing:)`
+    /// on a dictionary nested thousands deep, as WebKit hands back for `document.body`, overflowed the stack and ended Backlight.
+    private static func bounded(_ value: Any, depth: Int, budget: inout Int) -> String {
+        if budget <= 0 { return "…" }
+        if depth > 12 { return "…" }
+        let text: String
+        if let object = value as? [String: Any] {
+            var parts: [String] = []
+            for key in object.keys.sorted().prefix(60) {
+                parts.append("\(key): " + bounded(object[key]!, depth: depth + 1, budget: &budget))
+                if budget <= 0 { break }
+            }
+            text = "{" + parts.joined(separator: ", ") + (object.count > 60 ? ", … \(object.count - 60) more" : "") + "}"
+        } else if let list = value as? [Any] {
+            var parts: [String] = []
+            for item in list.prefix(100) {
+                parts.append(bounded(item, depth: depth + 1, budget: &budget))
+                if budget <= 0 { break }
+            }
+            text = "[" + parts.joined(separator: ", ") + (list.count > 100 ? ", … \(list.count - 100) more" : "") + "]"
+        } else if let string = value as? String {
+            text = string.count > 500 ? String(string.prefix(500)) + "…" : string
+        } else {
+            text = String(describing: value)
+        }
+        budget -= text.count
+        return text
+    }
+
+    /// Fetch and XHR calls the page made: `Tab.logged` lines like "GET https://… → 200 (123 ms)" (a frame's have its name
+    /// before them; one that failed says why where the status would be).
+    private static let calling = try! NSRegularExpression(pattern: #"^(?:\[[^\]]*\] )?([A-Z]+) (\S+) → (.+?) \((\d+) ms\)$"#)
+
+    /// Words in a key that name a secret, as in the page's own watching script.
+    private static let secretKey = try! NSRegularExpression(pattern: #"pass(word|wd)?|pwd|secret|token|otp|cvv|cvc|card.?num|credential|authoriz|api.?key|session|jwt|ssn|private"#, options: .caseInsensitive)
+
+    private static func scrubbed(_ value: Any, depth: Int = 0) -> Any {
+        if depth > 6 { return "…" }
+        if let list = value as? [Any] { return list.prefix(50).map { scrubbed($0, depth: depth + 1) } }
+        if let object = value as? [String: Any] {
+            var out: [String: Any] = [:]
+            for (key, inner) in object.prefix(80) {
+                out[key] = secretKey.firstMatch(in: key, range: NSRange(location: 0, length: (key as NSString).length)) != nil ? "[hidden]" : scrubbed(inner, depth: depth + 1)
+            }
+            return out
+        }
+        return value
+    }
+
+    /// A body as the person is shown it before saying yes: its shape, with what looks like a secret hidden.
+    private static func preview(of body: String?, form: [[String]]?, unsupported: Bool) -> String {
+        if unsupported { return "(a body Backlight did not keep: a file, or a very big one)" }
+        if let form { return "form fields: " + form.map { $0[0] }.joined(separator: ", ") }
+        guard let body, !body.isEmpty else { return "" }
+        if let data = body.data(using: .utf8), let json = try? JSONSerialization.jsonObject(with: data), let out = try? JSONSerialization.data(withJSONObject: scrubbed(json), options: [.sortedKeys, .withoutEscapingSlashes]) {
+            return String(String(decoding: out, as: UTF8.self).prefix(300))
+        }
+        let whole = NSRange(location: 0, length: (body as NSString).length)
+        if secretKey.firstMatch(in: body, range: whole) != nil { return "[hidden: it may hold a secret]" }
+        return String(body.prefix(300))
+    }
+
+    /// A POST to a GraphQL endpoint whose every operation is a query: nothing to ask about. Read from the body as JSON
+    /// (a word spelt with an escape is its own word then), the address's path and not its query or fragment.
+    private static func isGraphQLQuery(url: URL, body: String?) -> Bool {
+        let path = url.path.lowercased()
+        guard path.hasSuffix("/graphql") || path.hasSuffix("/gql") || path.hasSuffix("/graphql/"), let body, let data = body.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) else { return false }
+        let operations: [[String: Any]] = (json as? [[String: Any]]) ?? ((json as? [String: Any]).map { [$0] } ?? [])
+        guard !operations.isEmpty else { return false }
+        for operation in operations {
+            guard var query = operation["query"] as? String, Set(operation.keys).isSubset(of: ["query", "variables", "operationName", "extensions"]) else { return false }
+            // Without its strings and comments, so a word inside one is not an operation.
+            query = query.replacingOccurrences(of: #""""[\s\S]*?""""#, with: "\"\"", options: .regularExpression)
+                .replacingOccurrences(of: #""(\\.|[^"\\])*""#, with: "\"\"", options: .regularExpression)
+                .replacingOccurrences(of: #"#[^\n]*"#, with: "", options: .regularExpression)
+            if query.range(of: #"\b(mutation|subscription)\b"#, options: [.regularExpression, .caseInsensitive]) != nil { return false }
+        }
+        return true
+    }
+
+    private static func origin(_ url: URL) -> String {
+        let scheme = url.scheme?.lowercased() ?? ""
+        let port = url.port ?? (scheme == "https" ? 443 : 80)
+        return "\(scheme)://\(url.host()?.lowercased() ?? ""):\(port)"
+    }
 
     func api() async throws -> Reply {
         try developer()
         let (tab, web) = try await page(.act)
-        struct Made { let id: Int; let method: String; let url: String; let status: String; let ms: String }
+        struct Made { let id: Int; let method: String; let url: String; let status: String; let ms: String; let call: Int }
         var made: [Made] = []
         for entry in tab.logged where entry.kind == "network" {
             let text = entry.text as NSString
             guard let m = Call.calling.firstMatch(in: entry.text, range: NSRange(location: 0, length: text.length)) else { continue }
             made.append(Made(id: entry.id, method: text.substring(with: m.range(at: 1)), url: text.substring(with: m.range(at: 2)),
-                             status: text.substring(with: m.range(at: 3)), ms: text.substring(with: m.range(at: 4))))
+                             status: text.substring(with: m.range(at: 3)), ms: text.substring(with: m.range(at: 4)), call: entry.call))
         }
         var wanted = string("url")
+        var method = (string("method") ?? "GET").uppercased()
+        var byRequest: Made?
         if let number = integer("request") {
             guard let call = made.first(where: { $0.id == number }) else { throw Refusal(message: "There is no call \(number) in the list; `api` with nothing else lists them.") }
-            guard call.method == "GET" else { throw Refusal(message: "Call \(number) is a \(call.method): only GET is repeated. `network` with `show: \(number)` has its body, if the person turned bodies on.") }
+            byRequest = call
+            method = call.method
             wanted = call.url
         }
+        guard ["GET", "POST", "PUT", "PATCH", "DELETE"].contains(method) else { throw Refusal(message: "`api` repeats a GET, POST, PUT, PATCH or DELETE; this is a \(method).") }
         guard let wanted, !wanted.isEmpty else {
             let pattern = (string("pattern") ?? "").lowercased()
             var seen = Set<String>(), rows: [String] = []
             for call in made.reversed() where pattern.isEmpty || call.url.lowercased().contains(pattern) {
                 let key = call.method + " " + call.url
                 guard seen.insert(key).inserted else { continue }
-                rows.append("[\(call.id)] \(call.method) \(call.url) → \(call.status) (\(call.ms) ms)" + (call.method == "GET" ? "" : " (not repeated)"))
+                rows.append("[\(call.id)] \(call.method) \(call.url) → \(call.status) (\(call.ms) ms)" + (call.method == "GET" ? "" : " (the person is asked first)"))
                 if rows.count >= 40 { break }
             }
             if rows.isEmpty {
@@ -2536,11 +2990,63 @@ private struct Call {
             throw Refusal(message: "\(wanted) isn't an address `api` can repeat.")
         }
         let host = url.host()?.lowercased(), mine = base.host()?.lowercased()
-        guard host == mine || made.contains(where: { $0.url == url.absoluteString }) else {
-            throw Refusal(message: "`api` repeats the page's own calls and addresses on its own site (\(mine ?? "this one")); \(host ?? wanted) is neither. `open` it, or `read_pages`.")
+        if method == "GET" {
+            guard Call.origin(url) == Call.origin(base) || made.contains(where: { $0.url == url.absoluteString }) else {
+                throw Refusal(message: "`api` repeats the page's own calls and addresses on its own site (\(Call.origin(base))); \(Call.origin(url)) is neither. `open` it, or `read_pages`.")
+            }
+        } else {
+            // A call that changes something: one of the page's own, to where the page sent it; or an address of the page's own origin
+            // (scheme, host and port), or exactly an address the page itself sent this method to.
+            guard byRequest != nil || Call.origin(url) == Call.origin(base) || made.contains(where: { $0.method == method && $0.url == url.absoluteString }) else {
+                throw Refusal(message: "`api` sends a \(method) only where the page itself did, or on the page's own site (\(Call.origin(base))); \(Call.origin(url)) is neither.")
+            }
         }
-        let values: [String: Any] = ["url": url.absoluteString, "limit": min(max(integer("limit") ?? 50, 1), 500), "max": min(max(integer("max_chars") ?? 8000, 500), 60000),
-                                     "path": string("path") ?? "", "fields": (arguments["fields"] as? [Any] ?? []).compactMap { $0 as? String }]
+        var override = string("body")
+        var values: [String: Any] = ["url": url.absoluteString, "limit": min(max(integer("limit") ?? 50, 1), 500), "max": min(max(integer("max_chars") ?? 8000, 500), 60000),
+                                     "path": string("path") ?? "", "fields": (arguments["fields"] as? [Any] ?? []).compactMap { $0 as? String },
+                                     "method": method, "payload": override ?? NSNull(), "headers": [String: String](), "form": NSNull()]
+        // What the page sent, kept by Backlight (never shown, never in the page where its own scripts could read it); the person
+        // is asked, unless it is only a GraphQL query or nothing is asked.
+        if method != "GET" {
+            var raw: Tab.RawCall?
+            if let call = byRequest?.call, call != 0 { raw = tab.rawCalls[call] }
+            else if byRequest == nil { raw = tab.rawCallOrder.reversed().compactMap { tab.rawCalls[$0] }.first { $0.method == method && $0.url == url.absoluteString } }
+            if raw == nil, override == nil {
+                throw Refusal(message: "The page's own \(method) to \(url.absoluteString) isn't kept (only the last 80 made after the developer tools were on are, and a form's submit isn't one). Give `body` to send one of your own.")
+            }
+            // `set`: the page's own JSON body with some fields changed ({"id": 8}, or "a.b" for a nested one): the rest, tokens too, stays as the page sent it.
+            if override == nil, let patch = arguments["set"] as? [String: Any], !patch.isEmpty {
+                guard raw?.form == nil, raw?.unsupported != true, let text = raw?.body, var object = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else {
+                    throw Refusal(message: "`set` changes fields of a JSON body the page sent, and this call's body isn't one that was kept. Give the whole `body`.")
+                }
+                func put(_ path: [Substring], _ value: Any, into dict: inout [String: Any]) {
+                    guard let head = path.first.map(String.init) else { return }
+                    if path.count == 1 { dict[head] = value; return }
+                    var inner = dict[head] as? [String: Any] ?? [:]
+                    put(Array(path.dropFirst()), value, into: &inner)
+                    dict[head] = inner
+                }
+                for (key, value) in patch { put(key.split(separator: "."), value, into: &object) }
+                guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]) else { throw Refusal(message: "`set` made a body that isn't JSON.") }
+                override = String(decoding: data, as: UTF8.self)
+                values["payload"] = override
+            }
+            if override == nil, raw?.unsupported == true {
+                throw Refusal(message: "That call's body wasn't kept (a file, or a very big one). Give `body` to send one of your own.")
+            }
+            var headers = raw?.headers ?? [:]
+            // A boundary of the page's own multipart body is not for another body; an Accept is the one the answer is read by.
+            if override != nil { headers = headers.filter { $0.key.lowercased() != "content-type" || !$0.value.lowercased().contains("multipart") } }
+            headers = headers.filter { $0.key.lowercased() != "accept" }
+            values["headers"] = headers
+            if override == nil, let form = raw?.form { values["form"] = form }
+            if override == nil, raw?.form == nil { values["payload"] = raw?.body ?? NSNull() }
+            let sent = override ?? raw?.body
+            if !Call.isGraphQLQuery(url: url, body: sent) {
+                let shown = override.map { Call.preview(of: $0, form: nil, unsupported: false) } ?? Call.preview(of: raw?.body, form: raw?.form, unsupported: raw?.unsupported ?? false)
+                try await Weighty.confirmReplay(method: method, url: url, preview: shown, in: tab, client: client)
+            }
+        }
         let said = try await script(AgentPage.api, values, in: web, world: .page, timeout: 40)
         return .text(format(said))
     }
@@ -2852,7 +3358,8 @@ private struct Call {
         if action == "read" {
             let said = try await script("""
             const s = window[which], out = [];
-            for (let i = 0; i < s.length; i++) { const k = s.key(i), v = s.getItem(k) || ""; out.push({ key: k, size: v.length, value: withValues ? v.slice(0, 400) : null }); }
+            for (let i = 0; i < Math.min(s.length, 200); i++) { const k = s.key(i), v = s.getItem(k) || ""; out.push({ key: k.slice(0, 200), size: v.length, value: withValues ? v.slice(0, 400) : null }); }
+            if (s.length > 200) out.push({ key: "… " + (s.length - 200) + " more items not listed", size: 0, value: null });
             return out;
             """, ["which": storeName, "withValues": values], in: web, world: .page) as? [[String: Any]] ?? []
             guard !said.isEmpty else { return .text("\(site)'s \(storeName) is empty.") }
@@ -3134,8 +3641,9 @@ enum AgentRecorder {
         let recording = Recording()
         recording.web = web
         recordings[tab.id] = recording
+        let id = tab.id
         recording.timer = Timer.kept(withTimeInterval: 0.5, repeats: true) { _ in
-            MainActor.assumeIsolated { frame(tab.id) }
+            MainActor.assumeIsolated { frame(id) }
         }
         frame(tab.id)
     }
@@ -3291,13 +3799,9 @@ enum Weighty {
         alert.addButton(withTitle: "Don't Allow")
         alert.addButton(withTitle: "Allow Once")
         alert.addButton(withTitle: "Always on This Site")
-        let answer: NSApplication.ModalResponse = await withCheckedContinuation { done in
-            if let window = (tab.host as? BrowserWindow)?.window {
-                window.makeKeyAndOrderFront(nil)
-                alert.beginSheetModal(for: window) { done.resume(returning: $0) }
-            } else {
-                done.resume(returning: alert.runModal())
-            }
+        (tab.host as? BrowserWindow)?.window?.makeKeyAndOrderFront(nil)
+        guard let answer = await AgentAccess.show(alert, over: (tab.host as? BrowserWindow)?.window) else {
+            throw AgentAccess.Refusal(message: "The person did not answer the question in Backlight within a minute and a half, so nothing was done. Tell them it is waiting, or ask again.")
         }
         switch answer {
         case .alertSecondButtonReturn: return
@@ -3305,6 +3809,37 @@ enum Weighty {
             UserDefaults.standard.set((UserDefaults.standard.stringArray(forKey: allowedKey) ?? []) + [remembered], forKey: allowedKey)
         default:
             throw AgentAccess.Refusal(message: "The person said no to pressing \(what) (\(kind.verb)). Don't look for another way; tell them.")
+        }
+    }
+
+    /// `api` sending again a call that changes something (a POST, a PUT, a DELETE): asked once for each site, and for
+    /// good if the person says so. With Bypass permissions on nothing is asked, as for pressing a button.
+    static func confirmReplay(method: String, url target: URL, preview: String, in tab: Tab, client: String) async throws {
+        guard !AgentAccess.bypass else { return }
+        let address = target.absoluteString
+        let site = AgentAccess.site(target) ?? "this page"
+        let remembered = "\(site)|replay"
+        if (UserDefaults.standard.stringArray(forKey: allowedKey) ?? []).contains(remembered) { return }
+        guard let web = tab.webView, web.window != nil || (tab.host as? BrowserWindow)?.window != nil else {
+            throw AgentAccess.Refusal(message: "Sending \(method) \(address) again changes something on \(site), which the person wants to be asked about, and no Backlight window is open to ask in. Ask them.")
+        }
+        let alert = NSAlert()
+        alert.messageText = "\(client.isEmpty ? "The agent" : client) wants to send a \(method) again on \(site)"
+        let shown = address.count > 160 ? String(address.prefix(159)) + "…" : address
+        alert.informativeText = "\(method) \(shown)" + (preview.isEmpty ? "" : "\nWith: \(preview)") + "\n\nThis may change something there (an order, a message, a setting), as when you press the button yourself."
+        alert.addButton(withTitle: "Don't Allow")
+        alert.addButton(withTitle: "Allow Once")
+        alert.addButton(withTitle: "Always on This Site")
+        (tab.host as? BrowserWindow)?.window?.makeKeyAndOrderFront(nil)
+        guard let answer = await AgentAccess.show(alert, over: (tab.host as? BrowserWindow)?.window) else {
+            throw AgentAccess.Refusal(message: "The person did not answer the question in Backlight within a minute and a half, so nothing was done. Tell them it is waiting, or ask again.")
+        }
+        switch answer {
+        case .alertSecondButtonReturn: return
+        case .alertThirdButtonReturn:
+            UserDefaults.standard.set((UserDefaults.standard.stringArray(forKey: allowedKey) ?? []) + [remembered], forKey: allowedKey)
+        default:
+            throw AgentAccess.Refusal(message: "The person said no to sending \(method) \(address) again. Don't look for another way; tell them.")
         }
     }
 }
@@ -3348,13 +3883,9 @@ extension Call {
             alert.informativeText = "\(manager) will fill the form with \"\(item.title)\". The agent won't see the password."
             alert.addButton(withTitle: "Don't Allow")
             alert.addButton(withTitle: "Sign In")
-            let answer: NSApplication.ModalResponse = await withCheckedContinuation { done in
-                if let window = (tab.host as? BrowserWindow)?.window {
-                    window.makeKeyAndOrderFront(nil)
-                    alert.beginSheetModal(for: window) { done.resume(returning: $0) }
-                } else {
-                    done.resume(returning: alert.runModal())
-                }
+            (tab.host as? BrowserWindow)?.window?.makeKeyAndOrderFront(nil)
+            guard let answer = await AgentAccess.show(alert, over: (tab.host as? BrowserWindow)?.window) else {
+                throw AgentAccess.Refusal(message: "The person did not answer the question in Backlight within a minute and a half, so nothing was done. Tell them it is waiting, or ask again.")
             }
             guard answer == .alertSecondButtonReturn else { throw Refusal(message: "The person said no to signing in. Don't look for another way.") }
         }
@@ -3425,7 +3956,7 @@ extension Call {
       const text = clean(hit.whole.toString());
       return '§' + hit.name + ' (' + hit.title + ')\\n' + text.slice(0, max) + (text.length > max ? '\\n… cut at ' + max + ' characters.' : '');
     }
-    const lines = ['Page: ' + document.title + ' — ' + location.href];
+    const lines = ['Page: ' + (document.title ? document.title + ' — ' : '') + location.href];
     const before = document.createRange();
     before.setStart(root, 0);
     if (heads[0]) before.setEndBefore(heads[0]); else before.setEnd(root, root.childNodes.length);

@@ -134,6 +134,8 @@ enum Handover {
         Main.delegate = delegate
         NSApp.delegate = delegate
         Appearance.apply()
+        // An update that goes in without a restart does not pass through launch: the command is looked after here too.
+        CommandLink.ensure()
         Web.privateStore = carried["privateStore"] as? WKWebsiteDataStore
         Trail.resume()
         Debug.start()

@@ -96,6 +96,10 @@ running browser over a socket only your user can open.
   are looking at. Closing "its tabs" closes only tabs it opened.
 - A page can be marked for it with Pick Element: it gets the selector, text,
   styles and the React or Vue component.
+- The same tools work from a terminal: Backlight puts a `backlight` command in
+  `~/.local/bin` (and on the PATH, if that folder is not there yet), so
+  `backlight --call click label=Order` or a script can drive it, with the same
+  asking and the same limits.
 
 How this compares with Claude's own browser and Claude in Chrome, and what each
 tool does, is in [FEATURES.md](FEATURES.md#why-this-and-not-claudes-browser-claude-in-chrome-or-chatgpts-extension).

@@ -88,6 +88,37 @@ enum AgentPage {
       const landmark = new Set(["navigation", "main", "banner", "contentinfo", "complementary", "form", "dialog", "alertdialog", "search", "region", "menu", "tablist", "alert"]);
       const skipped = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "HEAD", "META", "LINK", "TITLE", "BASE", "SVG", "svg", "PATH", "BR", "HR", "WBR", "SOURCE", "TRACK", "PARAM"]);
 
+      // The page's text as read: the body's, and the text inside open shadow roots (web components keep theirs there, where
+      // `innerText` of the body does not go), each appended after it.
+      const pageText = () => {
+        const body = document.body;
+        if (!body) return "";
+        let t = body.innerText || "";
+        const now = performance.now();
+        if (!document.__shadowSeen || (document.__shadowSeen.has === false && now - document.__shadowSeen.at > 1500)) {
+          // One pass over the elements tells whether the page has any; "none" holds for a moment (a component may come later).
+          document.__shadowSeen = { has: [...body.querySelectorAll("*")].some((e) => e.shadowRoot), at: now };
+        }
+        if (document.__shadowSeen.has) {
+          const out = [];
+          const walk = (root, depth) => {
+            if (depth > 6 || out.length > 200) return;
+            for (const e of root.querySelectorAll("*")) {
+              const sr = e.shadowRoot;
+              if (!sr) continue;
+              const part = [...sr.children].map((c) => c.innerText || "").filter(Boolean).join("\n");
+              if (part) out.push(part);
+              walk(sr, depth + 1);
+            }
+          };
+          walk(body, 0);
+          if (out.length) t += "\n" + out.join("\n");
+        }
+        return t;
+      };
+      // A walk over a very large page (a hundred thousand elements) is cut short after about 7 seconds, and says so,
+      // instead of running into the call's time limit and giving nothing.
+      const budget = (ms) => { const end = performance.now() + (ms || 7000); let n = 0, cut = false; return { over() { if (!cut && (++n & 63) === 0 && performance.now() > end) { cut = true; document.__big = performance.now(); } return cut; }, get cut() { return cut; }, get n() { return n; } }; };
       const shown = (e) => e.checkVisibility
         ? e.checkVisibility({ visibilityProperty: true, contentVisibilityAuto: true })
         : !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
@@ -246,7 +277,7 @@ enum AgentPage {
 
       const header = () => {
         const d = document.scrollingElement || document.documentElement;
-        return "Page: " + clean(document.title, 120) + " — " + location.href + "\n" +
+        return "Page: " + (clean(document.title, 120) ? clean(document.title, 120) + " — " : "") + location.href + "\n" +
           "View: " + innerWidth + "×" + innerHeight + ", scrolled to " + Math.round(scrollY) + " of " + Math.max(0, Math.round(d.scrollHeight - innerHeight));
       };
 
@@ -257,7 +288,7 @@ enum AgentPage {
         const base = (document.documentElement.getAttribute("lang") || "").trim().toLowerCase().split(/[-_]/)[0];
         let sample = "";
         if (!base || base === "en") {
-          const t = (document.body ? document.body.innerText : "").replace(/\s+/g, " ").trim().slice(0, 700);
+          const t = pageText().replace(/\s+/g, " ").trim().slice(0, 700);
           const accented = (t.match(/[^\x00-\x7F]/g) || []).length;
           if (t.length > 40 && (!base || accented / t.length > 0.04)) sample = t;
         }
@@ -267,9 +298,10 @@ enum AgentPage {
       // When a search finds nothing: what the page has, by the names its controls carry (what is in view first, then the
       // rest of the page), so that the next ask can use them. Short names only: a long one is a sentence, not a word to ask for.
       const vocabulary = () => {
-        const found = [], seen = new Set();
+        const found = [], seen = new Set(), clock = budget(document.__big && performance.now() - document.__big < 120000 ? 200 : 3000);
         const walk = (node) => {
           for (const c of kids(node)) {
+            if (clock.over()) return;
             if (c.nodeType !== 1 || skipped.has(c.tagName) || c.getAttribute("aria-hidden") === "true") continue;
             if (c.tagName === "INPUT" && c.type === "hidden") continue;
             if (!shown(c)) continue;
@@ -302,8 +334,10 @@ enum AgentPage {
         // so nothing is dropped without saying where the rest is and how to get it.
         const emit = (depth, text) => { lines.push("  ".repeat(Math.min(depth, 8)) + text); };
         // `said`: what this holds has been said already, as something's name.
+        const clock = budget(5000);
         const walk = (node, depth, said) => {
           for (const c of kids(node)) {
+            if (clock.over()) return;
             if (c.nodeType === 3) {
               if (all && !said) { const t = clean(c.nodeValue, 300); if (t) emit(depth, t); }
               continue;
@@ -353,6 +387,7 @@ enum AgentPage {
         const start = options.ref ? byRef(options.ref) : document.documentElement;
         if (!start) return "That ref is no longer on the page; read the page again.";
         walk(start, 0, false);
+        if (clock.cut) lines.push("… the page is very large: reading stopped after " + clock.n + " elements (5 s); what comes later is not listed. `find` with its words, or `ref` for one part, reaches it.");
         if (!lines.length) lines.push(all ? "(nothing to show)" : "(nothing to click or fill; filter \"all\" shows the text too)");
         let end = Math.min(offset, lines.length), size = 0;
         const from = end;
@@ -372,7 +407,7 @@ enum AgentPage {
       // only the page's main area.
       const text = (offset, max, options) => {
         options = options || {};
-        let whole = document.body ? document.body.innerText : "", note = "", root = document.body;
+        let whole = pageText(), note = "", root = document.body;
         if (options.selector) {
           let found = [];
           try { found = [...document.querySelectorAll(options.selector)].filter(shown); } catch (error) { return "That isn't a CSS selector: " + options.selector; }
@@ -558,8 +593,10 @@ enum AgentPage {
         // Only a phrase (two words or more) is also looked for in addresses: one word would match too many of them.
         const need = words(query).split(" ").filter((w) => w.length > 1), inAddress = !re && need.length >= 2;
         const inAddr = (c) => { const a = " " + addressWords(c); return a.length > 1 && need.every((w) => a.includes(" " + w)); };
+        const clock = budget();
         const walk = (node) => {
           for (const c of kids(node)) {
+            if (clock.over()) return;
             if (c.nodeType !== 1 || skipped.has(c.tagName) || c.getAttribute("aria-hidden") === "true") continue;
             const file = c.tagName === "INPUT" && c.type === "file";
             if ((c.tagName === "INPUT" && c.type === "hidden") || (!file && !shown(c))) continue;
@@ -584,7 +621,8 @@ enum AgentPage {
           }
         };
         walk(document.documentElement);
-        if (!out.length) return "Nothing on the page matches " + JSON.stringify(query) + ".";
+        const cutNote = clock.cut ? "\n(the page is very large: only its first " + clock.n + " elements were searched, 7 s; use more words or `read_text`.)" : "";
+        if (!out.length) return "Nothing on the page matches " + JSON.stringify(query) + "." + cutNote;
         // All of them are counted: a list that stops at `limit` says how many are left and where to go on.
         out.sort((a, b) => a.rank - b.rank || (b.seen - a.seen) || a.at - b.at);
         // Controls that are called the same (a shop's "Add to cart" for each product) say where they are.
@@ -594,7 +632,7 @@ enum AgentPage {
         const page = out.slice(start, start + limit).map((m) => m.text + (m.c && called.get(m.name) > 1 ? scopeOf(m.c, clean(name(m.c, role(m.c)), 100)) : ""));
         if (!page.length) return "Only " + out.length + " match" + (out.length === 1 ? "" : "es") + " for " + JSON.stringify(query) + "; offset " + start + " is past the end.";
         const left = out.length - start - page.length;
-        return page.join("\n") + (left > 0 ? "\n… " + left + " more matches (" + out.length + " in all): `offset: " + (start + page.length) + "` gives the next ones, or use more words." : "");
+        return page.join("\n") + (left > 0 ? "\n… " + left + " more matches (" + out.length + " in all): `offset: " + (start + page.length) + "` gives the next ones, or use more words." : "") + cutNote;
       };
       // Several things at once, each under its own heading: what a page offers for a task is mostly looked up together.
       const findMany = (queries, limit, regex) => queries.map((q) => JSON.stringify(q) + ":\n" + find(q, limit, 0, regex)).join("\n\n");
@@ -639,7 +677,7 @@ enum AgentPage {
           e.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
         }
         const b = box(e);
-        const what = { what: describe(e), secret: secret(e), password: passwordOnly(e), disabled: !!e.disabled, file: e.tagName === "INPUT" && e.type === "file" };
+        const what = { what: describe(e), secret: secret(e), password: passwordOnly(e), disabled: !!e.disabled || e.getAttribute("aria-disabled") === "true", file: e.tagName === "INPUT" && e.type === "file" };
         if (b.w < 1 || b.h < 1) return { ...what, hidden: true };
         const own = () => {
           const b = box(e);
@@ -830,15 +868,20 @@ enum AgentPage {
         off.push(() => watcher.disconnect());
         try { const seen = new PerformanceObserver(() => finish("resource")); seen.observe({ type: "resource" }); off.push(() => seen.disconnect()); } catch (e) {}
         for (const t of ["load", "popstate", "hashchange"]) { const h = () => finish(t); addEventListener(t, h, { once: true }); off.push(() => removeEventListener(t, h)); }
+        // pushState and replaceState fire no event the agent's world can hear: the address is looked at.
+        const here = location.href;
+        const watching = setInterval(() => { if (location.href !== here) finish("address"); }, 120);
+        off.push(() => clearInterval(watching));
         timer = setTimeout(() => finish("time"), Math.max(0, ms));
       });
 
       // Everything on the page that can be clicked or filled, by ref: what it
       // says, and whether it is in the view.
       const inventory = () => {
-        const out = new Map();
+        const out = new Map(), clock = budget(document.__big && performance.now() - document.__big < 120000 ? 200 : 3000);
         const walk = (node) => {
           for (const c of kids(node)) {
+            if (clock.over()) return;
             if (c.nodeType !== 1 || skipped.has(c.tagName) || c.getAttribute("aria-hidden") === "true") continue;
             const file = c.tagName === "INPUT" && c.type === "file";
             if (c.tagName === "INPUT" && c.type === "hidden") continue;
@@ -861,17 +904,31 @@ enum AgentPage {
 
       // What was there before an action, and what is there after: refs stay
       // with their elements, so a change is the same ref saying something else.
-      let before = null;
-      const mark = () => { before = inventory(); return before.size; };
+      let before = null, beforeLines = null;
+      // The lines of visible text (a set, 600 at most; none on a very long page): what a click or a form leaves as its answer ("OK", "Invalid email") is text, not a control.
+      const textLines = () => {
+        const t = pageText();
+        if (!t || t.length > 200000) return null;
+        const set = new Set();
+        for (const l of t.split("\n")) { const x = l.trim(); if (x) set.add(x.slice(0, 200)); if (set.size >= 600) break; }
+        return set;
+      };
+      const mark = () => { before = inventory(); beforeLines = textLines(); return before.size; };
       const diff = (limit) => {
         const now = inventory(), old = before;
         before = now;
+        const nowLines = textLines(), wasLines = beforeLines;
+        beforeLines = nowLines;
+        const newText = [];
+        if (old && wasLines && nowLines) for (const l of nowLines) if (!wasLines.has(l)) { newText.push(l.slice(0, 120)); if (newText.length >= 4) break; }
         const shownAs = (r, e) => "[" + r + "] " + e.text;
         if (!old) {
           const first = [...now].filter(([, e]) => e.on).slice(0, limit).map(([r, e]) => shownAs(r, e));
           return { fresh: true, count: now.size, lines: first, header: header() };
         }
-        return compare(old, now, limit);
+        const result = compare(old, now, limit);
+        result.text = newText;
+        return result;
       };
 
       // What is new, gone or different between two inventories, as lines.
@@ -1039,7 +1096,7 @@ enum AgentPage {
         timer = setTimeout(finish, ms);
       });
 
-      return { tree, text, structured, resolve, guarded, find, findMany, spot, fill, insert, scroll, header, byRef, selection, inspect, quiet, language, vocabulary, mark, diff, searchField, markUp, markDown, links, since, arm, armed, frames, changed, settleFocus,
+      return { tree, text, pageText, structured, resolve, guarded, find, findMany, spot, fill, insert, scroll, header, byRef, selection, inspect, quiet, language, vocabulary, mark, diff, searchField, markUp, markDown, links, since, arm, armed, frames, changed, settleFocus,
         focus: focusNow,
         boxOf: (r) => { const e = byRef(r); return e ? box(e) : null; },
         show: (r) => { const e = byRef(r); if (!e) return false; e.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); return true; } };
@@ -1052,23 +1109,37 @@ enum AgentPage {
     /// (its cookies, its origin): fetches `url`, and says what JSON came back, as its shape and a
     /// sample, or as the values at `path` (and `fields` of each) one row each.
     static let api = #"""
-    const sensitive = /pass(word|wd)?|pwd|secret|token|otp|cvv|cvc|card.?num|credential|authoriz|api.?key|session|jwt|ssn|private/i;
+    const sensitive = /pass(word|wd)?|pwd|secret|token|otp|cvv|cvc|card.?num|credential|authoriz|api.?key|session|jwt|ssn|private|(^|[^a-z])tok([^a-z]|$)/i;
     const scrub = (v, d) => {
       if (d > 6) return "…";
       if (Array.isArray(v)) return v.slice(0, 50).map((x) => scrub(x, d + 1));
       if (v && typeof v === "object") { const o = {}; for (const k of Object.keys(v).slice(0, 80)) o[k] = sensitive.test(k) ? "[hidden]" : scrub(v[k], d + 1); return o; }
+      // A body kept as text inside a body (a server that echoes what it was sent): looked into too, as what it says.
+      if (typeof v === "string" && d < 4 && v.length < 20000 && /^\s*[\[{]/.test(v)) { try { return JSON.stringify(scrub(JSON.parse(v), d + 1)); } catch (e) {} }
       return v;
     };
     if (sensitive.test(path || "") || (fields || []).some((f) => sensitive.test(f))) return "That path names something that looks like a secret (a token, a password…): Backlight doesn't give those.";
     let r, text;
     try {
-      r = await fetch(url, { credentials: "include", headers: { Accept: "application/json, text/plain, */*" } });
+      const init = { method, credentials: "include", headers: { Accept: "application/json, text/plain, */*" } };
+      if (method !== "GET") {
+        // What the page sent (kept by Backlight, handed here for this one call), but not followed to wherever a redirect says.
+        init.redirect = "manual";
+        for (const k of Object.keys(headers || {})) init.headers[k] = headers[k];
+        if (form) { const f = new FormData(); for (const [k, v] of form) f.append(k, v); init.body = f; }
+        else if (payload != null) {
+          init.body = payload;
+          if (!Object.keys(init.headers).some((k) => k.toLowerCase() === "content-type")) init.headers["Content-Type"] = /^\s*[{\[]/.test(payload) ? "application/json" : "application/x-www-form-urlencoded";
+        }
+      }
+      r = await fetch(url, init);
+      if (r.type === "opaqueredirect") return method + " " + url + " → the server answered with a redirect, which is not followed.";
       text = await r.text();
-    } catch (e) { return "Couldn't get " + url + ": " + (e && e.message || e); }
+    } catch (e) { return "Couldn't send " + method + " " + url + ": " + (e && e.message || e); }
     const type = r.headers.get("content-type") || "";
-    const head = "GET " + url + " → " + r.status + " " + type.split(";")[0] + ", " + (text.length > 1024 ? Math.round(text.length / 1024) + " KB" : text.length + " B");
+    const head = method + " " + url + " → " + r.status + " " + type.split(";")[0] + ", " + (text.length > 1024 ? Math.round(text.length / 1024) + " KB" : text.length + " B");
     let data;
-    try { data = JSON.parse(text); } catch (e) { return head + "\nNot JSON. It starts:\n" + text.replace(/\s+/g, " ").slice(0, 400); }
+    try { data = JSON.parse(text); } catch (e) { return head + "\nNot JSON. It starts:\n" + (sensitive.test(text) ? "[hidden: it may hold a secret]" : text.replace(/\s+/g, " ").slice(0, 400)); }
     const kind = (v) => v === null ? "null" : Array.isArray(v) ? "array" : typeof v;
     const shape = (v, d) => {
       if (Array.isArray(v)) return "array(" + v.length + ")" + (v.length ? " of " + shape(v[0], d + 1) : "");
@@ -1356,6 +1427,7 @@ enum AgentPage {
     (() => {
       const bridge = window.webkit && webkit.messageHandlers && webkit.messageHandlers.backlightAgentLog;
       if (!bridge) return;
+      // The handler is looked up each time it is used, not kept: Backlight takes it away and puts it back each time the agent lets the tab go and takes it again (every `--call` of a shell is one), and a kept one is dead after the first.
       // Once per document (it is put in at the document's start and handed to the document that is up when the agent
       // takes the tab), and quiet once the agent has let the tab go: nothing is made into text or told then.
       if (window.__backlightWatching) { window.__backlightWatchOff = false; return; }
@@ -1363,7 +1435,7 @@ enum AgentPage {
       window.__backlightWatchOff = false;
       const off = () => window.__backlightWatchOff === true;
       const bodies = __BODIES__;
-      const post = (kind, text, detail) => { if (off()) return; try { bridge.postMessage({ kind, text: String(text).slice(0, 2000), detail: detail ? String(detail).slice(0, 14000) : "", frame: window === top ? "" : location.host }); } catch (e) {} };
+      const post = (kind, text, detail, call) => { if (off()) return; try { webkit.messageHandlers.backlightAgentLog.postMessage({ kind, text: String(text).slice(0, 2000), detail: detail ? String(detail).slice(0, 14000) : "", frame: window === top ? "" : location.host, call: call || 0 }); } catch (e) {} };
       __BRIEF__
       const show = (x) => brief(x, 2000);
       for (const level of ["log", "info", "warn", "error", "debug"]) {
@@ -1379,11 +1451,12 @@ enum AgentPage {
       addEventListener("unhandledrejection", (e) => post("error", "unhandled rejection: " + show(e.reason)));
 
       // What is in a body or a header that nobody but the person may have.
-      const sensitive = /pass(word|wd)?|pwd|secret|token|otp|cvv|cvc|card.?num|credential|authoriz|api.?key|session|jwt|ssn|private/i;
+      const sensitive = /pass(word|wd)?|pwd|secret|token|otp|cvv|cvc|card.?num|credential|authoriz|api.?key|session|jwt|ssn|private|(^|[^a-z])tok([^a-z]|$)/i;
       const scrub = (v, depth) => {
         if (depth > 6) return "…";
         if (Array.isArray(v)) return v.slice(0, 50).map((x) => scrub(x, depth + 1));
         if (v && typeof v === "object") { const o = {}; for (const k of Object.keys(v).slice(0, 80)) o[k] = sensitive.test(k) ? "[hidden]" : scrub(v[k], depth + 1); return o; }
+        if (typeof v === "string" && depth < 4 && v.length < 20000 && /^\s*[\[{]/.test(v)) { try { return JSON.stringify(scrub(JSON.parse(v), depth + 1)); } catch (e) {} }
         return v;
       };
       const textual = (type) => /(json|text|xml|javascript|html|x-www-form-urlencoded|graphql)/i.test(type || "");
@@ -1417,12 +1490,12 @@ enum AgentPage {
         if (res && res.body != null && res.body !== "") out.push("Response body: " + bodyText(res.body, res.headers && res.headers["content-type"]));
         return out.join("\n");
       };
-      const sent = (method, url, status, started, more) => {
+      const sent = (method, url, status, started, more, call) => {
         const ms = Math.round(performance.now() - started);
         const line = method + " " + url + " → " + status + " (" + ms + " ms)";
-        if (!bodies || !more) return post("network", line);
+        if (!bodies || !more) return post("network", line, "", call);
         Promise.race([Promise.resolve(more), new Promise((r) => setTimeout(() => r(null), 3000))])
-          .then((m) => post("network", line, m ? detail(method, url, status, ms, m.req, m.res) : ""), () => post("network", line));
+          .then((m) => post("network", line, m ? detail(method, url, status, ms, m.req, m.res) : "", call), () => post("network", line, "", call));
       };
 
       const readSome = async (r) => {
@@ -1435,12 +1508,37 @@ enum AgentPage {
           if (text.length > 2e6) { reader.cancel(); return "[too long to keep]"; }
         }
       };
+      // The calls the page made that change something (not GETs), whole and raw, are told to Backlight, which keeps them
+      // for `api` to send again: they are not kept here, where the page's own scripts could read them.
+      let callSerial = Math.floor(Math.random() * 1e9) * 1000;
+      const changes = (method) => method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
+      const rawHeaders = (...hs) => { const o = {}; for (const h of hs) { try { if (h) new Headers(h).forEach((v, k) => { o[k] = v; }); } catch (e) {} } return o; };
+      const keepCall = (seq, method, url, headers, body, request) => {
+        const tell = (text, form, unsupported) => {
+          if (off()) return;
+          try { webkit.messageHandlers.backlightAgentLog.postMessage({ kind: "call", seq, method, url, headers, body: text, form, unsupported: !!unsupported, text: "", detail: "", frame: "" }); } catch (e) {}
+        };
+        try {
+          if (body == null && request && typeof Request !== "undefined" && request instanceof Request) {
+            request.clone().text().then((t) => tell(t.length > 500000 ? null : t, null, t.length > 500000), () => tell(null, null, true));
+          } else if (body == null) tell(null, null, false);
+          else if (typeof body === "string") tell(body.length > 500000 ? null : body, null, body.length > 500000);
+          else if (typeof URLSearchParams !== "undefined" && body instanceof URLSearchParams) tell(String(body), null, false);
+          else if (typeof FormData !== "undefined" && body instanceof FormData) {
+            const form = []; let plain = true;
+            for (const [k, v] of body.entries()) { if (typeof v !== "string") { plain = false; break; } form.push([k, v]); }
+            tell(null, plain ? form : null, !plain);
+          } else tell(null, null, true);
+        } catch (e) {}
+      };
       const realFetch = window.fetch;
       if (realFetch) window.fetch = function (input, init) {
         if (off()) return realFetch.apply(this, arguments);
         const started = performance.now();
         const method = ((init && init.method) || (input && input.method) || "GET").toUpperCase();
-        let url = ""; try { url = new URL(typeof input === "string" ? input : input.url, location.href).href; } catch (e) {}
+        let url = ""; try { url = new URL(typeof input === "string" ? input : (input && (input.url || input.href)) || String(input), location.href).href; } catch (e) {}
+        let call = 0;
+        if (changes(method)) { call = ++callSerial; keepCall(call, method, url, rawHeaders(input && input.headers, init && init.headers), init && init.body != null ? init.body : null, input); }
         let req = null;
         if (bodies) { try { req = { headers: headersOf((init && init.headers) || (input && input.headers) || {}), body: init && init.body != null ? sentBody(init.body) : "" }; } catch (e) { req = { headers: {}, body: "" }; } }
         const result = realFetch.apply(this, arguments);
@@ -1452,8 +1550,8 @@ enum AgentPage {
             // A stream that never ends (server-sent events) is not read, and no body past 2 MB is kept.
             more = textual(type) && !/event-stream/i.test(type) && size < 2e6 && r.body ? readSome(r.clone()).then((t) => ({ req, res: { ...res, body: t } }), () => ({ req, res })) : { req, res };
           }
-          sent(method, url, r.status, started, more);
-        }, (e) => sent(method, url, "failed: " + (e && e.message), started, null));
+          sent(method, url, r.status, started, more, call);
+        }, (e) => sent(method, url, "failed: " + (e && e.message), started, null, call));
         return result;
       };
       const open = XMLHttpRequest.prototype.open, send = XMLHttpRequest.prototype.send, setHeader = XMLHttpRequest.prototype.setRequestHeader;
@@ -1468,6 +1566,8 @@ enum AgentPage {
       XMLHttpRequest.prototype.send = function (body) {
         if (off()) return send.apply(this, arguments);
         const started = performance.now(), note = this.__agent;
+        let call = 0;
+        if (note && changes(note[0])) { call = ++callSerial; keepCall(call, note[0], note[1], rawHeaders(this.__agentHeaders || {}), body == null ? null : body, null); }
         if (note) this.addEventListener("loadend", () => {
           let more = null;
           if (bodies) {
@@ -1479,7 +1579,7 @@ enum AgentPage {
               more = { req: { headers: headersOf(this.__agentHeaders || {}), body: sentBody(body) }, res: { headers: headersOf(raw), body: text } };
             } catch (e) { more = null; }
           }
-          sent(note[0], note[1], this.status || "failed", started, more);
+          sent(note[0], note[1], this.status || "failed", started, more, call);
         });
         return send.apply(this, arguments);
       };
@@ -1501,9 +1601,22 @@ enum AgentPage {
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard let tab = message.webView?.navigationDelegate as? Tab, let body = message.body as? [String: Any],
                   let kind = body["kind"] as? String, let text = body["text"] as? String else { return }
+            // A call that changes something, whole: kept for `api`, not shown anywhere (headers are secrets).
+            if kind == "call" {
+                guard let seq = (body["seq"] as? NSNumber)?.intValue, message.frameInfo.isMainFrame else { return }
+                var headers: [String: String] = [:]
+                for (k, v) in body["headers"] as? [String: Any] ?? [:] { if let v = v as? String { headers[k] = v } }
+                var form: [[String]]?
+                if let pairs = body["form"] as? [[Any]] { form = pairs.compactMap { $0.count == 2 ? [String(describing: $0[0]), String(describing: $0[1])] : nil } }
+                tab.rawCalls[seq] = Tab.RawCall(method: body["method"] as? String ?? "", url: body["url"] as? String ?? "", headers: headers,
+                                                body: body["body"] as? String, form: form, unsupported: body["unsupported"] as? Bool ?? false)
+                tab.rawCallOrder.append(seq)
+                if tab.rawCallOrder.count > 80 { for old in tab.rawCallOrder.prefix(tab.rawCallOrder.count - 80) { tab.rawCalls[old] = nil }; tab.rawCallOrder.removeFirst(tab.rawCallOrder.count - 80) }
+                return
+            }
             let frame = body["frame"] as? String ?? ""
             tab.logSerial += 1
-            tab.logged.append(Tab.Logged(id: tab.logSerial, date: Date(), kind: kind, text: frame.isEmpty ? text : "[\(frame)] \(text)", detail: body["detail"] as? String ?? ""))
+            tab.logged.append(Tab.Logged(id: tab.logSerial, date: Date(), kind: kind, text: frame.isEmpty ? text : "[\(frame)] \(text)", detail: body["detail"] as? String ?? "", call: (body["call"] as? NSNumber)?.intValue ?? 0))
             if tab.logged.count > 600 { tab.logged.removeFirst(tab.logged.count - 600) }
         }
     }

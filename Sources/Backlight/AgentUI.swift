@@ -263,7 +263,7 @@ struct AgentSettings: View {
                         }
                     } label: {
                         Text("ChatGPT and Codex")
-                        Text(detail(.codex, AgentConnect.codexIsHere ? "The ChatGPT app and the Codex command line. Written into ~/.codex/config.toml; quit and reopen ChatGPT after."
+                        Text(detail(.codex, AgentConnect.codexIsHere ? "For the Codex and Work chats in the ChatGPT app, and the Codex command line; the ordinary ChatGPT chat can't use it. Written into ~/.codex/config.toml; quit and reopen ChatGPT after."
                             : AgentConnect.chatGPTClassicIsHere ? "ChatGPT Classic can't use tools on this Mac; the new ChatGPT app can." : "Not found on this Mac."))
                     }
                     LabeledContent {

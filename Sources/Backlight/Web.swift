@@ -180,6 +180,7 @@ extension Tab: WKUIDelegate {
     private func ask(_ alert: NSAlert, _ kind: String, _ message: String, field: NSTextField? = nil, over webView: WKWebView,
                      answered: @escaping (NSApplication.ModalResponse) -> Void) {
         dialog = Question(kind: kind, message: message, alert: alert, field: field)
+        dialogBegan.wake()
         Dialogs.show(alert, over: webView) { [weak self] answer in
             self?.dialog = nil
             self?.dialogEnded.wake()

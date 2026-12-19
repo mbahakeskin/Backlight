@@ -16,8 +16,17 @@ enum Main {
     static var delegate: AppDelegate?
 
     static func main() {
+        // Asked what it is, from a shell: told, and nothing else started (it would be a second browser).
+        if let first = CommandLine.arguments.dropFirst().first, ["--help", "-h", "--version", "-v"].contains(first) {
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+            if first == "--version" || first == "-v" { print("Backlight \(version)"); exit(0) }
+            print(AgentBridge.usage(version))
+            exit(0)
+        }
         // Started by the agent, to talk to the browser that is running (AgentBridge).
         if CommandLine.arguments.contains("--mcp") { AgentBridge.run() }
+        // The same tools from a shell (AgentBridge.runCall).
+        if CommandLine.arguments.contains("--call") { AgentBridge.runCall(CommandLine.arguments) }
         // What the app had under its old name (Legacy.swift), before anything reads the new place.
         Legacy.bringAlong()
         // AppKit's guessing at password fields: each time one of Backlight's own fields takes the keyboard (the address
@@ -54,6 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             UserDefaults.standard.set(!used, forKey: "layout.sidebarOnly")
         }
         Headless.start()
+        CommandLink.ensure()
         Debug.start()
         Trail.start()
         LocationAccess.start()

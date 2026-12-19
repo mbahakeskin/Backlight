@@ -201,6 +201,7 @@ final class Tab: NSObject, Identifiable {
     /// The language its document is in, when it is not English (see Call.language), said once for each document.
     @ObservationIgnored var language: (documents: Int, name: String?)?
     @ObservationIgnored let dialogEnded = Waiters()
+    @ObservationIgnored let dialogBegan = Waiters()
     @ObservationIgnored let offerTaken = Waiters()
 
     /// Until the page is no longer loading.
@@ -222,9 +223,27 @@ final class Tab: NSObject, Identifiable {
         let text: String
         /// For a network line, with the bodies turned on: the whole of it.
         let detail: String
+        /// For a call that changes something: which of `rawCalls` it is.
+        var call = 0
     }
+    /// A call that changes something, as the page made it, whole: what `api` sends again. Never shown to the agent.
+    struct RawCall {
+        let method: String
+        let url: String
+        let headers: [String: String]
+        let body: String?
+        let form: [[String]]?
+        /// A body that was not kept (a file, a very big one).
+        let unsupported: Bool
+    }
+    @ObservationIgnored var rawCalls: [Int: RawCall] = [:]
+    @ObservationIgnored var rawCallOrder: [Int] = []
     @ObservationIgnored var logged: [Logged] = []
     @ObservationIgnored var logSerial = 0
+    /// `logSerial` when the agent's last action began: the calls the page made after it are what the action did.
+    @ObservationIgnored var actionMark = 0
+    /// The last picture the agent took of this tab (how it was asked for, and a fingerprint), for `if_changed`.
+    @ObservationIgnored var agentLastPicture: (key: String, hash: Int)?
     /// A question from the page that is up now (alert, confirm, prompt).
     struct Question {
         let kind: String
@@ -489,6 +508,7 @@ final class Tab: NSObject, Identifiable {
         Trail.note("tab.discard", ["frozen": isFrozen, "unloaded": webView == nil, "agent": agentWatched])
         if let web = webView { PiP.forget(web) }
         Calls.ended(self)
+        AgentRecorder.stop(self)
         paceEnd?.cancel()
         pacing = false
         if isFrozen {

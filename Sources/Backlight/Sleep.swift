@@ -30,9 +30,11 @@ enum Sleep {
 
     static func keepsAwake(_ url: URL?) -> Bool { Awake.shared.contains(url) }
 
-    /// How long a tab out of sight is left running before it is frozen: none by default, as it always was; or
-    /// `sleep.freezeAfter` seconds (Settings › Tabs), which keeps a page you flip back to ready.
-    static var freezeAfter: TimeInterval { UserDefaults.standard.double(forKey: "sleep.freezeAfter") }
+    /// How long a tab out of sight is left alone before it is frozen: 15 seconds unless Settings › Tabs says otherwise.
+    /// Frozen at once, a page could not give back what it drew for the screen (about 40 MB of a page of Wikipedia, per
+    /// tab: WebKit lets go of it some seconds after a page leaves the window, and a frozen page cannot); five pages
+    /// out of sight held 404 MB that way against 281 MB, measured. It also keeps a page you flip back to ready.
+    static var freezeAfter: TimeInterval { UserDefaults.standard.object(forKey: "sleep.freezeAfter") as? Double ?? 15 }
 
     /// Windows a page opened by script (window.open, target=_blank), to the
     /// page that opened them, and when. A sign-in in a window of its own
@@ -77,7 +79,7 @@ enum Sleep {
     }
 
     private static var timer: Timer?
-    private static var pressure: DispatchSourceMemoryPressure?
+    private static var pressure: (any DispatchSourceMemoryPressure)?
 
     /// Started once, at launch.
     static func start() {
@@ -474,6 +476,7 @@ extension Tab {
                 self.noteKeepsake(state)
             }
         }
+        keepSessionStorage(of: web)
         // Kept as a small JPEG: a full-size bitmap per tab would cost more
         // than unloading saves.
         let config = WKSnapshotConfiguration()
@@ -485,12 +488,14 @@ extension Tab {
             finished = true
             done()
         }
+        snapshotToken &+= 1
+        let token = snapshotToken
         web.takeSnapshot(with: config) { [weak self] image, _ in
             MainActor.assumeIsolated { finish() }
             guard let cg = image?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
             Task.detached(priority: .utility) {
                 let data = NSBitmapImageRep(cgImage: cg).representation(using: .jpeg, properties: [.compressionFactor: 0.6])
-                await MainActor.run { self?.snapshot = data }
+                await MainActor.run { if let self, self.snapshotToken == token { self.snapshot = data } }
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { finish() }

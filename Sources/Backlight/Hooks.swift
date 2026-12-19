@@ -20,10 +20,23 @@ enum Hooks {
     private static let timers = NSHashTable<Timer>.weakObjects()
     private static let links = NSHashTable<CADisplayLink>.weakObjects()
     nonisolated(unsafe) private static var sources: [any DispatchSourceProtocol] = []
+    /// `sources` is added to from the watchdog's own queue and the main thread alike.
+    private nonisolated static let sourcesLock = NSLock()
     private static var undo: [() -> Void] = []
 
     static func observer(_ token: any NSObjectProtocol, on center: NotificationCenter) {
         observers.append((center, token))
+    }
+
+    /// An observer taken off by whoever made it: no longer written down, so a popover opened a thousand times does
+    /// not leave a thousand closures here until the core retires.
+    static func forget(_ token: any NSObjectProtocol) {
+        if let at = observers.firstIndex(where: { $0.token === token }) {
+            observers[at].center.removeObserver(token)
+            observers.remove(at: at)
+        } else {
+            NotificationCenter.default.removeObserver(token)
+        }
     }
 
     static func monitor(_ token: Any?) -> Any? {
@@ -49,7 +62,16 @@ enum Hooks {
     }
 
     /// Made and kept on the main thread, from code that is not marked so (Watchdog).
-    nonisolated static func keep(_ source: any DispatchSourceProtocol) { sources.append(source) }
+    nonisolated static func keep(_ source: any DispatchSourceProtocol) {
+        sourcesLock.lock(); defer { sourcesLock.unlock() }
+        sources.append(source)
+    }
+
+    /// A source cancelled by whoever made it: not kept for a retirement that has nothing left to cancel.
+    nonisolated static func release(_ source: any DispatchSourceProtocol) {
+        sourcesLock.lock(); defer { sourcesLock.unlock() }
+        sources.removeAll { $0 === source }
+    }
 
     /// Anything else: run when the core is retired, the last added first.
     static func onRetire(_ block: @escaping () -> Void) { undo.append(block) }
@@ -70,19 +92,27 @@ enum Hooks {
         monitors = [:]
         for timer in timers.allObjects { timer.invalidate() }
         for link in links.allObjects { link.invalidate() }
-        for source in sources { source.cancel() }
+        sourcesLock.lock()
+        let all = sources
         sources = []
+        sourcesLock.unlock()
+        for source in all { source.cancel() }
     }
 }
 
 extension NotificationCenter {
+    /// Takes off an observer made with `watch`, and forgets it in Hooks.
+    func unwatch(_ token: any NSObjectProtocol) {
+        if Thread.isMainThread { MainActor.assumeIsolated { Hooks.forget(token) } } else { removeObserver(token) }
+    }
+
     /// `addObserver(forName:…)`, written down (Hooks).
     @discardableResult
     func watch(forName name: NSNotification.Name?, object: Any?, queue: OperationQueue?,
                using block: @escaping @Sendable (Notification) -> Void) -> any NSObjectProtocol {
         let token = addObserver(forName: name, object: object, queue: queue, using: block)
         nonisolated(unsafe) let made = token
-        nonisolated(unsafe) let center = self
+        let center = self
         if Thread.isMainThread { MainActor.assumeIsolated { Hooks.observer(made, on: center) } }
         return token
     }
@@ -131,6 +161,21 @@ extension WKUserContentController {
     }
 
     var hasOwn: Bool { objc_getAssociatedObject(self, &Self.ownKey) != nil }
+
+    /// One of its own taken out, and out of the list too: a script that is not in the page's way any more must not be
+    /// held (with its source, kilobytes of it) for as long as the tab lives.
+    func removeOwn(_ script: WKUserScript) {
+        let remove = NSSelectorFromString("_removeUserScript:")
+        if responds(to: remove) { _ = perform(remove, with: script) }
+        (objc_getAssociatedObject(self, &Self.ownKey) as? NSMutableArray)?.remove(script)
+    }
+
+    /// After a whole world's scripts were taken out: what is no longer on the controller is no longer held.
+    func forgetRemovedOwn() {
+        guard let own = objc_getAssociatedObject(self, &Self.ownKey) as? NSMutableArray, own.count > 0 else { return }
+        let there = Set(userScripts.map(ObjectIdentifier.init))
+        own.filter { !there.contains(ObjectIdentifier($0 as AnyObject)) }.forEach { own.remove($0) }
+    }
 
     /// Everything this core put on it: its scripts and message handlers (an extension has no handlers there).
     /// Pages that are up keep what was already run in them, and reach the next core's handlers by the same names.

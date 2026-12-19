@@ -35,7 +35,7 @@ APP="$OUT/$NAME.app"
 # The bundle identifier BasicShell had was com.mbahakeskin.basicshell; what it kept under that is brought
 # over at the first launch of this one (Sources/Backlight/Legacy.swift).
 ID="com.mbahakeskin.backlight"
-VERSION="1.1.0"
+VERSION="1.2.0"
 BUILD="${BUILD:-$(date +%Y%m%d%H%M)}"
 
 # The app is two pieces (Sources/Kit says why). The shell: the program itself, small, which never changes while it
@@ -54,7 +54,7 @@ done
 swiftc $OPT -swift-version 6 -target "$TARGET" -I Sources/Kit/include Sources/Shell/main.swift "$PARTS"/*.o \
   -framework AppKit -framework WebKit -Xlinker -export_dynamic -o "$PARTS/$NAME"
 # The kit's classes are found in the running program when the core is loaded.
-swiftc $OPT -swift-version 6 -default-isolation MainActor -target "$TARGET" -I Sources/Kit/include -emit-library \
+swiftc $OPT -swift-version 6 -default-isolation MainActor -enable-upcoming-feature InferIsolatedConformances -enable-upcoming-feature ImmutableWeakCaptures -enable-upcoming-feature ExistentialAny -enable-upcoming-feature MemberImportVisibility -target "$TARGET" -I Sources/Kit/include -emit-library \
   -module-name "$CORE" Sources/Backlight/*.swift -Xlinker -undefined -Xlinker dynamic_lookup \
   -Xlinker -install_name -Xlinker "@rpath/$CORE.dylib" -o "$PARTS/$CORE.dylib"
 BINARY="$PARTS/$NAME"
@@ -101,6 +101,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleLocalizations</key><array><string>en</string><string>tr</string></array>
   <key>CFBundleAllowMixedLocalizations</key><true/>
   <key>LSMinimumSystemVersion</key><string>27.0</string>
+  <!-- malloc told to keep the app's own heap small: uBlock's rules are compiled in this process (a peak of 280 MB), and with the
+       default policy 40 MB of what was freed stays dirty for good. Measured: 71 MB → 32 MB for the app's process, same pages. -->
+  <key>LSEnvironment</key><dict><key>MallocSpaceEfficient</key><string>1</string></dict>
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSAppleScriptEnabled</key><true/><key>OSAScriptingDefinition</key><string>Backlight.sdef</string>

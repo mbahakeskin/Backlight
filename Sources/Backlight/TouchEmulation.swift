@@ -31,8 +31,7 @@ enum TouchEmulation {
     static func apply(to tab: Tab, _ web: WKWebView) {
         let controller = web.configuration.userContentController
         if let old = tab.touchScript {
-            let remove = NSSelectorFromString("_removeUserScript:")
-            if controller.responds(to: remove) { _ = controller.perform(remove, with: old) }
+            controller.removeOwn(old)
             tab.touchScript = nil
         }
         if tab.touch {

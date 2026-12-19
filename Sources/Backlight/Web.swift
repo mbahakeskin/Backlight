@@ -96,14 +96,23 @@ enum Web {
         unsafeBitCast(method, to: SetBool.self)(preferences, extras, true)
     }
 
+    /// WebKit's features by key, listed once: a tab used to ask for the whole list (hundreds, each read by key) three
+    /// times as it was made.
+    @MainActor private static let features: [String: NSObject] = {
+        let list = NSSelectorFromString("_features")
+        guard let meta = object_getClass(WKPreferences.self), class_respondsToSelector(meta, list),
+              let all = (WKPreferences.self as AnyObject).perform(list)?.takeUnretainedValue() as? [NSObject] else { return [:] }
+        var byKey: [String: NSObject] = [:]
+        for feature in all { if let key = feature.value(forKey: "key") as? String { byKey[key] = feature } }
+        return byKey
+    }()
+
     /// Turns on one of WebKit's features by its key, with WebKit's private
     /// `_features` and `_setEnabled:forFeature:`; nothing if they are gone.
     private static func enable(_ key: String, in preferences: WKPreferences) {
-        let list = NSSelectorFromString("_features"), set = NSSelectorFromString("_setEnabled:forFeature:")
-        guard let meta = object_getClass(WKPreferences.self), class_respondsToSelector(meta, list),
-              let features = (WKPreferences.self as AnyObject).perform(list)?.takeUnretainedValue() as? [NSObject],
-              let feature = features.first(where: { ($0.value(forKey: "key") as? String) == key }),
-              preferences.responds(to: set), let method = class_getMethodImplementation(WKPreferences.self, set)
+        let set = NSSelectorFromString("_setEnabled:forFeature:")
+        guard let feature = features[key], preferences.responds(to: set),
+              let method = class_getMethodImplementation(WKPreferences.self, set)
         else { return }
         typealias SetFeature = @convention(c) (AnyObject, Selector, Bool, AnyObject) -> Void
         unsafeBitCast(method, to: SetFeature.self)(preferences, set, true, feature)

@@ -422,7 +422,11 @@ enum AgentTools {
     /// The tools whose answer is what a page says (its text, its controls' names, its console, what its code
     /// gave): sent inside a fence the page can't close itself, so words of the page's never read as Backlight's.
     private static let fenced: Set<String> = ["tabs", "read_text", "read_page", "find", "read_pages", "source", "console", "network", "api",
-                                              "evaluate", "selection", "open", "navigate", "table"]
+                                              "evaluate", "selection", "open", "navigate", "table",
+                                              // What an action says came back from the page too: the text that appeared after a click,
+                                              // control names, the title it went on to, a question the page asked, storage keys.
+                                              "click", "hover", "drag", "type", "key", "scroll", "fill", "fill_form", "search", "dialog",
+                                              "wait", "storage", "select", "close", "inspect", "pick", "batch"]
 
     /// The answer's text between two lines that carry a word made for this answer alone: a page can write
     /// "end of page content" but not the word, which it can't know.
@@ -469,7 +473,7 @@ enum AgentTools {
         do {
             let call = Call(arguments: arguments, client: client)
             // The tools that ask about no site are stopped with the rest.
-            if ["tabs", "select", "history", "bookmarks", "downloads", "clipboard", "extensions", "features"].contains(name) {
+            if ["tabs", "select", "history", "bookmarks", "downloads", "clipboard", "extensions", "features", "codegen", "settle"].contains(name) {
                 try await AgentAccess.shared.carryOn(over: Windows.front?.window)
             }
             switch name {
@@ -542,6 +546,7 @@ enum AgentTools {
         var entries = AgentJournal.recent(for: client)
         if let last = (arguments["last"] as? NSNumber)?.intValue, last > 0, last < entries.count { entries = Array(entries.suffix(last)) }
         let steps = AgentCodegen.steps(from: entries, everything: arguments["all"] as? Bool == true)
+        if arguments["clear"] as? Bool == true, steps.isEmpty { AgentJournal.forget(for: client) }
         guard !steps.isEmpty else { return .text("Nothing to write down yet: no calls of this connection that change or read a page (or `all: true` for every call).") }
         if arguments["clear"] as? Bool == true { AgentJournal.forget(for: client) }
         if arguments["format"] as? String == "json" { return .text(AgentCodegen.json(steps)) }
@@ -710,6 +715,8 @@ enum AgentTools {
     func open() { continuation?.resume(); continuation = nil }
 }
 
+private extension Double { func nonFinite(as fallback: Double) -> Double { isFinite ? self : fallback } }
+
 private struct Call {
     typealias Reply = AgentTools.Reply
     typealias Refusal = AgentAccess.Refusal
@@ -719,10 +726,15 @@ private struct Call {
 
     private var access: AgentAccess { AgentAccess.shared }
 
-    private func integer(_ key: String) -> Int? { (arguments[key] as? NSNumber)?.intValue ?? (arguments[key] as? String).flatMap(Int.init) }
+    /// A JSON true or false is an NSNumber too: `ref=true` must not be ref 1.
+    private static func isNumber(_ any: Any?) -> NSNumber? {
+        guard let n = any as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
+        return n
+    }
+    private func integer(_ key: String) -> Int? { Call.isNumber(arguments[key])?.intValue ?? (arguments[key] as? String).flatMap(Int.init) }
     /// A number that is one: `NaN` and `inf` (which `Double("NaN")` accepts) are left out, since a clamp lets NaN through and `Int(NaN)` ends the program.
     private func number(_ key: String) -> Double? {
-        let found = (arguments[key] as? NSNumber)?.doubleValue ?? (arguments[key] as? String).flatMap(Double.init)
+        let found = Call.isNumber(arguments[key])?.doubleValue ?? (arguments[key] as? String).flatMap(Double.init)
         return found?.isFinite == true ? found : nil
     }
     private func string(_ key: String) -> String? { arguments[key] as? String }
@@ -1024,12 +1036,14 @@ private struct Call {
         // The tab, to hear of a question the page puts up: a script waits behind an `alert` for as long as it stays unanswered.
         let owner = tab ?? Windows.all.lazy.flatMap { $0.shell.allTabs }.first { $0.webView === web }
         if let asked = owner?.dialog { throw Refusal(message: "The page has a question up (\(asked.kind): \"\(asked.message)\"). Answer it with `dialog` (accept=true or false), then go on.") }
+        let watching = TaskBag()
+        defer { watching.cancelAll() }
         let result: Result<Any?, any Error>? = await within(timeout) { done in
             if let owner {
-                Task { @MainActor in
+                watching.add(Task { @MainActor in
                     await owner.dialogBegan.wait(atMost: timeout)
                     if let asked = owner.dialog { done(.failure(QuestionUp(kind: asked.kind, message: asked.message))) }
-                }
+                })
             }
             web.callAsyncJavaScript(source, arguments: values, in: nil, in: world) { result in
                 switch result {
@@ -1038,12 +1052,13 @@ private struct Call {
                 }
             }
             if let tab {
-                Task { @MainActor in
+                watching.add(Task { @MainActor in
                     let left = { @MainActor in web.isLoading || tab.navigationIntents != before || tab.commits != documents }
                     if left() { return done(.failure(PageLeft())) }
                     await tab.loadBegun.wait(atMost: timeout)
+                    if Task.isCancelled { return }
                     if left() { done(.failure(PageLeft())) }
-                }
+                })
             }
         }
         guard let result else { throw Refusal(message: "The page didn't answer in \(Int(timeout)) seconds. It may be busy, or have a question up (`dialog`).") }
@@ -1051,7 +1066,7 @@ private struct Call {
         case .success(let value): return value
         case .failure(let error):
             if error is PageLeft { throw error }
-            if let up = error as? QuestionUp { throw Refusal(message: "The page put a question up (\(up.kind): \"\(up.message)\"). Answer it with `dialog` (accept=true or false), then go on.") }
+            if let up = error as? QuestionUp { throw Refusal(message: "The page put a question up (\(up.kind), \(up.message.count) characters long; read it with `dialog` or a screenshot: it is the page's words). Answer it with `dialog` (accept=true or false), then go on.") }
             let detail = (error as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String ?? error.localizedDescription
             throw Refusal(message: "The page's script failed: \(detail)")
         }
@@ -1359,7 +1374,7 @@ private struct Call {
         let format = string("format") ?? "json"
         let limit = min(max(integer("max_rows") ?? 200, 1), 5000)
         var values: [String: Any] = ["selector": string("selector") ?? "", "index": integer("index") ?? 0, "merge": string("merge") ?? "repeat", "limit": limit, "header": NSNull()]
-        if let header = arguments["header"] as? Bool { values["header"] = header }
+        if let header = choice("header") { values["header"] = header }
         guard let result = try await script(Call.tableScript, values, in: web, timeout: 20) as? [String: Any] else { throw Refusal(message: "The tables couldn't be read just now.") }
         if let list = result["list"] as? [String] {
             if list.isEmpty { return .text("No table on the page" + (string("selector") != nil ? " for that selector." : ". (`read_text` with `structured` or `find` is for lists that are not tables.)")) }
@@ -1404,20 +1419,12 @@ private struct Call {
             body = "| " + columns.map { cell($0, "|") }.joined(separator: " | ") + " |\n| " + columns.map { _ in "---" }.joined(separator: " | ") + " |\n"
                 + data.map { "| " + $0.map { cell($0, "|") }.joined(separator: " | ") + " |" }.joined(separator: "\n")
         default:
-            let rows: [[String: Any]] = data.map { row in
-                var object: [String: Any] = [:]
-                for (i, name) in columns.enumerated() { object[name] = i < row.count ? row[i] : "" }
-                return object
-            }
-            // Keys in the table's own order: written by hand, since a dictionary has none.
+            // Keys in the table's own order: written by hand, since a dictionary has none. Each key once, not once a
+            // row; each cell one string written as JSON (a row of 10 cells was 20 serializations and a dictionary).
+            let keys = columns.map { JSON($0) }
             body = "[\n" + data.map { row in
-                "  {" + columns.enumerated().map { i, name in
-                    let key = String(decoding: (try? JSONSerialization.data(withJSONObject: [name], options: [.withoutEscapingSlashes])) ?? Data("[\"\"]".utf8), as: UTF8.self).dropFirst().dropLast()
-                    let value = String(decoding: (try? JSONSerialization.data(withJSONObject: [i < row.count ? row[i] : ""], options: [.withoutEscapingSlashes])) ?? Data("[\"\"]".utf8), as: UTF8.self).dropFirst().dropLast()
-                    return "\(key): \(value)"
-                }.joined(separator: ", ") + "}"
+                "  {" + keys.enumerated().map { i, key in "\(key): \(JSON(i < row.count ? row[i] : ""))" }.joined(separator: ", ") + "}"
             }.joined(separator: ",\n") + "\n]"
-            _ = rows
         }
         var notes: [String] = []
         if let followedNote { notes.append(followedNote) }
@@ -1428,7 +1435,7 @@ private struct Call {
         if let caption = result["caption"] as? String, !caption.isEmpty { notes.append("caption: \(caption)") }
         if body.count > most { body = String(body.prefix(most)) + "\n… cut at \(most) characters (`max_chars`, or fewer `max_rows`)." }
         // Notes after the data for csv and tsv, as comment lines, so what is printed is the file; before it otherwise.
-        if format == "csv" || format == "tsv" { return .text(body + (notes.isEmpty || arguments["notes"] as? Bool == false ? "" : "\n# " + notes.joined(separator: "; "))) }
+        if format == "csv" || format == "tsv" { return .text(body + (notes.isEmpty || choice("notes") == false ? "" : "\n# " + notes.joined(separator: "; "))) }
         return .text((notes.isEmpty ? "" : notes.joined(separator: "; ") + "\n") + body)
     }
 
@@ -1584,7 +1591,7 @@ private struct Call {
         var enlarge: CGFloat = 1
         if part == nil, let region = arguments["region"] as? [Any] {
             let box = region.compactMap { ($0 as? NSNumber)?.doubleValue ?? ($0 as? String).flatMap(Double.init) }
-            guard box.count == 4, box[2] > box[0], box[3] > box[1] else { throw Refusal(message: "`region` is [left, top, right, bottom], the right below and beyond the left.") }
+            guard box.count == 4, box.allSatisfy(\.isFinite), box[2] > box[0], box[3] > box[1] else { throw Refusal(message: "`region` is [left, top, right, bottom], the right below and beyond the left.") }
             let scale = tab.agentScale
             let area = CGRect(x: box[0] * scale, y: box[1] * scale, width: (box[2] - box[0]) * scale, height: (box[3] - box[1]) * scale).intersection(web.bounds)
             guard area.width >= 1, area.height >= 1 else { throw Refusal(message: "That region is outside the page's view; take a screenshot and use its pixels.") }
@@ -2121,9 +2128,25 @@ private struct Call {
         return .text("Searched for \(JSON(query)) in \(found?["what"] as? String ?? "the search field")." + (await after(tab, web, observing: marked)))
     }
 
+    /// A string written as JSON, quotes and all (what JSONSerialization writes, without a serializer and a temporary array
+    /// for each: a table of a few thousand cells goes through here).
     private func JSON(_ text: String) -> String {
-        (try? JSONSerialization.data(withJSONObject: [text], options: [.withoutEscapingSlashes])).flatMap { String(data: $0, encoding: .utf8) }
-            .map { String($0.dropFirst().dropLast()) } ?? "\"\(text)\""
+        var out = "\""
+        out.reserveCapacity(text.utf8.count + 2)
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "\"": out += "\\\""
+            case "\\": out += "\\\\"
+            case "\n": out += "\\n"
+            case "\r": out += "\\r"
+            case "\t": out += "\\t"
+            case "\u{08}": out += "\\b"
+            case "\u{0C}": out += "\\f"
+            case _ where scalar.value < 0x20: out += String(format: "\\u%04x", scalar.value)
+            default: out.unicodeScalars.append(scalar)
+            }
+        }
+        return out + "\""
     }
 
     func readPages() async throws -> Reply {
@@ -2274,7 +2297,7 @@ private struct Call {
             alert.informativeText = files.map { ($0.path as NSString).abbreviatingWithTildeInPath }.joined(separator: "\n")
             alert.addButton(withTitle: "Give")
             alert.addButton(withTitle: "Don't")
-            guard await AgentAccess.show(alert, over: web.window) == .alertFirstButtonReturn else {
+            guard await AgentAccess.show(alert, over: askWindow(web)) == .alertFirstButtonReturn else {
                 throw Refusal(message: "The person didn't let those files go to \(site). Don't try another way.")
             }
         }
@@ -2363,11 +2386,18 @@ private struct Call {
             let gap = 0.2 - Date().timeIntervalSince(lastLook)
             if gap > 0 { try? await Task.sleep(for: .milliseconds(Int(gap * 1000) + 1)) }
             lastLook = Date()
+            // A question the page put up stops its scripts: say so, not wait out the time.
+            if let asked = tab.dialog {
+                return .text("The page put a question up (\(asked.kind)) while waiting. Answer it with `dialog` (accept=true or false), then go on.")
+            }
             let now = await look()
-            if before == nil { before = now; continue }
             let moved = tab.url?.absoluteString != startURL
+            if before == nil, !moved { before = now; continue }
+            if before == nil { before = now }
             let same = (now?["h"] as? Int) == (before?["h"] as? Int) && (now?["n"] as? Int) == (before?["n"] as? Int)
             if moved || (now != nil && before != nil && !same) {
+                // It went to another address: whether the agent may read that one is asked again, as for any call.
+                if moved { try await access.permit(.read, in: tab, for: client) }
                 let held = condition.conditional ? try await hold(condition, for: 0, in: tab, web).ok : true
                 if !held { continue }
                 var said = moved ? "The address changed." : "The page's text changed (\(before?["n"] as? Int ?? 0) → \(now?["n"] as? Int ?? 0) characters)."
@@ -2464,7 +2494,7 @@ private struct Call {
         func word(_ key: String) -> String? { expect[key] as? String }
         let condition = Condition(text: word("text"), gone: word("gone"), selector: word("selector"), address: word("url_contains"))
         guard condition.conditional else { return nil }
-        return (condition, min(max((expect["seconds"] as? NSNumber)?.doubleValue ?? 3, 0), 10))
+        return (condition, min(max(Call.isNumber(expect["seconds"])?.doubleValue.nonFinite(as: 3) ?? 3, 0), 10))
     }
 
     // MARK: input that has been taken
@@ -2516,6 +2546,13 @@ private struct Call {
     // MARK: the rest of the person's browser
 
     /// Asks the person, unless nothing is asked; throws when they say no.
+    /// The window a question about this page is put up in: the one its tab is shown in. A tab the agent opened and left behind
+    /// sits in an off-screen panel, where nobody would see the question.
+    private func askWindow(_ web: WKWebView) -> NSWindow? {
+        let owner = Windows.all.lazy.flatMap { $0.shell.allTabs }.first { $0.webView === web }
+        return (owner?.host as? BrowserWindow)?.window ?? web.window
+    }
+
     private func confirm(_ question: String, _ detail: String, over web: WKWebView) async throws {
         guard !AgentAccess.bypass else { return }
         let alert = NSAlert()
@@ -2523,7 +2560,10 @@ private struct Call {
         alert.informativeText = detail
         alert.addButton(withTitle: "Allow")
         alert.addButton(withTitle: "Don't Allow")
-        guard await AgentAccess.show(alert, over: web.window) == .alertFirstButtonReturn else {
+        guard let answer = await AgentAccess.show(alert, over: askWindow(web)) else {
+            throw Refusal(message: "The person did not answer the question in Backlight within a minute and a half, so nothing was done. Tell them it is waiting, or ask again.")
+        }
+        guard answer == .alertFirstButtonReturn else {
             throw Refusal(message: "The person said no. Don't try another way.")
         }
     }
@@ -2699,7 +2739,7 @@ private struct Call {
             let said = try await script("""
             if (!window.__backlightLog) {
               const log = window.__backlightLog = { lines: [] };
-              const sensitive = /pass(word|wd)?|pwd|secret|token|otp|cvv|cvc|card.?num|credential|authoriz|api.?key|session|jwt|ssn|private/i;
+              const sensitive = /\(Secrets.words)/i;
               \(JSBrief.source)
               const text = (x) => { try { if (x && x.message) return String(x.message).slice(0, 600); return brief(x, 600); } catch (e) { return "[unreadable]"; } };
               const add = (kind, args) => {
@@ -2733,7 +2773,7 @@ private struct Call {
     func download() async throws -> Reply {
         let url = try address(string("url") ?? "")
         let (tab, web) = try await page(.act)
-        try await access.permit(.read, site: AgentAccess.site(url)!, for: client, over: web.window)
+        try await access.permit(.read, site: AgentAccess.site(url)!, for: client, over: askWindow(web))
         try await confirm("Let an agent download this file?", "\(url.absoluteString)\n\nIt goes into your Downloads folder, fetched as \(AgentAccess.site(tab.url) ?? "this tab") would.", over: web)
         guard let started: WKDownload = await within(30, { done in
             web.startDownload(using: URLRequest(url: url)) { done($0) }
@@ -2897,7 +2937,7 @@ private struct Call {
     private static let calling = try! NSRegularExpression(pattern: #"^(?:\[[^\]]*\] )?([A-Z]+) (\S+) → (.+?) \((\d+) ms\)$"#)
 
     /// Words in a key that name a secret, as in the page's own watching script.
-    private static let secretKey = try! NSRegularExpression(pattern: #"pass(word|wd)?|pwd|secret|token|otp|cvv|cvc|card.?num|credential|authoriz|api.?key|session|jwt|ssn|private"#, options: .caseInsensitive)
+    private static let secretKey = try! NSRegularExpression(pattern: Secrets.words, options: .caseInsensitive)
 
     private static func scrubbed(_ value: Any, depth: Int = 0) -> Any {
         if depth > 6 { return "…" }
@@ -2944,7 +2984,7 @@ private struct Call {
         return true
     }
 
-    private static func origin(_ url: URL) -> String {
+    static func origin(_ url: URL) -> String {
         let scheme = url.scheme?.lowercased() ?? ""
         let port = url.port ?? (scheme == "https" ? 443 : 80)
         return "\(scheme)://\(url.host()?.lowercased() ?? ""):\(port)"
@@ -2989,7 +3029,6 @@ private struct Call {
         guard let base = tab.url, let url = URL(string: wanted, relativeTo: base)?.absoluteURL, ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
             throw Refusal(message: "\(wanted) isn't an address `api` can repeat.")
         }
-        let host = url.host()?.lowercased(), mine = base.host()?.lowercased()
         if method == "GET" {
             guard Call.origin(url) == Call.origin(base) || made.contains(where: { $0.url == url.absoluteString }) else {
                 throw Refusal(message: "`api` repeats the page's own calls and addresses on its own site (\(Call.origin(base))); \(Call.origin(url)) is neither. `open` it, or `read_pages`.")
@@ -3011,6 +3050,11 @@ private struct Call {
             var raw: Tab.RawCall?
             if let call = byRequest?.call, call != 0 { raw = tab.rawCalls[call] }
             else if byRequest == nil { raw = tab.rawCallOrder.reversed().compactMap { tab.rawCalls[$0] }.first { $0.method == method && $0.url == url.absoluteString } }
+            // Only where the page that made it is: a call of another site's page, still in the list after the tab went on,
+            // is not sent from here with its headers.
+            if let raw, !raw.pageOrigin.isEmpty, raw.pageOrigin != Call.origin(base) {
+                throw Refusal(message: "That call was made by a page of \(raw.pageOrigin), and this tab is on \(Call.origin(base)) now: it isn't sent from here. Go back to that site, or give `body` for a call of this one.")
+            }
             if raw == nil, override == nil {
                 throw Refusal(message: "The page's own \(method) to \(url.absoluteString) isn't kept (only the last 80 made after the developer tools were on are, and a form's submit isn't one). Give `body` to send one of your own.")
             }
@@ -3042,7 +3086,8 @@ private struct Call {
             if override == nil, let form = raw?.form { values["form"] = form }
             if override == nil, raw?.form == nil { values["payload"] = raw?.body ?? NSNull() }
             let sent = override ?? raw?.body
-            if !Call.isGraphQLQuery(url: url, body: sent) {
+            // A query that only reads is a POST by custom; a PUT or a DELETE to the same address is not one.
+            if !(method == "POST" && Call.isGraphQLQuery(url: url, body: sent)) {
                 let shown = override.map { Call.preview(of: $0, form: nil, unsupported: false) } ?? Call.preview(of: raw?.body, form: raw?.form, unsupported: raw?.unsupported ?? false)
                 try await Weighty.confirmReplay(method: method, url: url, preview: shown, in: tab, client: client)
             }
@@ -3062,7 +3107,14 @@ private struct Call {
         }
         // 20 seconds unless asked: a page that is busy is told so rather than waited on for ever.
         let seconds = min(max(number("timeout") ?? 20, 1), 120)
-        let value = try await script(string("code") ?? "", values, in: web, world: .page, timeout: seconds)
+        // With `leaving`: code still running when the page goes to another document is given up then, not after `seconds`
+        // (WebKit never answers a script whose document went).
+        let value: Any?
+        do {
+            value = try await script(string("code") ?? "", values, in: web, world: .page, timeout: seconds, leaving: tab)
+        } catch is PageLeft {
+            return .text("The page went to another document while the code was running, so its answer is gone (the tab is at \(tab.url?.absoluteString ?? "a new page") now). If the code started that navigation itself, it did what it was for; read the page to see where it ended up.")
+        }
         return .text(format(value) + (tab.dialog.map { "\nThe page now asks (\($0.kind)): \"\($0.message)\"." } ?? ""))
     }
 
@@ -3306,7 +3358,7 @@ private struct Call {
         let kind = string("kind") ?? "cookies"
         let values = flag("values")
         let name = string("name")
-        let hidden = try! NSRegularExpression(pattern: "pass(word|wd)?|pwd|secret|token|otp|cvv|cvc|card.?num|credential|authoriz|api.?key|session|jwt|ssn|private", options: .caseInsensitive)
+        let hidden = try! NSRegularExpression(pattern: Secrets.words, options: .caseInsensitive)
         func secretLooking(_ text: String) -> Bool { hidden.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil }
         func cut(_ text: String) -> String { text.count > 300 ? String(text.prefix(299)) + "…" : text }
 
@@ -3318,12 +3370,13 @@ private struct Call {
             }
             if action == "read" {
                 guard !mine.isEmpty else { return .text("\(site) has no cookies.") }
+                let expiry = ISO8601DateFormatter()
                 return .text(mine.sorted { $0.name < $1.name }.map { cookie in
                     var flags: [String] = []
                     if cookie.isSecure { flags.append("secure") }
                     if cookie.isHTTPOnly { flags.append("HttpOnly") }
                     if let same = cookie.sameSitePolicy { flags.append("SameSite=\(same.rawValue)") }
-                    flags.append(cookie.expiresDate.map { "expires \(ISO8601DateFormatter().string(from: $0))" } ?? "session")
+                    flags.append(cookie.expiresDate.map { "expires \(expiry.string(from: $0))" } ?? "session")
                     var line = "\(cookie.name)  \(cookie.domain)\(cookie.path)  (\(flags.joined(separator: ", ")))"
                     if values {
                         line += cookie.isHTTPOnly ? "  = [HttpOnly: not given]" : secretLooking(cookie.name) ? "  = [hidden]" : "  = \(cut(cookie.value))"
@@ -3372,7 +3425,7 @@ private struct Call {
         }
         if action == "delete", name == nil { throw Refusal(message: "`delete` wants the item's `name`.") }
         try await confirm("Let an agent delete what \(site) keeps in \(storeName)?", action == "clear" ? "All of it." : "The item \(name ?? "").", over: web)
-        try await script("const s = window[which]; if (key === null) s.clear(); else s.removeItem(key); return true;", ["which": storeName, "key": name ?? NSNull()], in: web, world: .page)
+        _ = try await script("const s = window[which]; if (key === null) s.clear(); else s.removeItem(key); return true;", ["which": storeName, "key": name ?? NSNull()], in: web, world: .page)
         return .text(action == "clear" ? "Cleared \(site)'s \(storeName)." : "Deleted \(name ?? "") from \(site)'s \(storeName).")
     }
 
@@ -3438,7 +3491,7 @@ private struct Call {
     func record() async throws -> Reply {
         let (tab, web) = try await page(.read)
         if string("action") == "stop" {
-            guard let file = AgentRecorder.finish(tab) else { throw Refusal(message: "Nothing was being recorded in that tab, or nothing had been pictured yet.") }
+            guard let file = await AgentRecorder.finish(tab) else { throw Refusal(message: "Nothing was being recorded in that tab, or nothing had been pictured yet.") }
             return .text("Saved the recording to \(file.path). It shows everything that was on the page: look it over before sharing it.")
         }
         AgentRecorder.start(tab, web)
@@ -3628,7 +3681,8 @@ enum AgentPicture {
 /// The agent does, two minutes at most.
 enum AgentRecorder {
     private final class Recording {
-        var frames: [(image: CGImage, at: Date)] = []
+        /// Each picture as the JPEG it was taken as (about 80 KB), decoded one at a time when the GIF is written.
+        var frames: [(jpeg: Data, at: Date)] = []
         var timer: Timer?
         weak var web: WKWebView?
         var taking = false
@@ -3657,14 +3711,14 @@ enum AgentRecorder {
 
     private static func frame(_ id: UUID) {
         guard let recording = recordings[id], !recording.taking, let web = recording.web, web.window != nil else { return }
-        guard recording.frames.count < 240 else { return }
+        // Enough: no more looks are taken (the timer would only go on firing to find that out).
+        guard recording.frames.count < 240 else { recording.timer?.invalidate(); recording.timer = nil; return }
         recording.taking = true
         Task {
             let picture = await AgentPicture.take(of: web, part: nil, widest: 800, quality: 0.8)
             recording.taking = false
-            guard let picture, let source = CGImageSourceCreateWithData(picture.jpeg as CFData, nil),
-                  let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return }
-            recording.frames.append((image, Date()))
+            guard let picture else { return }
+            recording.frames.append((picture.jpeg, Date()))
         }
     }
 
@@ -3674,7 +3728,13 @@ enum AgentRecorder {
     }
 
     /// The recording written into the Downloads folder.
-    static func finish(_ tab: Tab) -> URL? {
+    ///
+    /// A GIF written by ImageIO in one go decodes every picture and holds all of them until it is done: 670 MB for
+    /// the two minutes a recording may last (240 pictures of 800 × 500), measured, and the app standing still while
+    /// it does. Each picture is written as a GIF of its own instead, which takes about 3 MB for a moment, and the
+    /// frames are put one after another into one file (GIF is only blocks, so this is the container, not the
+    /// pictures), away from the main thread.
+    static func finish(_ tab: Tab) async -> URL? {
         guard let recording = recordings[tab.id] else { return nil }
         stop(tab)
         let frames = recording.frames
@@ -3683,15 +3743,109 @@ enum AgentRecorder {
         stamp.dateFormat = "yyyy-MM-dd HH.mm.ss"
         let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
         let file = Downloads.free(in: folder, named: "Backlight recording \(stamp.string(from: Date())).gif")
-        guard let destination = CGImageDestinationCreateWithURL(file as CFURL, UTType.gif.identifier as CFString, frames.count, nil) else { return nil }
-        CGImageDestinationSetProperties(destination, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
-        for (index, frame) in frames.enumerated() {
-            // Each shown until the next was taken; the last, two seconds.
-            let shown = index + 1 < frames.count ? frames[index + 1].at.timeIntervalSince(frame.at) : 2
-            let properties = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFUnclampedDelayTime: min(max(shown, 0.1), 2)]] as CFDictionary
-            CGImageDestinationAddImage(destination, frame.image, properties)
+        // Each shown until the next was taken; the last, two seconds.
+        let shown = frames.indices.map { index -> Double in
+            let seconds = index + 1 < frames.count ? frames[index + 1].at.timeIntervalSince(frames[index].at) : 2
+            return min(max(seconds, 0.1), 2)
         }
-        return CGImageDestinationFinalize(destination) ? file : nil
+        let pictures = frames.map(\.jpeg)
+        return await Task.detached(priority: .utility) { () -> URL? in
+            guard let data = GIFStitch.make(pictures: pictures, delays: shown) else { return nil }
+            do { try data.write(to: file); return file } catch { return nil }
+        }.value
+    }
+}
+
+/// A GIF made of one picture at a time (see `AgentRecorder.finish`).
+nonisolated enum GIFStitch {
+    static func make(pictures: [Data], delays: [Double]) -> Data? {
+        var out = Data()
+        var size: (Int, Int)?
+        for (index, jpeg) in pictures.enumerated() {
+            // One picture's memory is let go before the next is made.
+            let part: Data? = autoreleasepool {
+                guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
+                      let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+                let single = NSMutableData()
+                guard let destination = CGImageDestinationCreateWithData(single, UTType.gif.identifier as CFString, 1, nil) else { return nil }
+                CGImageDestinationAddImage(destination, image, nil)
+                guard CGImageDestinationFinalize(destination) else { return nil }
+                if size == nil { size = (image.width, image.height) }
+                return single as Data
+            }
+            guard let part, let size else { continue }
+            if out.isEmpty {
+                // Header, a screen of the picture's size with no table of its own, and the loop forever.
+                out.append(contentsOf: Array("GIF89a".utf8))
+                out.append(contentsOf: [UInt8(size.0 & 255), UInt8(size.0 >> 8), UInt8(size.1 & 255), UInt8(size.1 >> 8), 0x00, 0x00, 0x00])
+                out.append(contentsOf: [0x21, 0xFF, 0x0B] + Array("NETSCAPE2.0".utf8) + [0x03, 0x01, 0x00, 0x00, 0x00])
+            }
+            guard let block = frame(of: part, delay: delays[min(index, delays.count - 1)]) else { continue }
+            out.append(block)
+        }
+        guard !out.isEmpty else { return nil }
+        out.append(0x3B)
+        return out
+    }
+
+    /// The part of a one-picture GIF that is the picture: its colours as the frame's own table, its image data, and
+    /// how long it is shown before it.
+    private static func frame(of gif: Data, delay: Double) -> Data? {
+        let b = [UInt8](gif)
+        guard b.count > 13, b[0] == 0x47, b[1] == 0x49, b[2] == 0x46 else { return nil }
+        var at = 13
+        var table: [UInt8] = []
+        let screen = b[10]
+        var bits = 0
+        if screen & 0x80 != 0 {
+            bits = Int(screen & 7)
+            let length = 3 * (1 << (bits + 1))
+            guard b.count > at + length else { return nil }
+            table = Array(b[at..<at + length])
+            at += length
+        }
+        func skipBlocks(_ from: Int) -> Int? {
+            var i = from
+            while i < b.count {
+                let n = Int(b[i]); i += 1
+                if n == 0 { return i }
+                i += n
+            }
+            return nil
+        }
+        while at < b.count {
+            switch b[at] {
+            case 0x21:
+                guard at + 2 < b.count, let end = skipBlocks(at + 2) else { return nil }
+                at = end
+            case 0x2C:
+                guard at + 10 < b.count else { return nil }
+                var descriptor = Array(b[at..<at + 10])
+                var local: [UInt8] = []
+                var cursor = at + 10
+                if descriptor[9] & 0x80 != 0 {
+                    let length = 3 * (1 << (Int(descriptor[9] & 7) + 1))
+                    guard b.count > cursor + length else { return nil }
+                    local = Array(b[cursor..<cursor + length])
+                    cursor += length
+                } else {
+                    guard !table.isEmpty else { return nil }
+                    local = table
+                    descriptor[9] = (descriptor[9] & 0x40) | 0x80 | UInt8(bits)
+                }
+                guard cursor < b.count, let end = skipBlocks(cursor + 1) else { return nil }
+                let centiseconds = max(2, Int((delay * 100).rounded()))
+                // Graphic control: kept as it is (disposal 1), shown for `delay`, no transparent colour.
+                var block: [UInt8] = [0x21, 0xF9, 0x04, 0x04, UInt8(centiseconds & 255), UInt8(centiseconds >> 8), 0x00, 0x00]
+                block += descriptor + local + Array(b[cursor..<end])
+                return Data(block)
+            case 0x3B:
+                return nil
+            default:
+                return nil
+            }
+        }
+        return nil
     }
 }
 
@@ -3711,14 +3865,14 @@ enum ClipboardGuard {
     static func began(_ owner: AnyObject) { starts[ObjectIdentifier(owner)] = NSPasteboard.general.changeCount }
 
     /// An extension's popover: counted from now until it closes.
-    private static var closings: [ObjectIdentifier: NSObjectProtocol] = [:]
+    private static var closings: [ObjectIdentifier: any NSObjectProtocol] = [:]
     static func watch(_ popover: NSPopover) {
         let id = ObjectIdentifier(popover)
         guard closings[id] == nil else { return }
         began(popover)
         closings[id] = NotificationCenter.default.watch(forName: NSPopover.didCloseNotification, object: popover, queue: .main) { _ in
             MainActor.assumeIsolated {
-                if let token = closings.removeValue(forKey: id) { NotificationCenter.default.removeObserver(token) }
+                if let token = closings.removeValue(forKey: id) { NotificationCenter.default.unwatch(token) }
                 guard let start = starts.removeValue(forKey: id) else { return }
                 let now = NSPasteboard.general.changeCount
                 if now != start { hidden = now }
@@ -3771,6 +3925,29 @@ enum Weighty {
     }
 
     private static let allowedKey = "agent.confirm.allowed"
+    /// Settings › Agents › Ask me before it presses › Sending a request again (the `api` tool's POST, PUT, DELETE).
+    static let replayKey = "agent.confirm.replay"
+    static var replayAsked: Bool { UserDefaults.standard.object(forKey: replayKey) as? Bool ?? true }
+
+    /// What the person said "Always on This Site" to, for Settings: the site and what it may do, "site|kind" as stored.
+    struct Allowed: Hashable {
+        let stored: String
+        var site: String { String(stored.split(separator: "|", maxSplits: 1).first ?? "") }
+        var what: String {
+            switch stored.split(separator: "|", maxSplits: 1).last.map(String.init) {
+            case "replay": "send a request again"
+            case let kind? where Kind(rawValue: kind) != nil: Kind(rawValue: kind)!.verb
+            default: "act"
+            }
+        }
+    }
+    static var allowed: [Allowed] {
+        (UserDefaults.standard.stringArray(forKey: allowedKey) ?? []).map(Allowed.init(stored:)).sorted { ($0.site, $0.what) < ($1.site, $1.what) }
+    }
+    static func forget(_ item: Allowed?) {
+        guard let item else { UserDefaults.standard.removeObject(forKey: allowedKey); return }
+        UserDefaults.standard.set((UserDefaults.standard.stringArray(forKey: allowedKey) ?? []).filter { $0 != item.stored }, forKey: allowedKey)
+    }
 
     /// What `what` (a control as `place` names it) would do, if it is one of the kinds that are on.
     static func kind(of what: String) -> Kind? {
@@ -3815,7 +3992,7 @@ enum Weighty {
     /// `api` sending again a call that changes something (a POST, a PUT, a DELETE): asked once for each site, and for
     /// good if the person says so. With Bypass permissions on nothing is asked, as for pressing a button.
     static func confirmReplay(method: String, url target: URL, preview: String, in tab: Tab, client: String) async throws {
-        guard !AgentAccess.bypass else { return }
+        guard !AgentAccess.bypass, replayAsked else { return }
         let address = target.absoluteString
         let site = AgentAccess.site(target) ?? "this page"
         let remembered = "\(site)|replay"

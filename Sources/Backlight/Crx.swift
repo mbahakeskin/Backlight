@@ -41,13 +41,16 @@ enum Crx {
 
     /// Thirty-two letters from a to p, wherever they are — a bare id, a store
     /// link, an old chrome.google.com/webstore link.
+    private static let idPattern = try! NSRegularExpression(pattern: "(?<![a-z])([a-p]{32})(?![a-z])")
+
     static func id(in text: String) -> String? {
-        let pattern = try! NSRegularExpression(pattern: "(?<![a-z])([a-p]{32})(?![a-z])")
-        let range = NSRange(text.startIndex..., in: text)
-        guard let match = pattern.firstMatch(in: text.lowercased(), range: range),
-              let found = Range(match.range(at: 1), in: text)
+        // Looked for in the lowercased text and read back from it: lowercasing can change a letter's length ("İ"), and
+        // positions found in one string are not positions in the other.
+        let lower = text.lowercased()
+        guard let match = idPattern.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)),
+              let found = Range(match.range(at: 1), in: lower)
         else { return nil }
-        return text[found].lowercased()
+        return String(lower[found])
     }
 
     static func downloadURL(for id: String) -> URL {

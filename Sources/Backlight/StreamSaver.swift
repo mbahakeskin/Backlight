@@ -130,11 +130,8 @@ final class StreamSaver {
     private func request(_ url: URL, range: (Int64, Int64?)? = nil) async -> URLRequest {
         var request = URLRequest(url: url)
         for (key, value) in headers where !value.isEmpty { request.setValue(value, forHTTPHeaderField: key) }
-        let cookies = await web.configuration.websiteDataStore.httpCookieStore.allCookies().filter { cookie in
-            guard let host = url.host()?.lowercased() else { return false }
-            let domain = cookie.domain.lowercased().drop { $0 == "." }
-            return host == domain || host.hasSuffix("." + domain)
-        }
+        // The ones that go to this address by the usual rules (domain, path, secure, expiry), picked by WebKit (macOS 27).
+        let cookies = await web.configuration.websiteDataStore.httpCookieStore.cookies(for: url)
         for (key, value) in HTTPCookie.requestHeaderFields(with: cookies) { request.setValue(value, forHTTPHeaderField: key) }
         if let range { request.setValue("bytes=\(range.0)-\(range.1.map(String.init) ?? "")", forHTTPHeaderField: "Range") }
         return request
@@ -151,7 +148,7 @@ final class StreamSaver {
 
     private func get(_ url: URL, range: (Int64, Int64?)? = nil) async throws -> Data {
         try Task.checkCancellation()
-        var last: Error = Failure.parts
+        var last: any Error = Failure.parts
         for attempt in 0..<3 {
             do {
                 let (data, response) = try await session.data(for: await request(url, range: range))

@@ -131,7 +131,7 @@ extension BrowserWindow {
     /// The page at `url` over this one.
     func peek(_ url: URL, from opener: Tab?) {
         closePeek()
-        guard let host = pageView.superview else { return }
+        guard pageView.superview != nil else { return }
         let tab = Tab(privately: opener?.isPrivate ?? shell.selected?.isPrivate ?? false, opening: url)
         tab.host = self
         tab.profile = shell.profile

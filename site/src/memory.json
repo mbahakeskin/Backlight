@@ -1,51 +1,63 @@
 {
  "empty": {
-  "BasicShell": {
-   "mb": 72.0,
-   "procs": 6.0
-  },
   "Chrome": {
-   "mb": 339.0,
-   "procs": 16.0
+   "mb": 279.5,
+   "procs": 18.0
+  },
+  "Safari": {
+   "mb": 192.1,
+   "procs": 14.0
+  },
+  "Search": {
+   "mb": 172.8,
+   "procs": 8.0
+  },
+  "BasicShell": {
+   "mb": 46.6,
+   "procs": 5.0
+  },
+  "BasicShell, blocker off": {
+   "mb": 29.7,
+   "procs": 3.0
   }
  },
  "five": {
-  "BasicShell": {
-   "mb": 651.5,
-   "procs": 11.5
-  },
-  "BasicShell, blocker off": {
-   "mb": 572.0,
-   "procs": 11.0
-  },
-  "BasicShell, tabs unloaded": {
-   "mb": 164,
-   "procs": 7
-  },
   "Chrome": {
-   "mb": 648.0,
-   "procs": 15.5
+   "mb": 717.0,
+   "procs": 18.0
   },
   "Safari": {
-   "mb": 498.5,
-   "procs": 19.5
+   "mb": 569.5,
+   "procs": 20.0
   },
   "Search": {
-   "mb": 615.0,
-   "procs": 10.5
+   "mb": 681.7,
+   "procs": 15.0
+  },
+  "BasicShell": {
+   "mb": 397.2,
+   "procs": 10.0
+  },
+  "BasicShell, blocker off": {
+   "mb": 337.7,
+   "procs": 10.0
+  },
+  "BasicShell, tabs unloaded": {
+   "mb": 110.0,
+   "procs": 6.0
   }
  },
  "split": {
   "BasicShell": {
-   "pages": 514.0,
-   "shell": 61.333333333333336,
-   "rest": 52.666666666666664
+   "pages": 307.5,
+   "shell": 56.1,
+   "rest": 33.5
   },
   "Chrome": {
-   "pages": 383.0,
-   "shell": 108.0,
-   "rest": 131.0
+   "pages": 344.7,
+   "shell": 106.5,
+   "rest": 265.8
   }
  },
- "split_note": "The five pages as the browser holds them, split by what holds them. The pages are most of it in both. BasicShell's own process is smaller than Chrome's, its page processes are larger."
+ "split_note": "The five pages as the browser holds them, split by what holds them. The pages are most of it in both. Backlight's own process is about half of Chrome's, and what it needs besides (graphics, network, helpers) is a small part of Chrome's."
 }

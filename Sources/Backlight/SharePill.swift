@@ -35,7 +35,7 @@ struct QRCode: @unchecked Sendable {
     /// How wide the code is on the card at most, in points.
     nonisolated static let side: CGFloat = 240
 
-    private nonisolated(unsafe) static let context = CIContext()
+    private nonisolated static let context = CIContext()
 
     /// Points per module at `side` on a Retina screen, whole pixels each.
     nonisolated static func module(_ modules: Int, scale: CGFloat = 2) -> CGFloat {

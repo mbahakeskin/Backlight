@@ -829,37 +829,35 @@ final class DuskRelay: NSObject, WKScriptMessageHandler {
     static let shared = DuskRelay()
     static let name = "backlightDusk"
 
-    nonisolated func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let said = message.body as? [String: Any] else { return }
         let frame = message.frameInfo
-        MainActor.assumeIsolated {
-            guard let web = message.webView,
-                  let tab = Windows.all.lazy.compactMap({ $0.shell.allTabs.first { $0.webView === web } }).first else { return }
-            // A frame asking whether its page is darkened: kept, to be told
-            // again whenever that changes, and told now.
-            guard frame.isMainFrame else {
-                guard said["frame"] as? Bool == true else { return }
-                tab.duskFrames.append(frame)
-                DuskRelay.tell(frame, tab.dusked, in: web) { gone in if gone { tab.duskFrames.removeAll { $0 === frame } } }
-                return
-            }
-            let on = said["on"] as? Bool ?? false
-            let dark = said["dark"] as? Bool ?? false
-            if said["known"] as? Bool == true {
-                tab.duskNative = dark
-                // A private tab remembers nothing, not even this.
-                if !tab.isPrivate, let host = Dusk.host(of: web.url) { Dusk.shared.saw(host, dark: dark) }
-            }
-            if tab.dusked != on {
-                tab.dusked = on
-                Dusk.shared.heard()
-                // Every frame on the page follows it.
-                for frame in tab.duskFrames {
-                    DuskRelay.tell(frame, on, in: web) { gone in if gone { tab.duskFrames.removeAll { $0 === frame } } }
-                }
-            }
-            web.underPageBackgroundColor = on ? Dusk.underPage : nil
+        guard let web = message.webView,
+              let tab = Windows.all.lazy.compactMap({ $0.shell.allTabs.first { $0.webView === web } }).first else { return }
+        // A frame asking whether its page is darkened: kept, to be told
+        // again whenever that changes, and told now.
+        guard frame.isMainFrame else {
+            guard said["frame"] as? Bool == true else { return }
+            tab.duskFrames.append(frame)
+            DuskRelay.tell(frame, tab.dusked, in: web) { gone in if gone { tab.duskFrames.removeAll { $0 === frame } } }
+            return
         }
+        let on = said["on"] as? Bool ?? false
+        let dark = said["dark"] as? Bool ?? false
+        if said["known"] as? Bool == true {
+            tab.duskNative = dark
+            // A private tab remembers nothing, not even this.
+            if !tab.isPrivate, let host = Dusk.host(of: web.url) { Dusk.shared.saw(host, dark: dark) }
+        }
+        if tab.dusked != on {
+            tab.dusked = on
+            Dusk.shared.heard()
+            // Every frame on the page follows it.
+            for frame in tab.duskFrames {
+                DuskRelay.tell(frame, on, in: web) { gone in if gone { tab.duskFrames.removeAll { $0 === frame } } }
+            }
+        }
+        web.underPageBackgroundColor = on ? Dusk.underPage : nil
     }
 
     /// A frame's page is darkened, or not. A frame that has gone since

@@ -11,7 +11,14 @@ import WebKit
 // with its element for as long as the document lives, so what `read_page`
 // listed can be clicked later by its number.
 enum AgentPage {
-    static let world = WKContentWorld.world(name: "BacklightAgent")
+    /// The agent's own world, in which a shadow root counts as open even when the page made it closed (macOS 27's
+    /// `allowAccessingClosedShadowRoots`: `shadowRoot` answers there, and only there; the page's own scripts see what
+    /// they always did). A world made this way cannot be fetched again by name, so this one is kept.
+    static let world: WKContentWorld = {
+        let configuration = WKContentWorld.Configuration()
+        configuration.allowAccessingClosedShadowRoots = true
+        return WKContentWorld(configuration: configuration)
+    }()
 
     /// The helper, behind a call the compiler won't look through: with the text itself in sight, it
     /// was copied into every tool that runs a script (some forty copies of 57 KB each, 2.4 MB of the app).
@@ -97,7 +104,9 @@ enum AgentPage {
         const now = performance.now();
         if (!document.__shadowSeen || (document.__shadowSeen.has === false && now - document.__shadowSeen.at > 1500)) {
           // One pass over the elements tells whether the page has any; "none" holds for a moment (a component may come later).
-          document.__shadowSeen = { has: [...body.querySelectorAll("*")].some((e) => e.shadowRoot), at: now };
+          let has = false;
+          for (const e of body.querySelectorAll("*")) if (e.shadowRoot) { has = true; break; }
+          document.__shadowSeen = { has, at: now };
         }
         if (document.__shadowSeen.has) {
           const out = [];
@@ -1109,7 +1118,7 @@ enum AgentPage {
     /// (its cookies, its origin): fetches `url`, and says what JSON came back, as its shape and a
     /// sample, or as the values at `path` (and `fields` of each) one row each.
     static let api = #"""
-    const sensitive = /pass(word|wd)?|pwd|secret|token|otp|cvv|cvc|card.?num|credential|authoriz|api.?key|session|jwt|ssn|private|(^|[^a-z])tok([^a-z]|$)/i;
+    const sensitive = /\#(Secrets.words)/i;
     const scrub = (v, d) => {
       if (d > 6) return "…";
       if (Array.isArray(v)) return v.slice(0, 50).map((x) => scrub(x, d + 1));
@@ -1451,7 +1460,7 @@ enum AgentPage {
       addEventListener("unhandledrejection", (e) => post("error", "unhandled rejection: " + show(e.reason)));
 
       // What is in a body or a header that nobody but the person may have.
-      const sensitive = /pass(word|wd)?|pwd|secret|token|otp|cvv|cvc|card.?num|credential|authoriz|api.?key|session|jwt|ssn|private|(^|[^a-z])tok([^a-z]|$)/i;
+      const sensitive = /\#(Secrets.words)/i;
       const scrub = (v, depth) => {
         if (depth > 6) return "…";
         if (Array.isArray(v)) return v.slice(0, 50).map((x) => scrub(x, depth + 1));
@@ -1598,6 +1607,13 @@ enum AgentPage {
     final class Log: NSObject, WKScriptMessageHandler {
         static let shared = Log()
 
+        /// scheme://host:port as `Call.origin` writes it, from what WebKit says a frame's origin is.
+        static func origin(of origin: WKSecurityOrigin) -> String {
+            let scheme = origin.protocol.lowercased()
+            let port = origin.port != 0 ? origin.port : (scheme == "https" ? 443 : 80)
+            return "\(scheme)://\(origin.host.lowercased()):\(port)"
+        }
+
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard let tab = message.webView?.navigationDelegate as? Tab, let body = message.body as? [String: Any],
                   let kind = body["kind"] as? String, let text = body["text"] as? String else { return }
@@ -1609,7 +1625,8 @@ enum AgentPage {
                 var form: [[String]]?
                 if let pairs = body["form"] as? [[Any]] { form = pairs.compactMap { $0.count == 2 ? [String(describing: $0[0]), String(describing: $0[1])] : nil } }
                 tab.rawCalls[seq] = Tab.RawCall(method: body["method"] as? String ?? "", url: body["url"] as? String ?? "", headers: headers,
-                                                body: body["body"] as? String, form: form, unsupported: body["unsupported"] as? Bool ?? false)
+                                                body: body["body"] as? String, form: form, unsupported: body["unsupported"] as? Bool ?? false,
+                                                pageOrigin: Self.origin(of: message.frameInfo.securityOrigin))
                 tab.rawCallOrder.append(seq)
                 if tab.rawCallOrder.count > 80 { for old in tab.rawCallOrder.prefix(tab.rawCallOrder.count - 80) { tab.rawCalls[old] = nil }; tab.rawCallOrder.removeFirst(tab.rawCallOrder.count - 80) }
                 return
@@ -1687,8 +1704,7 @@ enum AgentPage {
         guard let state = objc_getAssociatedObject(controller, &watchKey) as? WatchState else { return }
         state.tabs -= 1
         guard state.tabs <= 0 else { return }
-        let remove = NSSelectorFromString("_removeUserScript:")
-        if controller.responds(to: remove) { _ = controller.perform(remove, with: state.script) }
+        controller.removeOwn(state.script)
         controller.removeScriptMessageHandler(forName: logHandler, contentWorld: .page)
         objc_setAssociatedObject(controller, &watchKey, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         web?.evaluateJavaScript("window.__backlightWatchOff = true", in: nil, in: .page) { _ in }

@@ -24,7 +24,12 @@ final class TabSwitcher {
             guard (NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags).contains(.control) else {
                 return window.select(by > 0 ? tabs[1] : tabs[tabs.count - 1])
             }
-            model.tabs = Array(tabs.prefix(12))
+            // The five last visited, in rows that fit the window (a narrow one wraps them); a row of twelve was wider than a window and was cut at both edges.
+            let size = window.root.bounds.size
+            let columns = max(1, Int((size.width - SwitcherView.margin * 2 - 28 + SwitcherView.gap) / SwitcherView.cell))
+            let rows = max(1, Int((size.height - SwitcherView.margin * 2 - 28 + SwitcherView.gap) / SwitcherView.rowHeight))
+            model.columns = columns
+            model.tabs = Array(tabs.prefix(max(2, min(5, columns * rows))))
             model.chosen = by > 0 ? 1 : model.tabs.count - 1
             let view = NSHostingView(rootView: SwitcherView(model: model))
             view.frame = window.root.bounds
@@ -57,37 +62,57 @@ final class TabSwitcher {
 final class SwitcherModel {
     var tabs: [Tab] = []
     var chosen = 0
+    var columns = 1
+
+    /// The tabs in rows of `columns`, the last one shorter.
+    var rows: [[(index: Int, tab: Tab)]] {
+        let all = Array(tabs.enumerated()).map { (index: $0.offset, tab: $0.element) }
+        return stride(from: 0, to: all.count, by: max(1, columns)).map { Array(all[$0..<min($0 + max(1, columns), all.count)]) }
+    }
 }
 
 struct SwitcherView: View {
     let model: SwitcherModel
 
+    static let margin: CGFloat = 40
+    static let gap: CGFloat = 12
+    /// One tab: its 150-wide picture and the 8 points round it, then the gap.
+    static let cell: CGFloat = 150 + 16 + gap
+    /// Picture, name, padding and the gap between rows.
+    static let rowHeight: CGFloat = 96 + 6 + 14 + 16 + gap
+
     var body: some View {
         ZStack {
             Color.black.opacity(0.12)
-            HStack(spacing: 12) {
-                ForEach(Array(model.tabs.enumerated()), id: \.element.id) { index, tab in
-                    VStack(spacing: 6) {
-                        Group {
-                            if let data = tab.snapshot, let picture = NSImage(data: data) {
-                                Image(nsImage: picture).resizable().aspectRatio(contentMode: .fill)
-                            } else {
-                                Favicon(tab: tab).scaleEffect(2)
+            VStack(spacing: Self.gap) {
+                ForEach(Array(model.rows.enumerated()), id: \.offset) { _, row in
+                    HStack(spacing: Self.gap) {
+                        ForEach(row, id: \.tab.id) { item in
+                            VStack(spacing: 6) {
+                                Group {
+                                    if let data = item.tab.snapshot, let picture = NSImage(data: data) {
+                                        Image(nsImage: picture).resizable().aspectRatio(contentMode: .fill)
+                                    } else {
+                                        Favicon(tab: item.tab).scaleEffect(2)
+                                    }
+                                }
+                                .frame(width: 150, height: 96)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.06)))
+                                Text(item.tab.name).font(.system(size: 11)).lineLimit(1).truncationMode(.tail).frame(width: 150)
                             }
+                            .padding(8)
+                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Color.primary.opacity(item.index == model.chosen ? 0.18 : 0)))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(item.index == model.chosen ? 0.35 : 0), lineWidth: 1))
                         }
-                        .frame(width: 150, height: 96)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.06)))
-                        Text(tab.name).font(.system(size: 11)).lineLimit(1).truncationMode(.tail).frame(width: 150)
                     }
-                    .padding(8)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.primary.opacity(index == model.chosen ? 0.16 : 0)))
                 }
             }
             .padding(14)
             .glassEffect(.regular, in: .rect(cornerRadius: 20))
-            .padding(40)
+            .padding(Self.margin)
         }
         .allowsHitTesting(false)
     }

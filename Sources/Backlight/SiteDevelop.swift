@@ -92,8 +92,7 @@ final class SiteDevelop {
         let controller = web.configuration.userContentController
         let wanted = isYouTube(host) && scriptTruthOn && tab.userAgent == youTubeAgent
         if let truth = tab.scriptTruth, !wanted || truth.controller !== controller {
-            let remove = NSSelectorFromString("_removeUserScript:")
-            if truth.controller.responds(to: remove) { _ = truth.controller.perform(remove, with: truth.script) }
+            truth.controller.removeOwn(truth.script)
             tab.scriptTruth = nil
         }
         guard wanted, tab.scriptTruth == nil else { return }

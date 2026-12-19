@@ -206,13 +206,13 @@ private struct TabSettings: View {
     @AppStorage("sleep.unloadHours") private var unload = 6.0
     @AppStorage("archive.hours") private var archive = 12.0
     @AppStorage("sleep.freeze") private var freeze = true
-    @AppStorage("sleep.freezeAfter") private var freezeAfter = 0.0
+    @AppStorage("sleep.freezeAfter") private var freezeAfter = 15.0
     @AppStorage(SiteDevelop.youTubeKey) private var youTubeChrome = false
     @AppStorage(SiteDevelop.youTubeTruthKey) private var youTubeScriptSafari = true
     @AppStorage("links.background") private var linksBehind = true
     @AppStorage(Little.key) private var little = false
 
-    private let freezeChoices: [(String, Double)] = [("Right away", 0), ("30 seconds", 30), ("1 minute", 60), ("5 minutes", 300), ("15 minutes", 900), ("1 hour", 3600)]
+    private let freezeChoices: [(String, Double)] = [("Right away", 0), ("15 seconds", 15), ("30 seconds", 30), ("1 minute", 60), ("5 minutes", 300), ("15 minutes", 900), ("1 hour", 3600)]
     private let unloadChoices: [(String, Double)] = [("1 hour", 1), ("2 hours", 2), ("6 hours", 6), ("12 hours", 12), ("1 day", 24), ("Never", 0)]
     private let archiveChoices: [(String, Double)] = [("6 hours", 6), ("12 hours", 12), ("1 day", 24), ("3 days", 72), ("1 week", 168), ("1 month", 720), ("Never", 0)]
 
@@ -230,7 +230,7 @@ private struct TabSettings: View {
                     ForEach(archiveChoices, id: \.1) { Text($0.0).tag($0.1) }
                 }
             } footer: {
-                Text("Sleeping tabs stop; unloaded ones give back their memory and reload where they were; archived ones leave the sidebar (Tab › Show Archived Tabs). Pinned tabs stay.")
+                Text("Sleeping tabs stop; unloaded ones give back their memory and reload where they were; archived ones leave the sidebar (Tab › Show Archived Tabs). Pinned tabs stay. A tab put to sleep right away keeps the memory it drew for the screen (about 40 MB a page); after 15 seconds it has given it back.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
@@ -292,6 +292,7 @@ private struct PrivacySettings: View {
     @AppStorage(Extensions.blockerWanted) private var blocker = false
     @AppStorage(DiskUse.limitKey) private var cacheLimit = 250
     @AppStorage(LinkCleaner.key) private var cleanLinks = true
+    @AppStorage(PrivacySignals.gpcKey) private var privacySignal = true
     // `@State` is a macro in the macOS 27 SDK whose plugin ships only with
     // Xcode, so the State it would expand to is stored by hand.
     private var _cacheSize = State<Int64?>(initialValue: nil)
@@ -329,6 +330,14 @@ private struct PrivacySettings: View {
                 }
             } header: {
                 Text("Copied links")
+            }
+            Section {
+                Toggle(isOn: $privacySignal) {
+                    Text("Tell sites not to sell or share my data")
+                    Text("Sends the Global Privacy Control signal (Sec-GPC: 1) with every page and what it loads, from the next page on.")
+                }
+            } header: {
+                Text("Privacy signal")
             }
             Section("Location") {
                 let sites = Permissions.shared.location.sorted { $0.key < $1.key }

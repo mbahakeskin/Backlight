@@ -41,7 +41,7 @@ enum MediaKeys {
     /// Tabs whose ten seconds ran out while Backlight was in front: they hand back as it goes to the background.
     private static var waiting: [Weak] = []
     private final class Weak { weak var tab: Tab?; init(_ tab: Tab) { self.tab = tab } }
-    private static var watching: NSObjectProtocol?
+    private static var watching: (any NSObjectProtocol)?
 
     static func heard(_ tab: Tab, playing: Bool) {
         let id = ObjectIdentifier(tab)

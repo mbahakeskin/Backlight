@@ -38,6 +38,9 @@ enum Store {
             self.action = action
         }
 
+        /// Something was changed and not yet written.
+        var isPending: Bool { pending != nil }
+
         func poke() {
             pending?.cancel()
             let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.flush() } }

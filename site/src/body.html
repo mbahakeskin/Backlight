@@ -51,15 +51,12 @@
         <p class="hero-sub"><b data-name>BasicShell</b> is a small web browser for Mac. Tabs wait at the left edge and the address at the top, and neither takes room until you reach for it. It is written in Swift on the WebKit that ships with macOS, and your AI agent can use it too.</p>
         <div class="cta">
           <a class="btn" href="https://github.com/mbahakeskin/BasicShell/releases/download/v@@VERSION@@/BasicShell-@@VERSION@@.dmg">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg>
-            <span>Download for Mac<small>Version @@VERSION@@ · @@SIZE@@</small></span>
+            <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg></span>
+            <span class="txt"><b>Download for Mac</b><small>Version @@VERSION@@ · @@SIZE@@</small></span>
           </a>
           <a class="btn-quiet" href="https://github.com/mbahakeskin/BasicShell">View on GitHub <span aria-hidden="true">↗</span></a>
         </div>
-        <div class="install" data-install>
-          <button type="button" class="copy" data-copy="curl -s https://api.github.com/repos/mbahakeskin/BasicShell/releases/latest | grep -o 'https://[^&quot;]*\.zip' | xargs curl -sL -o /tmp/BasicShell.zip &amp;&amp; unzip -q -o /tmp/BasicShell.zip -d /Applications &amp;&amp; open /Applications/BasicShell.app"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 4 4-4 4"/><path d="M12 17h7"/><rect x="2.5" y="4" width="19" height="16" rx="3"/></svg><span>Or install from Terminal<small>Copy the command: it fetches the app and puts it in Applications.</small></span></button>
-        </div>
-        <p class="meta">Free and open source (MIT) · macOS 27 · No account, no telemetry</p>
+        <ul class="hero-facts"><li>Signed and notarized by Apple</li><li>Updates itself, no restart</li><li>macOS 27</li><li>Free, open source (MIT)</li><li>No account, no telemetry</li></ul>
       </div>
     </div>
   </section>
@@ -145,8 +142,11 @@
     <div class="wrap agents">
       <div>
         <h2 id="ah" class="reveal">Your agent can use it. <span class="n">With your say.</span></h2>
-        <p class="lede reveal">Turn it on in Settings and Claude Code, the Claude app, Antigravity or any MCP client gets 50 tools for your tabs. No account, no extension.</p>
+        <p class="lede reveal">Turn it on in Settings and Claude Code, the Claude app, Antigravity or any MCP client gets over 50 tools for your tabs. No account, no extension.</p>
         <ul class="agent-points reveal">
+          <li><span class="dot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 4 4-4 4"/><path d="M12 17h7"/><rect x="3" y="4" width="18" height="16" rx="3"/></svg></span><div><h3>A command for your terminal, so work repeats</h3><p><code>backlight --call click label=Order</code> is the same tool with the same asking. Loop over pages, wait for a build, diff two pages; an agent's session can be written out as a script and run again, with exit codes that say what happened. The command is put in place by itself and goes with Settings › Agents › Command line.</p></div></li>
+          <li><span class="dot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg></span><div><h3>A site's own data, not its markup</h3><p>The calls a page makes come back as JSON rows, its tables as CSV page after page, a hundred pages in one call. Cheaper and sturdier than reading what is drawn.</p></div></li>
+          <li><span class="dot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.4 8 8 9 4.6-1 8-4 8-9V6z"/><path d="m9 12 2 2 4-4"/></svg></span><div><h3>Asked site by site, and you can see it work</h3><p>Not now, read only, or read and act. Private tabs, passwords and card fields are never shown to it. Its pointer glides to what it clicks, and Stop is always there.</p></div></li>
         </ul>
       </div>
       <div class="agent-demo reveal" id="agentDemo" aria-label="An example of an agent at work, drawn here">
@@ -212,17 +212,16 @@
   <section class="sec numbers" id="numbers" aria-labelledby="nh">
     <div class="wrap">
       <h2 id="nh" class="reveal">Measured on <span class="w">this</span> Mac.</h2>
-      <p class="lede reveal">A MacBook Air with the M3 chip on macOS 27, 1 November 2026. The method is below if you want to repeat it.</p>
+      <p class="lede reveal">A MacBook Air with the M3 chip on macOS 27.3. Every number here was measured on 19 December 2026, all browsers on the same day. The method is below if you want to repeat it.</p>
       <div class="bars">
         <div class="bar-block reveal" data-bars>
           <h3>What it takes on disk<small>The app as installed in /Applications. Safari is part of macOS and can't be removed.</small></h3>
           <div class="bar-list">
-            <div class="bar-row"><span class="name">Chrome</span><div class="bar-track" style="--w:100.0"><span class="bar-fill"></span><span class="bar-val in-bar">1,459 MB</span></div></div>
-            <div class="bar-row"><span class="name">Arc</span><div class="bar-track" style="--w:61.7"><span class="bar-fill"></span><span class="bar-val">900 MB</span></div></div>
-            <div class="bar-row"><span class="name">Orion</span><div class="bar-track" style="--w:37.9"><span class="bar-fill"></span><span class="bar-val">554 MB</span></div></div>
-            <div class="bar-row"><span class="name">Safari</span><div class="bar-track" style="--w:2.4"><span class="bar-fill"></span><span class="bar-val">35 MB</span></div></div>
-            <div class="bar-row"><span class="name">Search</span><div class="bar-track" style="--w:0.63"><span class="bar-fill"></span><span class="bar-val">9.2 MB</span></div></div>
-            <div class="bar-row me"><span class="name" data-name>BasicShell</span><div class="bar-track" style="--w:0.31"><span class="bar-fill"></span><span class="bar-val">4.6 MB</span></div></div>
+            <div class="bar-row"><span class="name">Chrome</span><div class="bar-track" style="--w:100.0"><span class="bar-fill"></span><span class="bar-val in-bar">1,579 MB</span></div></div>
+            <div class="bar-row"><span class="name">Arc</span><div class="bar-track" style="--w:58.3"><span class="bar-fill"></span><span class="bar-val">920 MB</span></div></div>
+            <div class="bar-row"><span class="name">Safari</span><div class="bar-track" style="--w:2.3"><span class="bar-fill"></span><span class="bar-val">37 MB</span></div></div>
+            <div class="bar-row"><span class="name">Search</span><div class="bar-track" style="--w:1.22"><span class="bar-fill"></span><span class="bar-val">19 MB</span></div></div>
+            <div class="bar-row me"><span class="name" data-name>BasicShell</span><div class="bar-track" style="--w:0.44"><span class="bar-fill"></span><span class="bar-val">6.9 MB</span></div></div>
           </div>
         </div>
 <!--RAM-->
@@ -234,7 +233,7 @@
         </div>
       </div>
 
-      <p class="method reveal"><b>Method.</b> Sizes are <code>du -sk</code> of each app in /Applications. Memory is what macOS counts for each app and its helpers, with the same five pages open in every browser: two Wikipedia articles, MDN's page on CSS, a GitHub repository and Hacker News. BasicShell ran from a fresh data folder with uBlock Origin Lite on (off in the row that says so), Chrome from a temporary profile with no extension, Safari and Search as they were. Two runs each, the mean shown. The first window is the median of six launches. Arc and Orion were not run, since they would have opened your own sessions.</p>
+      <p class="method reveal"><b>Method.</b> Sizes are what Finder shows for each app in /Applications (<code>du -sk</code>, in megabytes of a million bytes). Memory is what macOS counts for each app and the helpers it started. The empty window is measured 40 seconds after the app is opened. For five pages, the same ones in every browser (two Wikipedia articles, MDN's page on CSS, a GitHub repository and Hacker News) were opened one after the other, three seconds apart, and counted a minute after the last. BasicShell ran from a fresh data folder with uBlock Origin Lite on (off in the row that says so); its rules had been compiled once before the empty-window runs, which the very first start does and which briefly takes several hundred megabytes. It puts a tab to sleep 15 seconds after you leave it, its default, and the row for unloaded tabs is the same pages after it unloaded the four not in view. Chrome ran from a temporary profile with no extension, Safari and Search as they were. Two runs each, the mean shown. The hidden tab is a page with a canvas animation and a timer every 50 ms, one core's share over 12 seconds, after 30 seconds out of sight (frozen) or with freezing turned off. Arc and Orion were not run, since they would have opened your own sessions.</p>
     </div>
   </section>
 
@@ -252,8 +251,8 @@
       <h2 id="ch">Give the page <span class="w">all</span> of it.</h2>
       <div class="cta">
         <a class="btn" href="https://github.com/mbahakeskin/BasicShell/releases/download/v@@VERSION@@/BasicShell-@@VERSION@@.dmg">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg>
-          <span>Download for Mac<small>Version @@VERSION@@ · @@SIZE@@ · macOS 27</small></span>
+          <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg></span>
+          <span class="txt"><b>Download for Mac</b><small>Version @@VERSION@@ · @@SIZE@@ · macOS 27</small></span>
         </a>
         <a class="btn-quiet" href="https://github.com/mbahakeskin/BasicShell">Read the source <span aria-hidden="true">↗</span></a>
       </div>

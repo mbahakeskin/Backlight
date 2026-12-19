@@ -121,9 +121,9 @@ enum AgentBridge {
         if rest.first == "--completion" {
             let list = names.joined(separator: " ")
             if rest.dropFirst().first == "bash" {
-                print("_backlight_call() { local c=${COMP_WORDS[COMP_CWORD-1]}; if [ \"$c\" = --call ]; then COMPREPLY=($(compgen -W \"\(list) --list --completion\" -- \"${COMP_WORDS[COMP_CWORD]}\")); fi; }\ncomplete -F _backlight_call Backlight")
+                print("_backlight_call() { local c=${COMP_WORDS[COMP_CWORD-1]}; if [ \"$c\" = --call ]; then COMPREPLY=($(compgen -W \"\(list) --list --completion\" -- \"${COMP_WORDS[COMP_CWORD]}\")); fi; }\ncomplete -F _backlight_call Backlight backlight")
             } else {
-                print("#compdef Backlight\n_backlight_call() { if [[ ${words[CURRENT-1]} == --call ]]; then compadd -- \(list) --list --completion; fi }\ncompdef _backlight_call Backlight")
+                print("#compdef Backlight backlight\n_backlight_call() { if [[ ${words[CURRENT-1]} == --call ]]; then compadd -- \(list) --list --completion; fi }\ncompdef _backlight_call Backlight backlight")
             }
             exit(0)
         }
@@ -179,7 +179,10 @@ enum AgentBridge {
                     func whole(_ any: Any) -> Any {
                         if let text = any as? String, text.hasPrefix("$") {
                             let name = text.dropFirst().trimmingCharacters(in: CharacterSet(charactersIn: "{}"))
-                            if let value = vars[name] { return Int(value) ?? value }
+                            if let value = vars[name] {
+                                if name.hasPrefix("tab"), let number = Int(value) { return number }
+                                return value
+                            }
                             return text
                         }
                         if let dict = any as? [String: Any] { return dict.mapValues(whole) }
@@ -194,7 +197,8 @@ enum AgentBridge {
                     if type == "string" {
                         values[key] = text
                     } else if let data = text.data(using: .utf8), let parsed = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]), !(parsed is NSNull) {
-                        values[key] = parsed
+                        // One item given for a list (`tabs=12`) is a list of one.
+                        values[key] = type == "array" && !(parsed is [Any]) ? [parsed] : parsed
                     } else if type == "array", !text.isEmpty {
                         values[key] = text.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
                     } else {
@@ -275,15 +279,16 @@ enum AgentBridge {
             // A tab it closed is no longer one to close at the end.
             if tool == "close", !reply.failed { let gone = Set((values["tabs"] as? [Any])?.compactMap { ($0 as? NSNumber)?.intValue } ?? [(values["tab"] as? NSNumber)?.intValue].compactMap { $0 }); opened.removeAll { gone.contains($0) } }
             // The tabs it opened, in order.
-            for text in texts {
-                var search = text[...]
-                while let r = search.range(of: #"Opened tab \[(\d+)\]"#, options: .regularExpression) {
-                    if let n = Int(search[r].filter(\.isNumber)) {
+            // Only from `open`, and only Backlight's own first line: a page's words (read_text, a title) may say "Opened tab [1]"
+            // too, and must not make another tab this connection's own, to be used and closed.
+            if tool == "open", !reply.failed {
+                for text in texts {
+                    if let first = text.split(separator: "\n", omittingEmptySubsequences: true).first(where: { !$0.hasPrefix("[page content") }),
+                       let r = first.range(of: #"^Opened tab \[(\d+)\]"#, options: .regularExpression), let n = Int(first[r].filter(\.isNumber)) {
                         if !opened.contains(n) { opened.append(n) }
                         vars["tab"] = String(n)
                         vars["tab\(opened.firstIndex(of: n)! + 1)"] = String(n)
                     }
-                    search = search[r.upperBound...]
                 }
             }
             if asJSON {

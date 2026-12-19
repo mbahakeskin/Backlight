@@ -1,6 +1,7 @@
 import AppKit
 import Observation
 import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
 
 /// What the address field in the middle of the window is up for.
@@ -562,7 +563,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                     let hit = self.root.hitTest(self.root.convert(point, to: self.root.superview))
                     func name(_ view: NSView?) -> String { view.map { String(describing: type(of: $0)).prefix(48).description } ?? "nil" }
                     let inside = [("sidebar", self.sidebar), ("topBar", self.topBar), ("page", self.page)].filter { $0.1.frame.contains(point) && $0.1.alphaValue > 0.01 }.map(\.0)
-                    Debug.log("click", "at (\(Int(point.x)), \(Int(point.y))) reached \(name(hit)); over \(inside.joined(separator: ", ")); panel \(self.panelHost != nil), stage \(self.stage.size != nil), full screen \(self.shell.fullScreen)")
+                    // The views of the window under the point, the top one first, so that a click taken by something that
+                    // should not take it can be named.
+                    let stack = self.root.subviews.reversed().filter { $0.frame.contains(point) }.map { "\(name($0))\($0.isHidden || $0.alphaValue < 0.01 ? " (hidden)" : "")" }
+                    Debug.log("click", "at (\(Int(point.x)), \(Int(point.y))) reached \(name(hit)); over \(inside.joined(separator: ", ")); panel \(self.panelHost != nil), stage \(self.stage.size != nil), full screen \(self.shell.fullScreen); stack \(stack.joined(separator: " > "))")
                 }
                 guard let self, event.window === self.window, self.shell.editingAddress else { return }
                 let point = self.root.convert(event.locationInWindow, from: nil)
@@ -1029,10 +1033,15 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 
     /// What `select` notes about a tab coming to the front.
     func recordSeen(_ tab: Tab) {
+        noteRecent(tab)
+        tab.lastSeen = Date()
+    }
+
+    /// The tab put last in the order the tabs were looked at in (a hundred are kept).
+    private func noteRecent(_ tab: Tab) {
         recent.removeAll { $0 == tab.id }
         recent.append(tab.id)
         if recent.count > 100 { recent.removeFirst(recent.count - 100) }
-        tab.lastSeen = Date()
     }
 
     func select(_ tab: Tab?) {
@@ -1085,11 +1094,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         // Each tab has its own frame, or none.
         syncStage()
         settleGround()
-        if let tab {
-            recent.removeAll { $0 == tab.id }
-            recent.append(tab.id)
-            if recent.count > 100 { recent.removeFirst(recent.count - 100) }
-        }
+        if let tab { noteRecent(tab) }
         agentChanged()
         cover?.removeFromSuperview()
         cover = nil
@@ -1448,12 +1453,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             popover.behavior = .transient
             popover.show(relativeTo: rect, of: bar, preferredEdge: side ? .maxX : bar.isFlipped ? .maxY : .minY)
             Debug.log("extension", "popup on screen: \(popover.isShown), size \(Int(popover.contentSize.width))×\(Int(popover.contentSize.height))")
-            if let old = self.popupWatch { NotificationCenter.default.removeObserver(old) }
+            if let old = self.popupWatch { NotificationCenter.default.unwatch(old) }
             self.popupWatch = NotificationCenter.default.watch(forName: NSPopover.didCloseNotification, object: popover, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     Debug.log("extension", "popup closed")
-                    if let watch = self.popupWatch { NotificationCenter.default.removeObserver(watch) }
+                    if let watch = self.popupWatch { NotificationCenter.default.unwatch(watch) }
                     self.popupWatch = nil
                     self.shell.popupOpen = false
                     self.layout(animated: true)
@@ -1664,6 +1669,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         if findHost == nil {
             let host = hosting(FindBarView(state: shell.find, window: self), solid: true)
             root.addSubview(host, positioned: .above, relativeTo: page)
+            // The shield was put below the host as it came in at the top; the host was then moved to just above the
+            // page, and the shield stayed at the top, over the field and its buttons: none of them could be clicked.
+            (host as? SolidHost<FindBarView>)?.placeShield()
             findHost = host
             layout(animated: false)
         }
@@ -3543,7 +3551,7 @@ final class Minute {
 /// just below it, the same size, and the events that are forwarded end there.
 final class SolidHost<V: View>: NSHostingView<V> {
     private var shield: ClickShield?
-    private var frameWatch: NSObjectProtocol?
+    private var frameWatch: (any NSObjectProtocol)?
     /// A click let go here, after SwiftUI has had it.
     var onClick: (() -> Void)?
 
@@ -3556,6 +3564,13 @@ final class SolidHost<V: View>: NSHostingView<V> {
         if let hit = super.hitTest(point) { return hit }
         guard !isHidden, alphaValue > 0.01, bounds.contains(convert(point, from: superview)) else { return nil }
         return self
+    }
+
+    /// The shield goes back to just below the host: for a host that is put somewhere else than the top of its
+    /// superview after it came in (the shield is set below it at the moment it comes in).
+    func placeShield() {
+        guard let superview, let shield else { return }
+        superview.addSubview(shield, positioned: .below, relativeTo: self)
     }
 
     override var isHidden: Bool {
@@ -4102,7 +4117,7 @@ final class ScaledContent {
     /// whole, the two videos showed see-through over each other in two places, the page's laid out anew beside the
     /// sidebar (recorded). False when there is no video to move.
     private static func glide(_ cover: Cover, pages: [WKWebView], then: @escaping () -> Void) -> Bool {
-        guard let box = cover.box, let view = cover.superview, let root = view.layer,
+        guard let box = cover.box, let view = cover.superview, view.layer != nil,
               let web = pages.first(where: { LiveVideo.videoRect(in: $0) != nil }), let layer = web.layer,
               let rect = LiveVideo.videoRect(in: web), let picture = cover.picture else { return false }
         _ = rect

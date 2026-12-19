@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Synchronization
 
 /// Every page an ordinary tab has shown, newest first, for the History panel
 /// and for finishing addresses in the new-tab field. Private tabs leave no
@@ -110,7 +111,12 @@ final class History {
     /// Before quitting: whatever is waiting to be written, now.
     func flushAll() {
         // Waited for: the app is quitting.
-        for profile in Profiles.shared.list { profile.history.save(waiting: true) }
+        // Only a history that changed since it was last written is written again (100,000 visits is 230 ms and 17 MB of
+        // JSON, a profile each, with the window waiting to close); one whose write is still queued is waited for.
+        for profile in Profiles.shared.list {
+            let history = profile.history
+            if history.saver.isPending { history.save(waiting: true) } else { history.writer.sync {} }
+        }
         Archive.shared.flush()
     }
 
@@ -165,14 +171,15 @@ final class History {
     /// One address visited (or retitled): its place put first, with one more visit, rather than the list of every
     /// address made again from the whole history on the main thread at the next key (it was, after every page load).
     private func notePlace(_ visit: Visit, visited: Bool) {
-        guard var list = places else { return }
-        if let at = list.firstIndex(where: { $0.visit.url == visit.url }) {
-            let old = list.remove(at: at)
-            list.insert(Place(visit: visit, count: old.count + (visited ? 1 : 0), host: old.host), at: 0)
+        // In place: a copy of the list held in `places` (what `var list = places` made) was a copy of every address ever
+        // visited at each page load, 1.3 ms for 30,000 of them and 5 for 100,000, measured, on the main thread.
+        guard places != nil else { return }
+        if let at = places!.firstIndex(where: { $0.visit.url == visit.url }) {
+            let old = places!.remove(at: at)
+            places!.insert(Place(visit: visit, count: old.count + (visited ? 1 : 0), host: old.host), at: 0)
         } else {
-            list.insert(Place(visit: visit, count: 1, host: visit.url.host()?.lowercased() ?? ""), at: 0)
+            places!.insert(Place(visit: visit, count: 1, host: visit.url.host()?.lowercased() ?? ""), at: 0)
         }
-        places = list
     }
 
     // MARK: - the History panel's list
@@ -308,19 +315,10 @@ final class History {
 }
 
 /// Told to a scan running off the main thread that its answer isn't wanted.
-nonisolated final class CancelFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value = false
+nonisolated final class CancelFlag: Sendable {
+    private let value = Mutex(false)
 
-    var isSet: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return value
-    }
+    var isSet: Bool { value.withLock { $0 } }
 
-    func set() {
-        lock.lock()
-        value = true
-        lock.unlock()
-    }
+    func set() { value.withLock { $0 = true } }
 }

@@ -12,8 +12,8 @@ import base64, html, os, re, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "src")
 NAME = "Backlight"   # one place to change the name
-VERSION = "1.1.0"
-SIZE = "2.8 MB"      # the release disk image
+VERSION = "1.2.0"
+SIZE = "3.0 MB"      # the release disk image
 
 def esc(s): return html.escape(s, quote=False)
 
@@ -26,6 +26,8 @@ HIGHLIGHTS = [
  ("Private by build", "No telemetry, no account. Ads and trackers blocked by uBlock Origin Lite, tracking parameters cut from links."),
  ("Chrome extensions", "From the Chrome Web Store, a folder or a Safari app. Bitwarden works, Touch ID included."),
  ("Translate on this Mac", "The system's own translation, text by text in the page, and back with one press."),
+ ("Updates without a restart", "A new version goes in while you read: pages keep playing and what you typed stays. Extensions from the Chrome Web Store are kept current the same way."),
+ ("Sign-ins from Safari", "Import brings Safari's cookies into the profile you choose, so the sites you were signed in to still know you."),
  ("For developers", "Develop and Debug menus as in Safari, any user agent or size, settings kept per site."),
 ]
 
@@ -39,6 +41,8 @@ FAQ = [
  ("Does it support passkeys?", "Not yet. Apple grants browsers that entitlement on request, tied to a paid Developer ID. Password managers that work as extensions, such as Bitwarden, do work."),
  ("What does it send, and to whom?", "Only the pages you open and a daily check for a newer version, which Settings turns off. What an agent reads, when you let it, goes to that agent."),
  ("Why does the download button start with an empty list?", "A button over every picture on every site gets in the way. You add the sites you want it on, in Settings."),
+ ("Does it update itself?", "Yes, from Backlight's menu or once a day, and since 1.0.6 without a restart: the new version is loaded beside the running one, which hands it the windows and the pages. Settings › General turns the daily check off. An update is checked against the checksum GitHub gives and against Apple's signature before it goes in."),
+ ("Can I install it from the Terminal?", "If you prefer to: curl -s https://api.github.com/repos/mbahakeskin/BasicShell/releases/latest | grep -o 'https://[^\"]*\\.zip' | xargs curl -sL -o /tmp/Backlight.zip && unzip -q -o /tmp/Backlight.zip -d /Applications. The disk image above does the same by dragging."),
  ("Why Backlight?", "A backlight is the light behind a screen. The page is lit, and the tabs and address stay out of the way until you reach for them. It was called @@OLD@@ until 0.9.0."),
 ]
 def faq_html():
@@ -78,8 +82,14 @@ def ram_html():
         return ('        <div class="bar-block reveal" data-bars>\n          <h3>%s<small>%s</small></h3>\n          <div class="bar-list">\n%s\n          </div>\n        </div>' % (title, sub, body))
     out = []
     e = m["empty"]
-    out.append(block("Memory with one empty window", "The app and its helper processes, 25 seconds after it opens.",
-        [("Chrome", e["Chrome"]["mb"], "%d processes" % e["Chrome"]["procs"], False), ("BasicShell", e["BasicShell"]["mb"], "%d processes" % e["BasicShell"]["procs"], True)]))
+    ELABEL = {"BasicShell": ("BasicShell", "uBlock Origin Lite"), "BasicShell, blocker off": ("BasicShell", "no blocker"),
+              "Chrome": ("Chrome", "no blocker"), "Safari": ("Safari", "no blocker"), "Search": ("Search", "its short list")}
+    erows = []
+    for n, v in e.items():
+        nm, sub = ELABEL.get(n, (n, ""))
+        erows.append(('%s<small>%s</small>' % (nm, sub), v["mb"], "%d processes" % round(v["procs"]), n.startswith("BasicShell")))
+    erows.sort(key=lambda r: -r[1])
+    out.append(block("Memory with one empty window", "The app and its helper processes, 40 seconds after it opens. uBlock Origin Lite keeps a helper of its own for the first half minute, then WebKit ends it.", erows))
     f = m["five"]
     LABEL = {"BasicShell": ("BasicShell", "uBlock Origin Lite"), "BasicShell, blocker off": ("BasicShell", "no blocker"),
              "BasicShell, tabs unloaded": ("BasicShell, unloaded", "uBlock Origin Lite"), "Chrome": ("Chrome", "no blocker"),
@@ -89,7 +99,7 @@ def ram_html():
         nm, sub = LABEL.get(n, (n, ""))
         rows.append(('%s<small>%s</small>' % (nm, sub), v["mb"], "%d processes" % round(v["procs"]), n.startswith("BasicShell")))
     rows.sort(key=lambda r: -r[1])
-    out.append(block("Memory with five pages open", "The same five pages, one shown, after a minute and a half. Chrome and Safari ran with no blocker, Search with its short built-in list, Backlight with uBlock Origin Lite's 110,000 rules (and with none in the row that says so). The unloaded row is the same pages after it unloaded the four you were not looking at, which it does after six hours or when memory runs short; here the timer was two minutes.", rows))
+    out.append(block("Memory with five pages open", "The same five pages, opened one after the other three seconds apart, one shown, a minute after the last. Chrome and Safari ran with no blocker, Search with its short built-in list, Backlight with uBlock Origin Lite's 110,000 rules (and with none in the row that says so). The unloaded row is the same pages after it unloaded the four you were not looking at, which it does after six hours or when memory runs short; here the timer was two minutes.", rows))
     s = m.get("split")
     if s:
         def seg(label, v, tot, cls): return '<span class="seg-%s" style="--w:%.2f" title="%s, %d MB"><i>%s</i></span>' % (cls, v / tot * 100, label, round(v), label)

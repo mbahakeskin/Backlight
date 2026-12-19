@@ -10,6 +10,11 @@ struct Command {
     /// Other names it answers to: "split view" for a side by side.
     var aliases = ""
     private let action: () -> Void
+    /// Its title, aliases and the whole of its name folded once, as it is made: the field scores all of them on every
+    /// look at the list.
+    private let titleChars: [Character]
+    private let aliasChars: [Character]
+    private let named: String
 
     init(title: String, path: String, shortcut: String = "", aliases: String = "", action: @escaping () -> Void) {
         self.title = title
@@ -17,21 +22,24 @@ struct Command {
         self.shortcut = shortcut
         self.aliases = aliases
         self.action = action
+        titleChars = Array(Loose.fold(title))
+        aliasChars = Array(Loose.fold(aliases))
+        named = Loose.fold(path + " " + title + " " + aliases)
     }
 
     func run() { action() }
 
     /// How well the typed words fit, nil for not at all.
-    func score(_ query: String) -> Int? {
+    func score(_ query: String) -> Int? { score(words: Loose.words(query)) }
+
+    func score(words: [[Character]]) -> Int? {
         let found: Int?
-        if let direct = [Loose.score(query, title), aliases.isEmpty ? nil : Loose.score(query, aliases)].compactMap({ $0 }).max() {
+        if let direct = [Loose.score(words: words, in: titleChars), aliases.isEmpty ? nil : Loose.score(words: words, in: aliasChars)].compactMap({ $0 }).max() {
             found = direct * 2
         } else {
             // "tab mute", "view reader": the menu's name counts too, but only
             // whole: letters spread over a menu's name and a title are chance.
-            let words = Loose.fold(query).split(separator: " ")
-            let text = Loose.fold(path + " " + title + " " + aliases)
-            found = words.allSatisfy { text.contains($0) } ? 500 : nil
+            found = words.allSatisfy { named.contains(String($0)) } ? 500 : nil
         }
         // The Develop and Debug menus have dozens of items that are rarely
         // what is wanted: they come after anything else that fits.
@@ -75,7 +83,7 @@ enum Commands {
             // The menu bar asks the same thing when it opens (and may retitle
             // the item: "Pin Tab", "Unpin Tab"). Asked here, it doesn't depend
             // on which app is in front.
-            if let validator = target as? NSMenuItemValidation, !validator.validateMenuItem(item) { continue }
+            if let validator = target as? any NSMenuItemValidation, !validator.validateMenuItem(item) { continue }
             found.append(Command(title: item.title, path: path, shortcut: shortcut(item)) {
                 NSApp.sendAction(action, to: item.target, from: item)
             })
@@ -115,7 +123,8 @@ enum Commands {
     static func matching(_ query: String, in all: [Command], limit: Int) -> [Command] {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return Array(all.prefix(limit)) }
-        let ranked = all.compactMap { command in command.score(text).map { (command, $0) } }
+        let words = Loose.words(text)
+        let ranked = all.compactMap { command in command.score(words: words).map { (command, $0) } }
         return ranked.sorted { $0.1 > $1.1 }.prefix(limit).map(\.0)
     }
 

@@ -150,10 +150,17 @@ struct AgentSettings: View {
     @AppStorage(Weighty.Kind.pay.key) private var confirmPay = true
     @AppStorage(Weighty.Kind.delete.key) private var confirmDelete = true
     @AppStorage(Weighty.Kind.send.key) private var confirmSend = false
+    @AppStorage(Weighty.replayKey) private var confirmReplay = true
+    @AppStorage(CommandLink.key) private var commandLine = true
     @AppStorage("agent.passwordFill") private var passwordFill = false
     @AppStorage(LocalPasswords.key) private var localPasswords = false
     // `@State` is a macro in the macOS 27 SDK whose plugin ships only with
     // Xcode, so the State it would expand to is stored by hand.
+    private var _always = State(initialValue: [Weighty.Allowed]())
+    private var always: [Weighty.Allowed] {
+        get { _always.wrappedValue }
+        nonmutating set { _always.wrappedValue = newValue }
+    }
     private var _status = State(initialValue: "")
     private var status: String {
         get { _status.wrappedValue }
@@ -223,7 +230,7 @@ struct AgentSettings: View {
                     Text("Let an agent use this browser")
                     Text("Claude, ChatGPT and other MCP agents get tools to read pages and act in them, as you. Off until you turn it on.")
                 }
-                .onChange(of: enabled) { _, on in access.start(); if on { Task { await AgentConnect.syncSkills() } } }
+                .onChange(of: enabled) { _, on in access.start(); if on { CommandLink.ensure(); Task { await AgentConnect.syncSkills() } } }
                 if enabled {
                     LabeledContent("Connected now") {
                         Text(access.clients.isEmpty ? "Nobody" : access.clients.joined(separator: ", ")).foregroundStyle(.secondary)
@@ -306,7 +313,7 @@ struct AgentSettings: View {
                 } header: {
                     Text("Connect")
                 } footer: {
-                    Text("Added once, it stays, with a skill that tells the agent how to use the tools. After an update, reopen Backlight and start a new chat.")
+                    Text("Added once, it stays, with a skill that tells the agent how to use the tools. An agent that is already open needs a new chat to see a changed skill; the app itself is updated without a restart.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
@@ -324,7 +331,7 @@ struct AgentSettings: View {
                 Section("On a web page") {
                     Ability(title: "Read it",
                             detail: "A page's text, what is on it, a picture of it (the view, a part, or the whole page), what you have selected there, how its connection and certificate stand and what you have allowed the site, saving it as a PDF, recording it as a GIF, opening and closing tabs, reading many pages in one go, and opening files on this Mac (all of them are one site, \"files on this Mac\"). Needs your \"read\" for the site.",
-                            tools: ["open", "close", "select", "navigate", "read_text", "read_page", "find", "screenshot", "selection", "pick", "site_info", "wait", "save_page", "record", "read_pages"])
+                            tools: ["open", "close", "select", "navigate", "read_text", "read_page", "find", "screenshot", "selection", "pick", "site_info", "wait", "save_page", "record", "read_pages", "table"])
                     Ability(title: "Click and type in it",
                             detail: "Click, drag, type, press keys, scroll, fill in forms (a whole form, or the site's search, in one call), answer the page's alerts, change the window's size, look and user agent to try a layout, download a file into Downloads (asked each time) or give the page a file from this Mac (asked each time). Needs your \"click and type\" for the site, which includes reading.",
                             tools: ["click", "hover", "drag", "type", "key", "scroll", "fill", "fill_form", "search", "dialog", "resize", "upload", "download", "batch"])
@@ -349,6 +356,39 @@ struct AgentSettings: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
+                if !always.isEmpty {
+                    Section {
+                        ForEach(always, id: \.self) { item in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.site)
+                                    Text("may \(item.what)").font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("Ask Again") {
+                                    Weighty.forget(item)
+                                    always = Weighty.allowed
+                                }
+                            }
+                        }
+                    } header: {
+                        Text("Always allowed")
+                    } footer: {
+                        Text("Sites you answered \"Always on This Site\" for. Ask Again puts the question back.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+
+                Section {
+                    Toggle(isOn: $commandLine) {
+                        Text("The backlight command")
+                        Text("A small script, ~/.local/bin/backlight, so a terminal or a script can use the same tools: backlight --call tabs. If no shell file of yours has that folder on the PATH, one line is added to ~/.zprofile (or ~/.bash_profile). Turning this off takes both away. The same asking and limits as for an agent.")
+                    }
+                    .onChange(of: commandLine) { _, on in if on { CommandLink.ensure() } else { CommandLink.remove() } }
+                } header: {
+                    Text("Command line")
+                }
+
                 Section {
                     Toggle(isOn: $passwordFill) {
                         Text("Sign in with my password manager")
@@ -366,6 +406,10 @@ struct AgentSettings: View {
                     Toggle("Paying or buying", isOn: $confirmPay)
                     Toggle("Deleting", isOn: $confirmDelete)
                     Toggle("Sending, posting or publishing", isOn: $confirmSend)
+                    Toggle(isOn: $confirmReplay) {
+                        Text("Sending a request again")
+                        Text("The api tool repeating a call that changes something on a site (a POST, a PUT or a DELETE). Reading calls (GET) are never asked.")
+                    }
                 } header: {
                     Text("Ask me before it presses")
                 } footer: {
@@ -487,7 +531,7 @@ struct AgentSettings: View {
             }
         }
         .formStyle(.grouped)
-        .task { await AgentConnect.syncSkills(); added = await AgentConnect.lookUp() }
+        .task { always = Weighty.allowed; await AgentConnect.syncSkills(); added = await AgentConnect.lookUp() }
         .scrollContentBackground(.hidden)
     }
 

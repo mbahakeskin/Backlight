@@ -87,7 +87,7 @@ final class PageFullScreen: NSObject {
     private weak var fullWindow: NSWindow?
     private var backdrop: NSWindow?
     private var optionsBefore: NSApplication.PresentationOptions?
-    private var observers: [NSObjectProtocol] = []
+    private var observers: [any NSObjectProtocol] = []
     /// The page's view in full screen over the notch's row, and whether WebKit set its insets by itself before.
     fileprivate var insetsAdjusted: (WKWebView, Bool)?
 
@@ -209,7 +209,7 @@ final class PageFullScreen: NSObject {
                             window.setFrame(screen.frame, display: false)
                             to = screen.frame
                             // WebKit's views inside, down to the page's, set to the window's size as it was.
-                            func fill(_ view: NSView) {
+                            @MainActor func fill(_ view: NSView) {
                                 for sub in view.subviews {
                                     if sub.frame.size != view.bounds.size, abs(sub.frame.height - view.bounds.height) < 80 { sub.frame = view.bounds }
                                     if !(sub is WKWebView) { fill(sub) }
@@ -1128,8 +1128,8 @@ final class PageFullScreen: NSObject {
 
     private func stopWatching() {
         for observer in observers {
-            NotificationCenter.default.removeObserver(observer)
-            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            NotificationCenter.default.unwatch(observer)
+            NSWorkspace.shared.notificationCenter.unwatch(observer)
         }
         observers = []
     }

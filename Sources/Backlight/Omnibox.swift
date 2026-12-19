@@ -17,8 +17,10 @@ struct OmniboxView: View {
     }
     // The row Enter takes. A class of its own, so that what watches the
     // pointer holds the thing itself and not a copy of this view's state.
-    private final class Choice: ObservableObject { @Published var index = 0 }
-    @StateObject private var choice = Choice()
+    @Observable fileprivate final class Choice { var index = 0 }
+    // `@State` stored by hand, as above (its macro's plugin is not in this build's tools).
+    private var _choice = State(initialValue: Choice())
+    private var choice: Choice { _choice.wrappedValue }
     private var chosen: Int {
         get { choice.index }
         nonmutating set { if choice.index != newValue { choice.index = newValue } }
@@ -419,7 +421,8 @@ struct EmptyPage: View {
                 }
                 .buttonStyle(.glass)
                 .controlSize(.large)
-                .position(x: w / 2, y: h * 0.5)
+                // In the middle, but never on the favourites above it in a short window.
+                .position(x: w / 2, y: fit > 0 && !sites.isEmpty ? max(h * 0.5, max(96 + 54 + 24, h * 0.36 - 84) + 84 + 34) : h * 0.5)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

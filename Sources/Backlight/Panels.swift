@@ -476,7 +476,7 @@ struct AboutCard: View {
     private static let home = URL(string: "https://github.com/mbahakeskin/Backlight")!
 
     private var version: String {
-        let info = Running.info ?? [:]
+        let info = Running.info
         let short = info["CFBundleShortVersionString"] as? String ?? "?"
         let build = info["CFBundleVersion"] as? String
         return build.map { "Version \(short) (\($0))" } ?? "Version \(short)"

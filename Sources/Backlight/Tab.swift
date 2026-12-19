@@ -19,7 +19,7 @@ final class Tab: NSObject, Identifiable {
     @ObservationIgnored private(set) var id = UUID()
     let isPrivate: Bool
 
-    @ObservationIgnored weak var host: TabHost?
+    @ObservationIgnored weak var host: (any TabHost)?
     /// The tab a link in which opened this one.
     @ObservationIgnored weak var opener: Tab?
     /// A page's script opened it (window.open, target=_blank), in this run of the app: the only kind of tab a page
@@ -110,6 +110,9 @@ final class Tab: NSObject, Identifiable {
     /// What the page looked like when it was last on screen, as a JPEG, shown
     /// while an unloaded tab loads again.
     @ObservationIgnored var snapshot: Data?
+    /// Which picture is the latest asked for: one that takes longer to encode than the next took to ask for must not
+    /// replace it.
+    @ObservationIgnored var snapshotToken = 0
     /// Where the page was scrolled to when it was last on screen. WebKit's
     /// saved state doesn't carry it for the page being shown, so an unloaded
     /// tab scrolls back here itself once it has loaded.
@@ -121,8 +124,8 @@ final class Tab: NSObject, Identifiable {
     @ObservationIgnored var innerBack: String?
     /// Its page's session storage when it was last on screen (in memory only), and the script giving it back to the
     /// next view, until that view's page has loaded (Keepsake.swift).
-    @ObservationIgnored var sessionKept: (origin: String, items: String)?
-    @ObservationIgnored var sessionScript: (WKUserScript, WKUserContentController)?
+    /// What the page kept for the length of its tab, as WebKit gave it (Keepsake.swift); in memory only.
+    @ObservationIgnored var sessionBlob: Data?
 
     @ObservationIgnored private(set) var webView: WKWebView?
     @ObservationIgnored private var configuration: WKWebViewConfiguration?
@@ -235,6 +238,9 @@ final class Tab: NSObject, Identifiable {
         let form: [[String]]?
         /// A body that was not kept (a file, a very big one).
         let unsupported: Bool
+        /// The origin of the page that made it (scheme://host:port): only a page of that origin may have it sent again, so a call
+        /// made on one site is never sent, with its headers, from another.
+        var pageOrigin = ""
     }
     @ObservationIgnored var rawCalls: [Int: RawCall] = [:]
     @ObservationIgnored var rawCallOrder: [Int] = []
@@ -463,6 +469,13 @@ final class Tab: NSObject, Identifiable {
         guard let web = webView else { return }
         Debug.log("tab", "\(name): frozen view unloaded")
         Trail.note("tab.lost_frozen", ["agent": agentWatched])
+        // What a discarded tab lets go of (the memory ceiling and Sleep come here without going through `discard`).
+        PiP.forget(web)
+        Calls.ended(self)
+        AgentRecorder.stop(self)
+        InspectorWatch.end(self)
+        paceEnd?.cancel()
+        pacing = false
         Freeze.drop(web)
         AgentPage.watch(self, false)
         savedState = web.interactionState
@@ -509,6 +522,7 @@ final class Tab: NSObject, Identifiable {
         if let web = webView { PiP.forget(web) }
         Calls.ended(self)
         AgentRecorder.stop(self)
+        InspectorWatch.end(self)
         paceEnd?.cancel()
         pacing = false
         if isFrozen {
@@ -540,6 +554,7 @@ extension Tab: WKNavigationDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, preferences: WKWebpagePreferences, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy, WKWebpagePreferences) -> Void) {
         // Develop › Disable JavaScript: for every page this tab loads.
         if javaScriptOff { preferences.allowsContentJavaScript = false }
+        PrivacySignals.apply(to: preferences)
         if action.shouldPerformDownload {
             decisionHandler(.download, preferences)
             return
@@ -996,7 +1011,7 @@ extension Tab {
         d["store"] = store
         d["icon"] = icon
         d["snapshot"] = snapshot
-        d["session"] = sessionKept.map { [$0.origin, $0.items] }
+        d["sessionStorage"] = sessionBlob
         d["userAgent"] = userAgent
         d["stageSize"] = stageSize.map { NSValue(size: $0) }
         d["look"] = look?.rawValue
@@ -1065,7 +1080,7 @@ extension Tab {
         configuration = d["configuration"] as? WKWebViewConfiguration
         store = d["store"] as? WKWebsiteDataStore
         snapshot = d["snapshot"] as? Data
-        if let kept = d["session"] as? [String], kept.count == 2 { sessionKept = (kept[0], kept[1]) }
+        sessionBlob = d["sessionStorage"] as? Data
         userAgent = d["userAgent"] as? String
         stageSize = (d["stageSize"] as? NSValue)?.sizeValue
         look = (d["look"] as? String).map(NSAppearance.Name.init(rawValue:))

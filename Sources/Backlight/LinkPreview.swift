@@ -61,16 +61,14 @@ final class LinkPreview: NSObject, WKScriptMessageHandler {
     })();
     """
 
-    nonisolated func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any] else { return }
-        MainActor.assumeIsolated {
-            if body["close"] != nil { close(); return }
-            guard let href = body["href"] as? String, let url = URL(string: href), ["http", "https"].contains(url.scheme ?? ""),
-                  let page = message.webView, page.window?.isKeyWindow == true,
-                  let x = body["x"] as? Double, let y = body["y"] as? Double, let w = body["w"] as? Double, let h = body["h"] as? Double
-            else { return }
-            show(url, over: page, link: CGRect(x: x, y: y, width: w, height: h))
-        }
+        if body["close"] != nil { close(); return }
+        guard let href = body["href"] as? String, let url = URL(string: href), ["http", "https"].contains(url.scheme ?? ""),
+              let page = message.webView, page.window?.isKeyWindow == true,
+              let x = body["x"] as? Double, let y = body["y"] as? Double, let w = body["w"] as? Double, let h = body["h"] as? Double
+        else { return }
+        show(url, over: page, link: CGRect(x: x, y: y, width: w, height: h))
     }
 
     private func show(_ url: URL, over page: WKWebView, link: CGRect) {

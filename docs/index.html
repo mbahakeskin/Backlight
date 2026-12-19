@@ -374,12 +374,25 @@ html.twin .stage-sec::before { opacity: 0; }
 .hl-more a:hover { border-color: var(--brand); }
 @media (max-width: 980px) { .hl-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 560px) { .hl-grid { grid-template-columns: 1fr; gap: 28px; } }
-.install { margin-top: 6px; }
-.install .copy { display: inline-flex; align-items: center; gap: 12px; padding: 10px 14px 10px 10px; border: 1px solid var(--line); border-radius: 14px; background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: background .2s, border-color .2s; }
-.install .copy:hover { background: var(--paper-2); border-color: var(--ink-2); }
-.install .copy svg { width: 22px; height: 22px; flex: none; color: var(--ink-2); }
-.install .copy span { font-weight: 600; font-size: .9375rem; }
-.install .copy small { display: block; font-weight: 450; font-size: .8125rem; color: var(--ink-2); margin-top: 1px; }
+
+/* the download button: an icon chip, a title and what it is */
+.btn { padding: 12px 26px 12px 12px; gap: 16px; border-radius: 20px; position: relative; overflow: hidden; }
+.btn::after { content: ""; position: absolute; inset: 0; background: linear-gradient(115deg, transparent 30%, rgb(255 255 255 / .18) 50%, transparent 70%); transform: translateX(-120%); transition: transform .7s var(--ease); pointer-events: none; }
+.btn:hover::after { transform: translateX(120%); }
+.btn .ico { width: 46px; height: 46px; border-radius: 14px; display: grid; place-items: center; background: rgb(255 255 255 / .16); box-shadow: 0 1px 0 rgb(255 255 255 / .22) inset; flex: none; }
+.btn .ico svg { width: 22px; height: 22px; transition: transform .3s var(--ease); }
+.btn:hover .chip svg { transform: translateY(2px); }
+.btn .txt b { display: block; font-size: 1.0625rem; font-weight: 650; letter-spacing: -.005em; }
+.btn .txt small { margin-top: 2px; }
+.hero-facts { display: flex; flex-wrap: wrap; gap: 6px 18px; list-style: none; padding: 0; margin: 4px 0 0; font-size: .875rem; color: var(--ink-2); opacity: 0; animation: fade .9s .7s var(--ease) forwards; }
+.hero-facts li { display: inline-flex; align-items: center; gap: 7px; }
+.hero-facts li::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--brand); opacity: .8; }
+.hl .ver { display: inline-block; font-size: .75rem; font-weight: 650; letter-spacing: .04em; color: var(--brand-ink); background: var(--brand-soft); border-radius: 999px; padding: 2px 9px; margin-bottom: 10px; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .hl .ver { color: var(--brand-mid); } }
+.hl-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 980px) { .hl-grid.three { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .hl-grid.three { grid-template-columns: 1fr; } }
+.agent-points code { font-size: .9em; background: var(--paper-2); border-radius: 6px; padding: 1px 6px; }
 
 /* ---------- The laptop: a 13.6" MacBook Air, measured off the real screen (1710 x 1112 pt, notch 208 x 37.5) ---------- */
 .laptop { --k: .7; position: relative; width: 100%; }
@@ -748,16 +761,13 @@ html.twin .stage-sec::before { opacity: 0; }
       <div class="hero-row">
         <p class="hero-sub"><b data-name>Backlight</b> is a small web browser for Mac. Tabs wait at the left edge and the address at the top, and neither takes room until you reach for it. It is written in Swift on the WebKit that ships with macOS, and your AI agent can use it too.</p>
         <div class="cta">
-          <a class="btn" href="https://github.com/mbahakeskin/Backlight/releases/download/v1.1.0/Backlight-1.1.0.dmg">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg>
-            <span>Download for Mac<small>Version 1.1.0 · 2.8 MB</small></span>
+          <a class="btn" href="https://github.com/mbahakeskin/Backlight/releases/download/v1.2.0/Backlight-1.2.0.dmg">
+            <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg></span>
+            <span class="txt"><b>Download for Mac</b><small>Version 1.2.0 · 3.0 MB</small></span>
           </a>
           <a class="btn-quiet" href="https://github.com/mbahakeskin/Backlight">View on GitHub <span aria-hidden="true">↗</span></a>
         </div>
-        <div class="install" data-install>
-          <button type="button" class="copy" data-copy="curl -s https://api.github.com/repos/mbahakeskin/Backlight/releases/latest | grep -o 'https://[^&quot;]*\.zip' | xargs curl -sL -o /tmp/Backlight.zip &amp;&amp; unzip -q -o /tmp/Backlight.zip -d /Applications &amp;&amp; open /Applications/Backlight.app"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 4 4-4 4"/><path d="M12 17h7"/><rect x="2.5" y="4" width="19" height="16" rx="3"/></svg><span>Or install from Terminal<small>Copy the command: it fetches the app and puts it in Applications.</small></span></button>
-        </div>
-        <p class="meta">Free and open source (MIT) · macOS 27 · No account, no telemetry</p>
+        <ul class="hero-facts"><li>Signed and notarized by Apple</li><li>Updates itself, no restart</li><li>macOS 27</li><li>Free, open source (MIT)</li><li>No account, no telemetry</li></ul>
       </div>
     </div>
   </section>
@@ -843,8 +853,11 @@ html.twin .stage-sec::before { opacity: 0; }
     <div class="wrap agents">
       <div>
         <h2 id="ah" class="reveal">Your agent can use it. <span class="n">With your say.</span></h2>
-        <p class="lede reveal">Turn it on in Settings and Claude Code, the Claude app, Antigravity or any MCP client gets 50 tools for your tabs. No account, no extension.</p>
+        <p class="lede reveal">Turn it on in Settings and Claude Code, the Claude app, Antigravity or any MCP client gets over 50 tools for your tabs. No account, no extension.</p>
         <ul class="agent-points reveal">
+          <li><span class="dot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 4 4-4 4"/><path d="M12 17h7"/><rect x="3" y="4" width="18" height="16" rx="3"/></svg></span><div><h3>A command for your terminal, so work repeats</h3><p><code>backlight --call click label=Order</code> is the same tool with the same asking. Loop over pages, wait for a build, diff two pages; an agent's session can be written out as a script and run again, with exit codes that say what happened. The command is put in place by itself and goes with Settings › Agents › Command line.</p></div></li>
+          <li><span class="dot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg></span><div><h3>A site's own data, not its markup</h3><p>The calls a page makes come back as JSON rows, its tables as CSV page after page, a hundred pages in one call. Cheaper and sturdier than reading what is drawn.</p></div></li>
+          <li><span class="dot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.4 8 8 9 4.6-1 8-4 8-9V6z"/><path d="m9 12 2 2 4-4"/></svg></span><div><h3>Asked site by site, and you can see it work</h3><p>Not now, read only, or read and act. Private tabs, passwords and card fields are never shown to it. Its pointer glides to what it clicks, and Stop is always there.</p></div></li>
         </ul>
       </div>
       <div class="agent-demo reveal" id="agentDemo" aria-label="An example of an agent at work, drawn here">
@@ -908,6 +921,8 @@ html.twin .stage-sec::before { opacity: 0; }
         <div class="hl"><h3>Private by build</h3><p>No telemetry, no account. Ads and trackers blocked by uBlock Origin Lite, tracking parameters cut from links.</p></div>
         <div class="hl"><h3>Chrome extensions</h3><p>From the Chrome Web Store, a folder or a Safari app. Bitwarden works, Touch ID included.</p></div>
         <div class="hl"><h3>Translate on this Mac</h3><p>The system's own translation, text by text in the page, and back with one press.</p></div>
+        <div class="hl"><h3>Updates without a restart</h3><p>A new version goes in while you read: pages keep playing and what you typed stays. Extensions from the Chrome Web Store are kept current the same way.</p></div>
+        <div class="hl"><h3>Sign-ins from Safari</h3><p>Import brings Safari's cookies into the profile you choose, so the sites you were signed in to still know you.</p></div>
         <div class="hl"><h3>For developers</h3><p>Develop and Debug menus as in Safari, any user agent or size, settings kept per site.</p></div>
       </div>
       <p class="hl-more reveal"><a href="https://github.com/mbahakeskin/Backlight/blob/main/FEATURES.md">Everything it does, one line each <span aria-hidden="true">↗</span></a></p>
@@ -917,56 +932,58 @@ html.twin .stage-sec::before { opacity: 0; }
   <section class="sec numbers" id="numbers" aria-labelledby="nh">
     <div class="wrap">
       <h2 id="nh" class="reveal">Measured on <span class="w">this</span> Mac.</h2>
-      <p class="lede reveal">A MacBook Air with the M3 chip on macOS 27, 1 November 2026. The method is below if you want to repeat it.</p>
+      <p class="lede reveal">A MacBook Air with the M3 chip on macOS 27.3. Every number here was measured on 19 December 2026, all browsers on the same day. The method is below if you want to repeat it.</p>
       <div class="bars">
         <div class="bar-block reveal" data-bars>
           <h3>What it takes on disk<small>The app as installed in /Applications. Safari is part of macOS and can't be removed.</small></h3>
           <div class="bar-list">
-            <div class="bar-row"><span class="name">Chrome</span><div class="bar-track" style="--w:100.0"><span class="bar-fill"></span><span class="bar-val in-bar">1,459 MB</span></div></div>
-            <div class="bar-row"><span class="name">Arc</span><div class="bar-track" style="--w:61.7"><span class="bar-fill"></span><span class="bar-val">900 MB</span></div></div>
-            <div class="bar-row"><span class="name">Orion</span><div class="bar-track" style="--w:37.9"><span class="bar-fill"></span><span class="bar-val">554 MB</span></div></div>
-            <div class="bar-row"><span class="name">Safari</span><div class="bar-track" style="--w:2.4"><span class="bar-fill"></span><span class="bar-val">35 MB</span></div></div>
-            <div class="bar-row"><span class="name">Search</span><div class="bar-track" style="--w:0.63"><span class="bar-fill"></span><span class="bar-val">9.2 MB</span></div></div>
-            <div class="bar-row me"><span class="name" data-name>Backlight</span><div class="bar-track" style="--w:0.31"><span class="bar-fill"></span><span class="bar-val">4.6 MB</span></div></div>
+            <div class="bar-row"><span class="name">Chrome</span><div class="bar-track" style="--w:100.0"><span class="bar-fill"></span><span class="bar-val in-bar">1,579 MB</span></div></div>
+            <div class="bar-row"><span class="name">Arc</span><div class="bar-track" style="--w:58.3"><span class="bar-fill"></span><span class="bar-val">920 MB</span></div></div>
+            <div class="bar-row"><span class="name">Safari</span><div class="bar-track" style="--w:2.3"><span class="bar-fill"></span><span class="bar-val">37 MB</span></div></div>
+            <div class="bar-row"><span class="name">Search</span><div class="bar-track" style="--w:1.22"><span class="bar-fill"></span><span class="bar-val">19 MB</span></div></div>
+            <div class="bar-row me"><span class="name" data-name>Backlight</span><div class="bar-track" style="--w:0.44"><span class="bar-fill"></span><span class="bar-val">6.9 MB</span></div></div>
           </div>
         </div>
         <div class="bar-block reveal" data-bars>
-          <h3>Memory with one empty window<small>The app and its helper processes, 25 seconds after it opens.</small></h3>
+          <h3>Memory with one empty window<small>The app and its helper processes, 40 seconds after it opens. uBlock Origin Lite keeps a helper of its own for the first half minute, then WebKit ends it.</small></h3>
           <div class="bar-list">
-            <div class="bar-row"><span class="name">Chrome</span><div class="bar-track" style="--w:100.0"><span class="bar-fill"></span><span class="bar-val in-bar">339 MB<small> &middot; 16 processes</small></span></div></div>
-            <div class="bar-row me"><span class="name">Backlight</span><div class="bar-track" style="--w:21.2"><span class="bar-fill"></span><span class="bar-val">72 MB<small> &middot; 6 processes</small></span></div></div>
+            <div class="bar-row"><span class="name">Chrome<small>no blocker</small></span><div class="bar-track" style="--w:100.0"><span class="bar-fill"></span><span class="bar-val in-bar">280 MB<small> &middot; 18 processes</small></span></div></div>
+            <div class="bar-row"><span class="name">Safari<small>no blocker</small></span><div class="bar-track" style="--w:68.7"><span class="bar-fill"></span><span class="bar-val">192 MB<small> &middot; 14 processes</small></span></div></div>
+            <div class="bar-row"><span class="name">Search<small>its short list</small></span><div class="bar-track" style="--w:61.8"><span class="bar-fill"></span><span class="bar-val">173 MB<small> &middot; 8 processes</small></span></div></div>
+            <div class="bar-row me"><span class="name">Backlight<small>uBlock Origin Lite</small></span><div class="bar-track" style="--w:16.7"><span class="bar-fill"></span><span class="bar-val">47 MB<small> &middot; 5 processes</small></span></div></div>
+            <div class="bar-row me"><span class="name">Backlight<small>no blocker</small></span><div class="bar-track" style="--w:10.6"><span class="bar-fill"></span><span class="bar-val">30 MB<small> &middot; 3 processes</small></span></div></div>
           </div>
         </div>
         <div class="bar-block reveal" data-bars>
-          <h3>Memory with five pages open<small>The same five pages, one shown, after a minute and a half. Chrome and Safari ran with no blocker, Search with its short built-in list, Backlight with uBlock Origin Lite's 110,000 rules (and with none in the row that says so). The unloaded row is the same pages after it unloaded the four you were not looking at, which it does after six hours or when memory runs short; here the timer was two minutes.</small></h3>
+          <h3>Memory with five pages open<small>The same five pages, opened one after the other three seconds apart, one shown, a minute after the last. Chrome and Safari ran with no blocker, Search with its short built-in list, Backlight with uBlock Origin Lite's 110,000 rules (and with none in the row that says so). The unloaded row is the same pages after it unloaded the four you were not looking at, which it does after six hours or when memory runs short; here the timer was two minutes.</small></h3>
           <div class="bar-list">
-            <div class="bar-row me"><span class="name">Backlight<small>uBlock Origin Lite</small></span><div class="bar-track" style="--w:100.0"><span class="bar-fill"></span><span class="bar-val in-bar">652 MB<small> &middot; 12 processes</small></span></div></div>
-            <div class="bar-row"><span class="name">Chrome<small>no blocker</small></span><div class="bar-track" style="--w:99.5"><span class="bar-fill"></span><span class="bar-val in-bar">648 MB<small> &middot; 16 processes</small></span></div></div>
-            <div class="bar-row"><span class="name">Search<small>its short list</small></span><div class="bar-track" style="--w:94.4"><span class="bar-fill"></span><span class="bar-val in-bar">615 MB<small> &middot; 10 processes</small></span></div></div>
-            <div class="bar-row me"><span class="name">Backlight<small>no blocker</small></span><div class="bar-track" style="--w:87.8"><span class="bar-fill"></span><span class="bar-val in-bar">572 MB<small> &middot; 11 processes</small></span></div></div>
-            <div class="bar-row"><span class="name">Safari<small>no blocker</small></span><div class="bar-track" style="--w:76.5"><span class="bar-fill"></span><span class="bar-val in-bar">498 MB<small> &middot; 20 processes</small></span></div></div>
-            <div class="bar-row me"><span class="name">Backlight, unloaded<small>uBlock Origin Lite</small></span><div class="bar-track" style="--w:25.2"><span class="bar-fill"></span><span class="bar-val">164 MB<small> &middot; 7 processes</small></span></div></div>
+            <div class="bar-row"><span class="name">Chrome<small>no blocker</small></span><div class="bar-track" style="--w:100.0"><span class="bar-fill"></span><span class="bar-val in-bar">717 MB<small> &middot; 18 processes</small></span></div></div>
+            <div class="bar-row"><span class="name">Search<small>its short list</small></span><div class="bar-track" style="--w:95.1"><span class="bar-fill"></span><span class="bar-val in-bar">682 MB<small> &middot; 15 processes</small></span></div></div>
+            <div class="bar-row"><span class="name">Safari<small>no blocker</small></span><div class="bar-track" style="--w:79.4"><span class="bar-fill"></span><span class="bar-val in-bar">570 MB<small> &middot; 20 processes</small></span></div></div>
+            <div class="bar-row me"><span class="name">Backlight<small>uBlock Origin Lite</small></span><div class="bar-track" style="--w:55.4"><span class="bar-fill"></span><span class="bar-val">397 MB<small> &middot; 10 processes</small></span></div></div>
+            <div class="bar-row me"><span class="name">Backlight<small>no blocker</small></span><div class="bar-track" style="--w:47.1"><span class="bar-fill"></span><span class="bar-val">338 MB<small> &middot; 10 processes</small></span></div></div>
+            <div class="bar-row me"><span class="name">Backlight, unloaded<small>uBlock Origin Lite</small></span><div class="bar-track" style="--w:15.3"><span class="bar-fill"></span><span class="bar-val">110 MB<small> &middot; 6 processes</small></span></div></div>
           </div>
         </div>
         <div class="bar-block reveal" data-bars>
-          <h3>Where that memory goes<small>The five pages as the browser holds them, split by what holds them. The pages are most of it in both. Backlight's own process is smaller than Chrome's, its page processes are larger.</small></h3>
+          <h3>Where that memory goes<small>The five pages as the browser holds them, split by what holds them. The pages are most of it in both. Backlight's own process is about half of Chrome's, and what it needs besides (graphics, network, helpers) is a small part of Chrome's.</small></h3>
           <div class="bar-list">
-            <div class="split-row"><span class="name">Backlight</span><div class="split"><span class="seg-p" style="--w:81.85" title="Pages, 514 MB"><i>Pages</i></span><span class="seg-s" style="--w:9.77" title="The browser itself, 61 MB"><i>The browser itself</i></span><span class="seg-r" style="--w:8.39" title="Graphics, network, helpers, 53 MB"><i>Graphics, network, helpers</i></span></div><span class="tot">628 MB</span></div>
-            <div class="split-row"><span class="name">Chrome</span><div class="split"><span class="seg-p" style="--w:61.58" title="Pages, 383 MB"><i>Pages</i></span><span class="seg-s" style="--w:17.36" title="The browser itself, 108 MB"><i>The browser itself</i></span><span class="seg-r" style="--w:21.06" title="Graphics, network, helpers, 131 MB"><i>Graphics, network, helpers</i></span></div><span class="tot">622 MB</span></div>
+            <div class="split-row"><span class="name">Backlight</span><div class="split"><span class="seg-p" style="--w:77.44" title="Pages, 308 MB"><i>Pages</i></span><span class="seg-s" style="--w:14.13" title="The browser itself, 56 MB"><i>The browser itself</i></span><span class="seg-r" style="--w:8.44" title="Graphics, network, helpers, 34 MB"><i>Graphics, network, helpers</i></span></div><span class="tot">397 MB</span></div>
+            <div class="split-row"><span class="name">Chrome</span><div class="split"><span class="seg-p" style="--w:48.08" title="Pages, 345 MB"><i>Pages</i></span><span class="seg-s" style="--w:14.85" title="The browser itself, 106 MB"><i>The browser itself</i></span><span class="seg-r" style="--w:37.07" title="Graphics, network, helpers, 266 MB"><i>Graphics, network, helpers</i></span></div><span class="tot">717 MB</span></div>
             <p class="legend"><span class="k-p"></span>Pages <span class="k-s"></span>The browser itself <span class="k-r"></span>Graphics, network, helpers</p>
           </div>
         </div>
         <div class="bar-block reveal" data-bars>
           <h3>A tab you cannot see<small>Percent of one core over 12 seconds, for a page that animates and runs a timer. WebKit already slows a hidden page; freezing removes most of the rest.</small></h3>
           <div class="bar-list" id="cpuBars">
-            <div class="bar-row"><span class="name">Shown</span><div class="bar-track" style="--w:100.0"><span class="bar-fill"></span><span class="bar-val in-bar">72.3%</span></div></div>
-            <div class="bar-row"><span class="name">Hidden</span><div class="bar-track" style="--w:3.5"><span class="bar-fill"></span><span class="bar-val">2.5%</span></div></div>
-            <div class="bar-row me"><span class="name">Hidden, frozen</span><div class="bar-track" style="--w:1.2"><span class="bar-fill"></span><span class="bar-val">0.9%</span></div></div>
+            <div class="bar-row"><span class="name">Shown</span><div class="bar-track" style="--w:100.0"><span class="bar-fill"></span><span class="bar-val in-bar">42.4%</span></div></div>
+            <div class="bar-row"><span class="name">Hidden</span><div class="bar-track" style="--w:3.0"><span class="bar-fill"></span><span class="bar-val">1.3%</span></div></div>
+            <div class="bar-row me"><span class="name">Hidden, frozen</span><div class="bar-track" style="--w:0.4"><span class="bar-fill"></span><span class="bar-val">0.0%</span></div></div>
           </div>
         </div>
       </div>
 
-      <p class="method reveal"><b>Method.</b> Sizes are <code>du -sk</code> of each app in /Applications. Memory is what macOS counts for each app and its helpers, with the same five pages open in every browser: two Wikipedia articles, MDN's page on CSS, a GitHub repository and Hacker News. Backlight ran from a fresh data folder with uBlock Origin Lite on (off in the row that says so), Chrome from a temporary profile with no extension, Safari and Search as they were. Two runs each, the mean shown. The first window is the median of six launches. Arc and Orion were not run, since they would have opened your own sessions.</p>
+      <p class="method reveal"><b>Method.</b> Sizes are what Finder shows for each app in /Applications (<code>du -sk</code>, in megabytes of a million bytes). Memory is what macOS counts for each app and the helpers it started. The empty window is measured 40 seconds after the app is opened. For five pages, the same ones in every browser (two Wikipedia articles, MDN's page on CSS, a GitHub repository and Hacker News) were opened one after the other, three seconds apart, and counted a minute after the last. Backlight ran from a fresh data folder with uBlock Origin Lite on (off in the row that says so); its rules had been compiled once before the empty-window runs, which the very first start does and which briefly takes several hundred megabytes. It puts a tab to sleep 15 seconds after you leave it, its default, and the row for unloaded tabs is the same pages after it unloaded the four not in view. Chrome ran from a temporary profile with no extension, Safari and Search as they were. Two runs each, the mean shown. The hidden tab is a page with a canvas animation and a timer every 50 ms, one core's share over 12 seconds, after 30 seconds out of sight (frozen) or with freezing turned off. Arc and Orion were not run, since they would have opened your own sessions.</p>
     </div>
   </section>
 
@@ -979,6 +996,8 @@ html.twin .stage-sec::before { opacity: 0; }
         <details><summary>Does it support passkeys?</summary><div class="a"><div><p>Not yet. Apple grants browsers that entitlement on request, tied to a paid Developer ID. Password managers that work as extensions, such as Bitwarden, do work.</p></div></div></details>
         <details><summary>What does it send, and to whom?</summary><div class="a"><div><p>Only the pages you open and a daily check for a newer version, which Settings turns off. What an agent reads, when you let it, goes to that agent.</p></div></div></details>
         <details><summary>Why does the download button start with an empty list?</summary><div class="a"><div><p>A button over every picture on every site gets in the way. You add the sites you want it on, in Settings.</p></div></div></details>
+        <details><summary>Does it update itself?</summary><div class="a"><div><p>Yes, from Backlight's menu or once a day, and since 1.0.6 without a restart: the new version is loaded beside the running one, which hands it the windows and the pages. Settings › General turns the daily check off. An update is checked against the checksum GitHub gives and against Apple's signature before it goes in.</p></div></div></details>
+        <details><summary>Can I install it from the Terminal?</summary><div class="a"><div><p>If you prefer to: curl -s https://api.github.com/repos/mbahakeskin/Backlight/releases/latest | grep -o 'https://[^"]*\.zip' | xargs curl -sL -o /tmp/Backlight.zip &amp;&amp; unzip -q -o /tmp/Backlight.zip -d /Applications. The disk image above does the same by dragging.</p></div></div></details>
         <details><summary>Why Backlight?</summary><div class="a"><div><p>A backlight is the light behind a screen. The page is lit, and the tabs and address stay out of the way until you reach for them. It was called BasicShell until 0.9.0.</p></div></div></details>
       </div>
     </div>
@@ -988,14 +1007,14 @@ html.twin .stage-sec::before { opacity: 0; }
     <div class="wrap">
       <h2 id="ch">Give the page <span class="w">all</span> of it.</h2>
       <div class="cta">
-        <a class="btn" href="https://github.com/mbahakeskin/Backlight/releases/download/v1.1.0/Backlight-1.1.0.dmg">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg>
-          <span>Download for Mac<small>Version 1.1.0 · 2.8 MB · macOS 27</small></span>
+        <a class="btn" href="https://github.com/mbahakeskin/Backlight/releases/download/v1.2.0/Backlight-1.2.0.dmg">
+          <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg></span>
+          <span class="txt"><b>Download for Mac</b><small>Version 1.2.0 · 3.0 MB · macOS 27</small></span>
         </a>
         <a class="btn-quiet" href="https://github.com/mbahakeskin/Backlight">Read the source <span aria-hidden="true">↗</span></a>
       </div>
       <footer class="foot">
-        <span><b data-name style="color:var(--ink)">Backlight</b> 1.1.0, MIT licence. Parts of its page script and colour engine are adapted from <a href="https://github.com/driceroland/Search">Search</a> by Office Commun, also MIT.</span>
+        <span><b data-name style="color:var(--ink)">Backlight</b> 1.2.0, MIT licence. Parts of its page script and colour engine are adapted from <a href="https://github.com/driceroland/Search">Search</a> by Office Commun, also MIT.</span>
         <span class="foot-links"><a href="https://github.com/mbahakeskin/Backlight">GitHub</a><a href="https://github.com/mbahakeskin/Backlight/releases">Releases</a><a href="https://github.com/mbahakeskin/Backlight/blob/main/LICENSE">Licence</a><a href="#top">Back to top</a></span>
       </footer>
     </div>

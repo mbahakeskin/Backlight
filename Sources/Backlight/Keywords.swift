@@ -129,9 +129,17 @@ enum Loose {
     }
 
     static func score(_ query: String, _ text: String) -> Int? {
-        let words = fold(query).split(separator: " ").map(Array.init)
+        score(words: words(query), in: Array(fold(text)))
+    }
+
+    /// What is typed, folded and split once: a list of things to look through (the menu's 250 commands) is scored
+    /// against it without folding it again for each, and with each one's text folded once, when it is made.
+    static func words(_ query: String) -> [[Character]] {
+        fold(query).split(separator: " ").map(Array.init)
+    }
+
+    static func score(words: [[Character]], in haystack: [Character]) -> Int? {
         guard !words.isEmpty else { return 0 }
-        let haystack = Array(fold(text))
         var total = 0
         for word in words {
             guard let one = score(word: word, in: haystack) else { return nil }
@@ -227,12 +235,14 @@ extension NSColor {
 enum Dropper {
     private static var sampler: NSColorSampler?
 
-    static func pick(_ done: @escaping (NSColor) -> Void) {
+    static func pick(_ done: @escaping @MainActor @Sendable (NSColor) -> Void) {
         let made = NSColorSampler()
         sampler = made
         made.show { colour in
-            sampler = nil
-            if let colour { done(colour) }
+            MainActor.assumeIsolated {
+                sampler = nil
+                if let colour { done(colour) }
+            }
         }
     }
 }

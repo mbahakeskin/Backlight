@@ -41,7 +41,6 @@ nonisolated enum Trail {
         try? manager.removeItem(at: previous)
         try? manager.moveItem(at: file, to: previous)
         started = Date()
-        let defaults = UserDefaults.standard
         let info = Running.info
         let head: [String: Any] = [
             "pid": Int(getpid()),

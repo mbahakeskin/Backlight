@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import Synchronization
 import WebKit
 
 // How the agent's tools know that what a click or a key started is over (see Call.effectsOver).
@@ -391,15 +392,15 @@ final class InspectorWatch: NSObject, WKScriptMessageHandler {
 
     private struct TimedOut: Error {}
 
-    private nonisolated final class Once: @unchecked Sendable {
-        private let lock = NSLock()
-        private var done = false
+    private nonisolated final class Once: Sendable {
+        private let done = Mutex(false)
         /// True the first time.
         func first() -> Bool {
-            lock.lock(); defer { lock.unlock() }
-            if done { return false }
-            done = true
-            return true
+            done.withLock { done in
+                if done { return false }
+                done = true
+                return true
+            }
         }
     }
 
@@ -408,6 +409,11 @@ final class InspectorWatch: NSObject, WKScriptMessageHandler {
     private static func within<T: Sendable>(_ seconds: Double, _ work: @escaping @MainActor @Sendable () async throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, any Error>) in
             let once = Once()
+            // The time limit, ended as soon as the answer is in (it used to sleep out the whole time).
+            let limit = Task {
+                try? await Task.sleep(for: .seconds(seconds))
+                if once.first() { continuation.resume(throwing: TimedOut()) }
+            }
             Task { @MainActor in
                 do {
                     let value = try await work()
@@ -415,10 +421,7 @@ final class InspectorWatch: NSObject, WKScriptMessageHandler {
                 } catch {
                     if once.first() { continuation.resume(throwing: error) }
                 }
-            }
-            Task {
-                try? await Task.sleep(for: .seconds(seconds))
-                if once.first() { continuation.resume(throwing: TimedOut()) }
+                limit.cancel()
             }
         }
     }
@@ -428,6 +431,10 @@ final class InspectorWatch: NSObject, WKScriptMessageHandler {
         guard let watch = watches[tab.id], watch.limits.isOn else { return }
         Task { _ = await watch.limit(Limits()) }
     }
+
+    /// The tab's page is let go: its inspector's connection (and the process WebKit started for it, ~130 MB) with it, not
+    /// left to a lease that a tab with a limit on never gives up.
+    static func end(_ tab: Tab) { watches[tab.id]?.detach() }
 
     /// The agent is gone: no limit stays on any tab.
     static func liftAll() {

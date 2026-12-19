@@ -3,6 +3,7 @@ import CommonCrypto
 import SQLite3
 import Observation
 import SwiftUI
+import UniformTypeIdentifiers
 
 // Bookmarks, history and a file of passwords from the browsers already on this
 // Mac: Chrome and the ones built on it (Brave, Edge, Arc, Vivaldi, Opera,

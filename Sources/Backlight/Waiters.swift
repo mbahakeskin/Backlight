@@ -9,12 +9,22 @@ final class Waiters {
 
     func wait(atMost seconds: Double) async {
         let id = UUID()
-        await withCheckedContinuation { continuation in
-            parked[id] = continuation
-            DispatchQueue.main.asyncAfter(deadline: .now() + max(0, seconds)) { [weak self] in
-                MainActor.assumeIsolated { self?.parked.removeValue(forKey: id)?.resume() }
-            }
+        // The watchdog goes when the wait does: one left standing for every call an agent makes would hold, for as long
+        // as `atMost`, what it captured. A task cancelled ends its wait at once, too.
+        nonisolated(unsafe) let watchdog = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.parked.removeValue(forKey: id)?.resume() }
         }
+        await withTaskCancellationHandler(operation: { @MainActor in
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled { continuation.resume(); return }
+                parked[id] = continuation
+                DispatchQueue.main.asyncAfter(deadline: .now() + max(0, seconds), execute: watchdog)
+            }
+            watchdog.cancel()
+        }, onCancel: {
+            watchdog.cancel()
+            DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.parked.removeValue(forKey: id)?.resume() } }
+        })
     }
 
     /// Everything waiting goes on.
@@ -23,4 +33,13 @@ final class Waiters {
         parked = [:]
         for continuation in all.values { continuation.resume() }
     }
+}
+
+/// Tasks started for one call, cancelled together when the call is over (a wait on an event that never came would
+/// otherwise sit parked, and hold the tab and window it names, until its time ran out).
+@MainActor
+final class TaskBag {
+    private var tasks: [Task<Void, Never>] = []
+    func add(_ task: Task<Void, Never>) { tasks.append(task) }
+    func cancelAll() { for task in tasks { task.cancel() }; tasks = [] }
 }

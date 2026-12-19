@@ -99,8 +99,10 @@ Website: https://mbahakeskin.github.io/Backlight/ (built from `site/`, served fr
   launch; the first launch without it asks whether to get it, and with a
   yes it is added as soon as it is there (Settings › Privacy turns that off). Its button in the
   top bar turns it off for a site; removed, it stays removed.
-- Tabs off screen are frozen: no script, no timers, nothing lost. Right away
-  by default; Settings › Tabs can wait 30 seconds up to an hour first. After six
+- Tabs off screen are frozen: no script, no timers, nothing lost. After 15
+  seconds by default (frozen at once, a page keeps the graphics it drew for the
+  screen, about 40 MB a page); Settings › Tabs can freeze right away or wait up
+  to an hour. After six
   hours off screen, or when memory runs short, a tab is unloaded and comes
   back where it was. Tabs holding unsent typing, sound or a call are left
   alone, and a site can be kept awake (the sun in the top bar).
@@ -135,6 +137,12 @@ Website: https://mbahakeskin.github.io/Backlight/ (built from `site/`, served fr
 - An address typed as http is tried over https first, falling back to http
   when the site has none; tracking parameters (`fbclid`, `gclid` and the
   like) come off the links you follow, from the list macOS keeps for Safari.
+- Every request carries Global Privacy Control (`Sec-GPC: 1`, and
+  `navigator.globalPrivacyControl`): a signal that tells a site not to sell or
+  share your data. Settings › Privacy turns it off, from the next page on.
+- A tab put to sleep keeps its session storage (every origin, frames included)
+  and gets it back when it wakes; the copy lives in memory only and is not made
+  for private tabs.
 - Notifications from the sites you allow (WhatsApp, Gmail, Discord…) go to
   Notification Center; a click brings their tab forward. Each site asks once
   and is remembered (never for a private tab); Settings › Privacy takes it
@@ -435,7 +443,7 @@ in November 2026):
 
 Anthropic's own extension, Claude in Chrome, drives pages through Chrome's
 debugger, which WebKit's extensions don't have. Backlight offers the same
-things itself, as 50 tools over the Model Context Protocol, with no key and no
+things itself, as over 50 tools over the Model Context Protocol, with no key and no
 account of its own: whichever agent you already use calls them (Claude Code,
 the Claude app, Antigravity, or any other MCP client). Why you might want that
 rather than Claude's own browser, Claude in Chrome or ChatGPT's extension is
@@ -468,8 +476,9 @@ The agent is handed a short list: each tool's name, a line and its
 parameters, so that the list stays small as the tools grow.
 The whole description of any tool, what each parameter means and the limits,
 is one call away: `help` (with `tool`; without, the list). Settings › Agents ›
-Connect also writes a skill for Claude Code (`~/.claude/skills/backlight`)
-on how to work in Backlight without wasting turns.
+Connect also writes a skill on how to work in Backlight without wasting turns,
+to every agent that has Backlight: Claude Code (`~/.claude/skills/backlight`),
+Codex and the ChatGPT app (`~/.agents/skills`), Antigravity.
 
 The tools:
 
@@ -613,9 +622,15 @@ The tools:
   gives, repeated as the tab's own session: its JSON as a shape and sample,
   or, with `path` and `fields`, just the values, one row each
   (`data.items[*]`, `[name, price.value]`). A site's own data instead of
-  scraping its page; only GET is repeated, only the page's own site or what
-  the page itself called, and a path that names a token or password is
-  refused. `read_page` with `since_last` says only what changed since the last
+  scraping its page; only the page's own site or what the page itself called
+  is repeated, and a path that names a token or password is refused. A GET is
+  repeated at once; a POST, PUT, PATCH or DELETE (a GraphQL query is a POST
+  too, and one that only reads needs no asking) is repeated as the page sent
+  it, its headers and body kept inside the page so the agent never sees a
+  token, once the person says yes for that site (Allow Once, or Always on This
+  Site; Settings › Agents › Ask me before it presses › Sending a request
+  again turns the asking off, and the sites said yes to are listed under
+  Always allowed, each with Ask Again). `body` sends another in its place. `read_page` with `since_last` says only what changed since the last
   `read_page` of that page. `batch` actions may be `optional` (go on if they
   fail) or `repeat` (until they fail: click Load more until it is gone).
 - Reading less: `tabs` takes `from_tab`/`to_tab`, `yours`, `query` and
@@ -630,6 +645,20 @@ The tools:
   (tried: its model took half a minute to load the first time) unnecessary;
   `read_pages` takes `main` and `structured` too. `evaluate` takes `timeout`
   (20 seconds, 120 at most). `open` and `navigate` list the first 15 controls.
+- `table` (the page's tables as JSON rows, csv, tsv or markdown; merged cells
+  spread, header rows named) and `codegen` (what was done in a connection as
+  a shell script, with `--dry-run` skipping what changes something, or as
+  json steps). `wait` can wait for a change of the page (`until_change`), and
+  a click says what new text appeared after it. Shadow DOM is read and
+  searched. Very large pages are cut by a time budget with a note, instead of
+  hanging a read or a find.
+- The same tools from a terminal: Backlight writes `~/.local/bin/backlight`
+  (a small script that runs the app's own program), and adds that folder to
+  the PATH in `~/.zprofile` or `~/.bash_profile` only if no shell file has it.
+  `backlight --call click label=Order`, `backlight --mcp`. Exit codes: 0 done,
+  1 the tool said no, 2 badly worded, 3 Backlight not reachable, 4 plain no.
+  Looked after at launch and when an update goes in; Settings › Agents ›
+  Command line turns it off and takes the script and the line away.
 - `upload` (you are asked each time, with the files named), `dialog` (a
   page's alert, confirm or prompt, which Claude in Chrome can't get past), `wait`,
   `save_page` (PDF or web archive, into Downloads), `record` (a GIF of the

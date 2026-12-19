@@ -46,7 +46,7 @@ final class TabDragModel {
     @ObservationIgnored private var shown = Set<UUID>()
     @ObservationIgnored private var target: (id: UUID, zone: DropZone, kind: Kind)?
 
-    static let space = "sidebarDrag"
+    nonisolated static let space = "sidebarDrag"
 
     /// What the pointer is over: a square (both ways), or a row or header by height.
     private func find(_ point: CGPoint, excluding id: UUID, order: [UUID: Int], from group: TabGroup?) -> (id: UUID, zone: DropZone, kind: Kind)? {

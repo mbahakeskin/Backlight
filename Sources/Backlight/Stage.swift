@@ -11,14 +11,14 @@ import WebKit
 // The window lays it out (BrowserWindow.layout); Viewport.swift is how the
 // Develop menu and the agent get here.
 
-@MainActor
-final class Stage: ObservableObject {
+@MainActor @Observable
+final class Stage {
     /// The size the page is told it has; `nil` while the page fills the window.
-    @Published var size: CGSize?
+    var size: CGSize?
     /// How much smaller than that it is drawn, to fit.
-    @Published var scale: CGFloat = 1
+    var scale: CGFloat = 1
     /// Where it stands on the ground (the top left is the origin).
-    @Published var device: CGRect = .zero
+    var device: CGRect = .zero
 
     static let radius: CGFloat = 18
     /// The window's own gray, the one a page that hasn't drawn yet shows.
@@ -189,15 +189,17 @@ struct Backlit: View {
 
 /// The ground, the frame's edge, and the controls.
 /// Where a drag of the frame's edge began.
-final class StageDrag: ObservableObject {
+final class StageDrag {
     var start: CGSize?
     var scale: CGFloat = 1
 }
 
 struct StageView: View {
-    @ObservedObject var stage: Stage
+    let stage: Stage
     unowned let window: BrowserWindow
-    @StateObject private var drag = StageDrag()
+    // `@State` stored by hand (its macro plugin ships only with Xcode, see OmniboxView).
+    private var _drag = State(initialValue: StageDrag())
+    private var drag: StageDrag { _drag.wrappedValue }
 
     /// A grip on the frame's edge: dragged, it sets the size the page is told,
     /// the frame following the pointer (`dx`, `dy` say which way it grows).
@@ -255,7 +257,7 @@ struct StageView: View {
 }
 
 struct StageStrip: View {
-    @ObservedObject var stage: Stage
+    let stage: Stage
     unowned let window: BrowserWindow
     // `@State` is a macro whose plugin ships only with Xcode: stored by hand.
     private var _width = State(initialValue: "")

@@ -145,7 +145,7 @@ extension Tab {
 @MainActor
 enum Calls {
     private static var tabs = Set<ObjectIdentifier>()
-    private static var activity: NSObjectProtocol?
+    private static var activity: (any NSObjectProtocol)?
 
     static func changed(_ tab: Tab, _ web: WKWebView) {
         Debug.log("call", "camera \(web.cameraCaptureState.rawValue), microphone \(web.microphoneCaptureState.rawValue) in \(tab.title)")

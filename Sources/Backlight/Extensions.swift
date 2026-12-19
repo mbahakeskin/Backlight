@@ -423,6 +423,11 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
         for error in found.errors { Debug.log("extension", "\(found.displayName ?? id) manifest: \(error.localizedDescription)") }
         listen(to: context)
         for window in Windows.all { context.didOpenWindow(window.stand) }
+        // WebKit compiles an extension's rules in this process: a few hundred MB for a moment (uBlock's 110,000), after which
+        // malloc keeps what it freed. Once it has had time to finish (and again for a slow Mac), the empty pages are given back.
+        for seconds in [15.0, 60.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { Trim.now(because: "an extension loaded") }
+        }
     }
 
     private func listen(to context: WKWebExtensionContext) {
@@ -621,6 +626,7 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
     /// can keep a broken or an outgoing one; WebKit's private
     /// `_terminateServiceWorkers` ends it (and any other running service
     /// worker, which starts again when next needed).
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "the pool is only where WebKit answers its private selector; it has no public replacement")
     func terminateServiceWorkers(of context: WKWebExtensionContext) {
         let terminate = NSSelectorFromString("_terminateServiceWorkers")
         if let pool = context.webViewConfiguration?.processPool, pool.responds(to: terminate) { pool.perform(terminate) }
@@ -859,11 +865,22 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
     static func patch(_ folder: URL) throws {
         let files = FileManager.default
         guard let walker = files.enumerator(at: folder, includingPropertiesForKeys: [.isSymbolicLinkKey, .isRegularFileKey]) else { return }
+        // The shim as bytes, once: a file that begins with exactly this, and with no older copy behind it, is as it should be,
+        // and is known from its first 18 KB. Each file was read whole to find that out (6 MB in 343 files for uBlock, 19 MB
+        // for a password manager) every time an extension loaded, on the main thread.
+        let current = fixes
+        let shim = Array(current.utf8)
+        let probe = shim.count + 40
         for case let file as URL in walker where ["js", "mjs"].contains(file.pathExtension.lowercased()) {
             let values = try? file.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey])
-            guard values?.isRegularFile == true, values?.isSymbolicLink != true,
-                  let text = try? String(contentsOf: file, encoding: .utf8)
-            else { continue }
+            guard values?.isRegularFile == true, values?.isSymbolicLink != true else { continue }
+            if let handle = try? FileHandle(forReadingFrom: file) {
+                let head = try? handle.read(upToCount: probe)
+                try? handle.close()
+                if let head, head.count >= shim.count, head.prefix(shim.count).elementsEqual(shim),
+                   !markerStarts.contains(where: { head.dropFirst(shim.count).starts(with: Array($0.utf8)) }) { continue }
+            }
+            guard let text = try? String(contentsOf: file, encoding: .utf8) else { continue }
             var body = Substring(text)
             var copies = 0
             while markerStarts.contains(where: body.hasPrefix), let end = body.firstIndex(of: "\n") {
@@ -872,7 +889,7 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
             }
             // This version, once, and nothing older behind it: as it should be.
             if copies == 1, text.hasPrefix(marker) { continue }
-            try (fixes + body).write(to: file, atomically: true, encoding: .utf8)
+            try (current + body).write(to: file, atomically: true, encoding: .utf8)
         }
     }
 

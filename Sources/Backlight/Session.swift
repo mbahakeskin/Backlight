@@ -188,6 +188,7 @@ enum Session {
         }
         History.shared.flushAll()
         for tab in showing {
+            if let web = tab.webView { tab.keepSessionStorage(of: web) }
             tab.webView?.evaluateJavaScript(Keepsake.collect, in: nil, in: .defaultClient) { result in
                 MainActor.assumeIsolated {
                     if case .success(let value) = result, let state = value as? [String: Any] { tab.noteKeepsake(state) }

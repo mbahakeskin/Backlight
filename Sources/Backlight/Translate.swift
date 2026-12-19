@@ -149,7 +149,7 @@ enum Translate {
 
     /// The language to translate into: the Mac's first.
     private static var target: Locale.Language {
-        Locale.preferredLanguages.first.map { Locale.Language(identifier: $0) } ?? Locale.current.language ?? Locale.Language(identifier: "en")
+        Locale.preferredLanguages.first.map { Locale.Language(identifier: $0) } ?? Locale.current.language
     }
 
     /// Translates the page, or puts its own text back.
@@ -238,8 +238,8 @@ enum Translate {
                     _ = try? await web.callAsyncJavaScript(restore, arguments: [:], in: nil, contentWorld: world)
                     return tell("\(name(of: source)) to \(name(of: goal)) isn't something the system can translate.", window)
                 }
-                nonisolated(unsafe) let page = web
-                nonisolated(unsafe) let held = tab
+                let page = web
+                let held = tab
                 // Pieces come from the page as it is scrolled; the first piece is already out.
                 let pending = Pending(indices: (first["indices"] as? [Int]) ?? [], texts: texts)
                 let more: @Sendable () async throws -> ([Int], [String])? = {

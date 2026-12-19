@@ -40,6 +40,7 @@ enum Garbage {
         timer?.tolerance = 30
     }
 
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "the pool is only where WebKit answers its private selector; it has no public replacement")
     private static func consider() {
         guard Date().timeIntervalSince(last) >= every, commits != seen else { return }
         let quiet = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
@@ -150,6 +151,8 @@ enum MemoryCeiling {
         queue.async {
             var over: [pid_t: UInt64] = [:]
             var made: [pid_t: String] = [:]
+            // What was said of a process that has ended is dropped: macOS gives its number to a later one.
+            described = described.filter { pids.contains($0.key) }
             for pid in Set(pids) {
                 var usage = rusage_info_v4()
                 let result = withUnsafeMutablePointer(to: &usage) {
@@ -191,7 +194,7 @@ enum MemoryCeiling {
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
         guard (try? process.run()) != nil else { return "" }
-        nonisolated(unsafe) let running = process
+        let running = process
         DispatchQueue.global().asyncAfter(deadline: .now() + 6) { if running.isRunning { running.terminate() } }
         let said = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile().prefix(12_000), as: UTF8.self)
         described[pid] = said
@@ -228,7 +231,7 @@ enum MemoryCeiling {
 /// main thread for a moment twice a second, and only while Backlight is the app in front, where a stall is felt.
 nonisolated enum Watchdog {
     private static let queue = DispatchQueue(label: "backlight.watchdog", qos: .utility)
-    nonisolated(unsafe) private static var timer: DispatchSourceTimer?
+    nonisolated(unsafe) private static var timer: (any DispatchSourceTimer)?
     nonisolated(unsafe) private static var asked: Date?
     nonisolated(unsafe) private static var stalledSince: Date?
     private static let file = Store.folder.appendingPathComponent("stalls.log")
@@ -245,7 +248,7 @@ nonisolated enum Watchdog {
     }
 
     private static func run(_ on: Bool) {
-        timer?.cancel()
+        if let old = timer { old.cancel(); Hooks.release(old) }
         timer = nil
         asked = nil
         stalledSince = nil

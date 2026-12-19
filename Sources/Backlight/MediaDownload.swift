@@ -91,46 +91,44 @@ final class MediaDownload: NSObject, WKScriptMessageHandler {
 
     // MARK: - saving
 
-    nonisolated func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let said = message.body as? [String: Any] else { return }
-        MainActor.assumeIsolated {
-            guard let web = message.webView, covers(web.url),
-                  let tab = Windows.all.lazy.compactMap({ $0.shell.allTabs.first { $0.webView === web } }).first
-            else { return }
-            let window = tab.host as? BrowserWindow
-            if said["stream"] as? Bool == true {
-                Debug.log("media", "pressed on a streamed video (\(web.url?.host() ?? "?")), runs \((said["duration"] as? NSNumber)?.doubleValue ?? 0) s, \((said["w"] as? NSNumber)?.intValue ?? 0)x\((said["h"] as? NSNumber)?.intValue ?? 0); the page has loaded \(tab.sniffer?.seen.count ?? -1) video-like things")
-                // Sent in pieces: what the page has been loading says where they are.
-                if let candidates = tab.sniffer?.candidates() {
-                    let hint = MediaSniffer.Hint(duration: (said["duration"] as? NSNumber)?.doubleValue,
-                                                 width: (said["w"] as? NSNumber)?.intValue ?? 0, height: (said["h"] as? NSNumber)?.intValue ?? 0)
-                    StreamSaver.save(.match(candidates, hint), from: tab, in: window)
-                } else {
-                    window?.say("Play the video for a moment, then press the button again")
-                }
-                return
+        guard let web = message.webView, covers(web.url),
+              let tab = Windows.all.lazy.compactMap({ $0.shell.allTabs.first { $0.webView === web } }).first
+        else { return }
+        let window = tab.host as? BrowserWindow
+        if said["stream"] as? Bool == true {
+            Debug.log("media", "pressed on a streamed video (\(web.url?.host() ?? "?")), runs \((said["duration"] as? NSNumber)?.doubleValue ?? 0) s, \((said["w"] as? NSNumber)?.intValue ?? 0)x\((said["h"] as? NSNumber)?.intValue ?? 0); the page has loaded \(tab.sniffer?.seen.count ?? -1) video-like things")
+            // Sent in pieces: what the page has been loading says where they are.
+            if let candidates = tab.sniffer?.candidates() {
+                let hint = MediaSniffer.Hint(duration: (said["duration"] as? NSNumber)?.doubleValue,
+                                             width: (said["w"] as? NSNumber)?.intValue ?? 0, height: (said["h"] as? NSNumber)?.intValue ?? 0)
+                StreamSaver.save(.match(candidates, hint), from: tab, in: window)
+            } else {
+                window?.say("Play the video for a moment, then press the button again")
             }
-            guard let text = said["url"] as? String, let url = URL(string: text),
-                  ["http", "https"].contains(url.scheme?.lowercased() ?? "")
-            else {
-                window?.say("Nothing to save here")
-                return
-            }
-            let framePage = (said["page"] as? String).flatMap(URL.init(string:)) ?? web.url
-            // A video whose address is a playlist (WebKit plays those itself,
-            // whatever the address ends in) is saved piece by piece, not as that text.
-            if said["video"] as? Bool == true {
-                Task { @MainActor in
-                    if await StreamSaver.isPlaylist(url, page: framePage, in: tab) {
-                        StreamSaver.save(.playlist(url, referer: framePage), from: tab, in: window)
-                    } else {
-                        self.download(url, page: framePage, in: web, window: window)
-                    }
-                }
-                return
-            }
-            download(url, page: framePage, in: web, window: window)
+            return
         }
+        guard let text = said["url"] as? String, let url = URL(string: text),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+        else {
+            window?.say("Nothing to save here")
+            return
+        }
+        let framePage = (said["page"] as? String).flatMap(URL.init(string:)) ?? web.url
+        // A video whose address is a playlist (WebKit plays those itself,
+        // whatever the address ends in) is saved piece by piece, not as that text.
+        if said["video"] as? Bool == true {
+            Task { @MainActor in
+                if await StreamSaver.isPlaylist(url, page: framePage, in: tab) {
+                    StreamSaver.save(.playlist(url, referer: framePage), from: tab, in: window)
+                } else {
+                    self.download(url, page: framePage, in: web, window: window)
+                }
+            }
+            return
+        }
+        download(url, page: framePage, in: web, window: window)
     }
 
     /// A file as it is, through the Downloads panel, on the page's own
@@ -281,5 +279,6 @@ extension WKUserContentController {
     func removeUserScripts(in world: WKContentWorld) {
         guard responds(to: Self.removeWorld) else { return }
         _ = perform(Self.removeWorld, with: world)
+        forgetRemovedOwn()
     }
 }

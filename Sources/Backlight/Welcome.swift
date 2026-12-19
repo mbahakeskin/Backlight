@@ -127,11 +127,11 @@ struct BacklightGround: View {
         .allowsHitTesting(true)
     }
 
+
     private func layer(_ pattern: WelcomePattern, _ part: WelcomePart, _ canvas: CGSize, lit: Bool, _ size: CGSize) -> some View {
-        Image(nsImage: Self.image(pattern, part, canvas: canvas, lit: lit, dark: dark))
-            .frame(width: canvas.width, height: canvas.height)
-            .frame(width: size.width, height: size.height, alignment: .center)
-            .clipped()
+        PatternLayers(pattern: pattern, part: part, canvas: canvas, lit: lit, dark: dark)
+            .frame(width: size.width, height: size.height)
+            .allowsHitTesting(false)
     }
 
     private func unit(_ point: CGPoint, in size: CGSize) -> UnitPoint {
@@ -143,27 +143,8 @@ struct BacklightGround: View {
         CGSize(width: max(160, (size.width / 160).rounded(.up) * 160), height: max(160, (size.height / 160).rounded(.up) * 160))
     }
 
-    @MainActor private static var images: [String: NSImage] = [:]
-    /// Each a window's worth of pixels (13 MB at 1280×820): a retired core lets them go (Handover).
-    @MainActor static func forget() { images = [:] }
-    @MainActor static func image(_ pattern: WelcomePattern, _ part: WelcomePart, canvas: CGSize, lit: Bool, dark: Bool) -> NSImage {
-        let key = "\(pattern.rawValue) \(part.rawValue) \(Int(canvas.width))x\(Int(canvas.height)) \(lit) \(dark)"
-        if let made = images[key] { return made }
-        if images.count > 24 { images.removeAll() }
-        let scale: CGFloat = 2
-        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(canvas.width * scale), pixelsHigh: Int(canvas.height * scale),
-                                   bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                                   colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-        rep.size = canvas
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-        draw(pattern, part, in: canvas, lit: lit, dark: dark)
-        NSGraphicsContext.restoreGraphicsState()
-        let image = NSImage(size: canvas)
-        image.addRepresentation(rep)
-        images[key] = image
-        return image
-    }
+    /// The pattern is vector (shape layers the window server draws): nothing of it is held as pixels. Kept for Handover.
+    @MainActor static func forget() {}
 
     /// The colour lines are drawn in: faint grey, or the light's own.
     static func ink(_ pattern: WelcomePattern, lit: Bool, dark: Bool) -> NSColor {
@@ -172,20 +153,14 @@ struct BacklightGround: View {
         return dark ? NSColor(red: 1, green: 0.82, blue: 0.45, alpha: 1) : NSColor(red: 0.85, green: 0.55, blue: 0.05, alpha: 1)
     }
 
-    /// Draws the pattern (y up, as AppKit draws) in its ink, faded here.
-    static func draw(_ pattern: WelcomePattern, _ part: WelcomePart, in size: CGSize, lit: Bool, dark: Bool) {
+    /// What the pattern is made of for a canvas of this size (y up), in its ink, faded here. Shapes, not pixels: a window's
+    /// worth of pixels for each of three layers was over 100 MB of an empty window.
+    static func pieces(_ pattern: WelcomePattern, _ part: WelcomePart, in size: CGSize, lit: Bool, dark: Bool) -> [PatternPiece] {
         let ink = ink(pattern, lit: lit, dark: dark)
         let w = size.width, h = size.height
-        func stroke(_ path: NSBezierPath, width: CGFloat, alpha: CGFloat) {
-            ink.withAlphaComponent(alpha).setStroke()
-            path.lineWidth = width
-            path.lineCapStyle = .round
-            path.lineJoinStyle = .round
-            path.stroke()
-        }
-        func fill(_ path: NSBezierPath, alpha: CGFloat) {
-            ink.withAlphaComponent(alpha).setFill()
-            path.fill()
+        var out: [PatternPiece] = []
+        func stroke(_ path: NSBezierPath, width: CGFloat, alpha: CGFloat, clip: PatternPiece.Clip? = nil) {
+            out.append(.stroke(path.cgPath, width: width, color: ink.withAlphaComponent(alpha).cgColor, clip: clip))
         }
         let thin: (CGFloat, CGFloat) = lit ? (1.3, 1) : (0.9, dark ? 0.075 : 0.12)
         switch pattern {
@@ -210,68 +185,76 @@ struct BacklightGround: View {
             stroke(path, width: 10, alpha: lit ? 0.22 : 0.03)
         case .mountains, .layers:
             let ground = { (x: CGFloat) in ridge(x, w: w, h: h, layer: 0) }
-            if pattern == .layers, !dark, !lit, part == .all {
-                // Behind the ranges in light mode, the sky warms toward the horizon, as at sunset in haze.
-                NSGradient(colors: [NSColor(red: 1, green: 0.70, blue: 0.48, alpha: 0.24), NSColor(red: 1, green: 0.84, blue: 0.70, alpha: 0.10),
-                                    NSColor(red: 1, green: 0.90, blue: 0.80, alpha: 0)])?
-                    .draw(in: CGRect(x: 0, y: h * 0.30, width: w, height: h * 0.60), angle: 90)
-            }
+            // The land under the highest outline of any range: what the sky's lines and glow are cut by, so that a line ends exactly
+            // where a mountain begins.
+            let outline = { (x: CGFloat) in pattern == .layers ? (0..<5).map { ridge(x, w: w, h: h, layer: $0) }.max()! : ground(x) }
+            let land = NSBezierPath()
+            land.move(to: CGPoint(x: -8, y: -8))
+            row(land, w, start: false, outline)
+            land.line(to: CGPoint(x: w + 8, y: -8))
+            land.close()
+            let cut = PatternPiece.Clip.outside(land.cgPath)
             if part != .land {
-                // The sky is a layer of its own, lines across the whole canvas; then the mountains are put over it: the land under
-                // the highest outline of any range is cleared from the layer, so that a line ends exactly where a mountain begins
-                // (it ran on through the nearer ranges, whose peaks stand higher than the far one's valleys, and stopped short of the
-                // ridge by a few points).
+                if pattern == .layers, !dark, !lit, part == .all {
+                    // Behind the ranges in light mode, the sky warms toward the horizon, as at sunset in haze.
+                    out.append(.glow(CGRect(x: 0, y: h * 0.30, width: w, height: h * 0.60),
+                                     colors: [NSColor(red: 1, green: 0.70, blue: 0.48, alpha: 0.24).cgColor, NSColor(red: 1, green: 0.84, blue: 0.70, alpha: 0.10).cgColor,
+                                              NSColor(red: 1, green: 0.90, blue: 0.80, alpha: 0).cgColor], clip: cut))
+                }
                 let sky = NSBezierPath()
                 var y0 = h * 0.30
                 while y0 < h + 20 { let base = y0; row(sky, w) { base + 3 * sin($0 / 380 * 2 * .pi + base / 50) }; y0 += 19 }
-                stroke(sky, width: thin.0, alpha: thin.1 * 0.8)
-                let outline = { (x: CGFloat) in pattern == .layers ? (0..<5).map { ridge(x, w: w, h: h, layer: $0) }.max()! : ground(x) }
-                let land = NSBezierPath()
-                land.move(to: CGPoint(x: -8, y: -8))
-                row(land, w, start: false, outline)
-                land.line(to: CGPoint(x: w + 8, y: -8))
-                land.close()
-                NSGraphicsContext.current?.compositingOperation = .clear
-                NSColor.black.setFill()
-                land.fill()
-                NSGraphicsContext.current?.compositingOperation = .sourceOver
+                stroke(sky, width: thin.0, alpha: thin.1 * 0.8, clip: cut)
             }
             if part != .sky {
                 if pattern == .mountains {
                     // Ridge lines under the top one, each a little flatter, as contours of the slopes.
-                    let land = NSBezierPath()
+                    let lines = NSBezierPath()
                     let base = h * 0.40
                     var i = 0
                     while CGFloat(i) * 11 < base + 40 {
                         let step = CGFloat(i) * 11, flatten = pow(0.94, CGFloat(i))
-                        row(land, w) { x in base - step + (ground(x) - base) * flatten }
+                        row(lines, w) { x in base - step + (ground(x) - base) * flatten }
                         i += 1
                     }
-                    stroke(land, width: thin.0, alpha: thin.1 * 1.15)
+                    stroke(lines, width: thin.0, alpha: thin.1 * 1.15)
                 } else {
-                    // Five ranges, the far ones higher and fainter; each filled to the bottom, so nearer is darker.
+                    // Five ranges, the far ones higher and fainter; each fills to the bottom, so nearer is darker, and replaces what is
+                    // behind it: of a range what shows is between its ridge and the nearer ranges' highest.
                     for k in 0..<5 {
-                        let range = NSBezierPath()
-                        range.move(to: CGPoint(x: -8, y: -8))
-                        row(range, w, start: false) { ridge($0, w: w, h: h, layer: k) }
-                        range.line(to: CGPoint(x: w + 8, y: -8))
-                        range.close()
-                        // Each range replaces what is behind it: far ones pale with haze, near ones darker.
-                        NSGraphicsContext.current?.compositingOperation = .copy
+                        let top = { (x: CGFloat) in ridge(x, w: w, h: h, layer: k) }
+                        let nearer = { (x: CGFloat) in k == 4 ? -8 : ((k + 1)..<5).map { ridge(x, w: w, h: h, layer: $0) }.max()! }
+                        let shown = band(w, top: top, bottom: { max(-8, min(top($0), nearer($0))) })
                         let near = CGFloat(k) / 4
-                        if lit { fill(range, alpha: 0.16 - 0.10 * near) }
-                        else if dark { NSColor(white: 1, alpha: 0.075 - 0.06 * near).setFill(); range.fill() }
-                        else {
-                            // A sunset in haze: far ranges warm and pale, near ones a dusky violet grey.
-                            NSColor(red: 0.92 - 0.65 * near, green: 0.66 - 0.41 * near, blue: 0.52 - 0.18 * near, alpha: 0.16 + 0.16 * near).setFill()
-                            range.fill()
-                        }
-                        NSGraphicsContext.current?.compositingOperation = .sourceOver
-                        stroke(range, width: lit ? 1.6 : 1.2, alpha: lit ? 0.7 : 0.09)
+                        let colour: NSColor
+                        if lit { colour = ink.withAlphaComponent(0.16 - 0.10 * near) }
+                        else if dark { colour = NSColor(white: 1, alpha: 0.075 - 0.06 * near) }
+                        // A sunset in haze: far ranges warm and pale, near ones a dusky violet grey.
+                        else { colour = NSColor(red: 0.92 - 0.65 * near, green: 0.66 - 0.41 * near, blue: 0.52 - 0.18 * near, alpha: 0.16 + 0.16 * near) }
+                        out.append(.fill(shown, color: colour.cgColor))
+                        let ridgeLine = NSBezierPath()
+                        row(ridgeLine, w, top)
+                        // The line shows where no nearer range stands over it (and a little above, for its width).
+                        let over = band(w, top: { top($0) + 4 }, bottom: { max(-8, min(top($0) + 4, nearer($0))) })
+                        stroke(ridgeLine, width: lit ? 1.6 : 1.2, alpha: lit ? 0.7 : 0.09, clip: .inside(over))
                     }
                 }
             }
         }
+        return out
+    }
+
+    /// The shape between two lines across the canvas.
+    static func band(_ w: CGFloat, top: (CGFloat) -> CGFloat, bottom: (CGFloat) -> CGFloat) -> CGPath {
+        let step: CGFloat = 4
+        var xs: [CGFloat] = []
+        var x = -step * 2
+        while x <= w + step * 2 { xs.append(x); x += step }
+        let path = CGMutablePath()
+        for (i, x) in xs.enumerated() { i == 0 ? path.move(to: CGPoint(x: x, y: top(x))) : path.addLine(to: CGPoint(x: x, y: top(x))) }
+        for x in xs.reversed() { path.addLine(to: CGPoint(x: x, y: bottom(x))) }
+        path.closeSubpath()
+        return path
     }
 
     /// A line across the canvas, sampled every 4 points.
@@ -342,5 +325,119 @@ struct BacklightGround: View {
         default: break
         }
         return path
+    }
+}
+
+/// One thing the empty window's ground is made of.
+enum PatternPiece {
+    /// Where a piece is drawn: not inside a path, or only inside one.
+    enum Clip { case outside(CGPath), inside(CGPath) }
+    case stroke(CGPath, width: CGFloat, color: CGColor, clip: Clip?)
+    case fill(CGPath, color: CGColor)
+    /// A colour that fades from the rect's bottom to its top.
+    case glow(CGRect, colors: [CGColor], clip: Clip?)
+}
+
+/// The pieces as shape layers: the window server draws them, so the app holds the paths and no pixels.
+struct PatternLayers: NSViewRepresentable {
+    let pattern: WelcomePattern
+    let part: WelcomePart
+    let canvas: CGSize
+    let lit: Bool
+    let dark: Bool
+
+    func makeNSView(context: Context) -> PatternHost { PatternHost() }
+    func updateNSView(_ view: PatternHost, context: Context) { view.show(pattern, part, canvas: canvas, lit: lit, dark: dark) }
+}
+
+final class PatternHost: NSView {
+    private let container = CALayer()
+    private var shown = ""
+    private var canvas = CGSize.zero
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        layer?.addSublayer(container)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    override func layout() {
+        super.layout()
+        place()
+    }
+
+    /// The canvas stands in the middle of the view, cut at its edges.
+    private func place() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        container.frame = CGRect(x: (bounds.width - canvas.width) / 2, y: (bounds.height - canvas.height) / 2, width: canvas.width, height: canvas.height)
+        CATransaction.commit()
+    }
+
+    func show(_ pattern: WelcomePattern, _ part: WelcomePart, canvas: CGSize, lit: Bool, dark: Bool) {
+        let key = "\(pattern.rawValue) \(part.rawValue) \(Int(canvas.width))x\(Int(canvas.height)) \(lit) \(dark)"
+        guard key != shown else { return }
+        shown = key
+        self.canvas = canvas
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        container.sublayers = nil
+        place()
+        let bounds = CGRect(origin: .zero, size: canvas)
+        func mask(_ clip: PatternPiece.Clip?) -> CALayer? {
+            guard let clip else { return nil }
+            let layer = CAShapeLayer()
+            layer.frame = bounds
+            layer.fillColor = NSColor.white.cgColor
+            switch clip {
+            case .inside(let path): layer.path = path
+            case .outside(let path):
+                let all = CGMutablePath()
+                all.addRect(bounds.insetBy(dx: -50, dy: -50))
+                all.addPath(path)
+                layer.path = all
+                layer.fillRule = .evenOdd
+            }
+            return layer
+        }
+        for piece in BacklightGround.pieces(pattern, part, in: canvas, lit: lit, dark: dark) {
+            switch piece {
+            case .stroke(let path, let width, let color, let clip):
+                let layer = CAShapeLayer()
+                layer.frame = bounds
+                layer.path = path
+                layer.fillColor = nil
+                layer.strokeColor = color
+                layer.lineWidth = width
+                layer.lineCap = .round
+                layer.lineJoin = .round
+                layer.mask = mask(clip)
+                container.addSublayer(layer)
+            case .fill(let path, let color):
+                let layer = CAShapeLayer()
+                layer.frame = bounds
+                layer.path = path
+                layer.fillColor = color
+                container.addSublayer(layer)
+            case .glow(let rect, let colors, let clip):
+                let layer = CAGradientLayer()
+                layer.frame = rect
+                layer.colors = colors
+                layer.startPoint = CGPoint(x: 0.5, y: 0)
+                layer.endPoint = CGPoint(x: 0.5, y: 1)
+                // The mask is in the canvas's coordinates: a layer of its own over the rect holds it.
+                if let cut = mask(clip) {
+                    let holder = CALayer()
+                    holder.frame = bounds
+                    holder.addSublayer(layer)
+                    layer.frame = rect
+                    holder.mask = cut
+                    container.addSublayer(holder)
+                } else { container.addSublayer(layer) }
+            }
+        }
+        CATransaction.commit()
     }
 }

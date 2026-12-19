@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftUI
 
 /// Pages kept on purpose, in the order you keep them, in bookmarks.json; and
 /// folders to keep them in, in bookmark-folders.json beside it (a file of its

@@ -230,7 +230,7 @@ final class Downloads: NSObject, WKDownloadDelegate {
     /// it costs a hop to the main thread.
     nonisolated private static func watch(_ progress: Progress, id: UUID) -> [NSKeyValueObservation] {
         let last = OSAllocatedUnfairLock(initialState: UInt64(0))
-        let take = { (progress: Progress) in
+        let take: @Sendable (Progress) -> Void = { progress in
             let now = DispatchTime.now().uptimeNanoseconds
             let due = last.withLock { at in
                 guard now &- at >= 250_000_000 else { return false }

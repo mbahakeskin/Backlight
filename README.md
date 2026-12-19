@@ -17,7 +17,7 @@ Backlight answers three questions:
 - Can it be small? Under 5 MB installed, a 2 MB download, nothing but Swift and
   the frameworks that ship with the Mac.
 - Can an agent use my own browser, with my sign-ins, without a second one to
-  log in to? Yes: 50 tools over MCP, asked per site.
+  log in to? Yes: over 50 tools over MCP, asked per site.
 
 macOS only. Needs macOS 27.
 
@@ -63,7 +63,7 @@ without your say (Settings › General turns the check off).
 - **Windows and tabs.** Sidebar and top bar that slide in from their edges (or
   stay pinned), a new tab that is a field over the page, groups, profiles with
   their own sign-ins, split view, private tabs that live in memory only. Tabs
-  off screen are frozen and, after a while, unloaded.
+  off screen are frozen after 15 seconds and, after a while, unloaded.
 - **Reading and saving.** Reader (⌥⌘R), dark pages, Peek (Shift-click a link),
   Translate Page on this Mac, picture in picture, screenshots (⇧⌘S: what is in view,
   the whole page, or a part you scroll through), a reload without the cache (⇧⌘R),
@@ -99,7 +99,8 @@ running browser over a socket only your user can open.
 - The same tools work from a terminal: Backlight puts a `backlight` command in
   `~/.local/bin` (and on the PATH, if that folder is not there yet), so
   `backlight --call click label=Order` or a script can drive it, with the same
-  asking and the same limits.
+  asking and the same limits. Settings › Agents › Command line turns it off and
+  takes the script and the PATH line away.
 
 How this compares with Claude's own browser and Claude in Chrome, and what each
 tool does, is in [FEATURES.md](FEATURES.md#why-this-and-not-claudes-browser-claude-in-chrome-or-chatgpts-extension).

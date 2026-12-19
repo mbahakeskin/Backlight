@@ -101,7 +101,7 @@ enum AgentBackstage {
 
     /// Back off every screen when the screens or the desktop shown change, or it is moved: whatever moved it,
     /// it goes back.
-    private static var watching: [NSObjectProtocol] = []
+    private static var watching: [any NSObjectProtocol] = []
     private static func watch(_ panel: Panel) {
         guard watching.isEmpty else { return }
         let repark: @Sendable (Notification) -> Void = { _ in MainActor.assumeIsolated { reparkIfSeen() } }

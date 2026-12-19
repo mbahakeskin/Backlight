@@ -16,8 +16,8 @@ enum SessionCookies {
     private static var pending: DispatchWorkItem?
 
     private final class Watcher: NSObject, WKHTTPCookieStoreObserver {
-        nonisolated func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
-            Task { @MainActor in SessionCookies.soon() }
+        func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
+            SessionCookies.soon()
         }
     }
 
@@ -34,14 +34,16 @@ enum SessionCookies {
         let group = DispatchGroup()
         var count = 0
         for (id, store) in stores() {
-            for properties in saved[id] ?? [] {
+            let cookies = (saved[id] ?? []).compactMap { properties -> HTTPCookie? in
                 var keys: [HTTPCookiePropertyKey: Any] = [:]
                 for (key, value) in properties { keys[HTTPCookiePropertyKey(key)] = value }
-                guard let cookie = HTTPCookie(properties: keys) else { continue }
-                count += 1
-                group.enter()
-                store.httpCookieStore.setCookie(cookie) { group.leave() }
+                return HTTPCookie(properties: keys)
             }
+            guard !cookies.isEmpty else { continue }
+            count += cookies.count
+            group.enter()
+            // One call for a store's cookies (macOS 26's `setCookies`), not one round trip to WebKit's process for each.
+            store.httpCookieStore.setCookies(cookies) { group.leave() }
         }
         group.notify(queue: .main) {
             MainActor.assumeIsolated {

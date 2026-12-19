@@ -14,14 +14,15 @@ import WebKit
 //
 // And what the page kept for the length of its tab (sessionStorage: a form's
 // step, a checkout's state, a filter) went with an unload, since a new web
-// view starts with none. It is noted at the same moment, kept in memory only
-// (never in the session file), and given back to the same origin's first
-// document in the new view, before its own scripts run, only if that has
-// none of its own.
+// view starts with none. It is taken at the same moment with WebKit's own
+// `fetchData(of:)` (every origin of the page, frames too, any size; the page's
+// own JavaScript copied one origin's, under 500 000 characters), kept in memory
+// only (never in the session file), and given back with `restoreData` before
+// the new view loads, where WebKit keeps it to the origins it came from.
 enum Keepsake {
     /// Run as the tab leaves the screen, in Backlight's world: whether something is typed and not sent, the window's
-    /// scroll, the boxes and frames (as JSON), the page's session storage (as JSON, under 500 000 characters) and its
-    /// origin.
+    /// scroll and the boxes and frames (as JSON). The page's session storage is WebKit's own to hand over
+    /// (`Tab.keepSessionStorage`).
     static let collect = """
     (() => {
       const path = (el, doc) => {
@@ -65,17 +66,7 @@ enum Keepsake {
       };
       let inner = null;
       try { const s = scan(document, 0); if (s.e || s.f) inner = JSON.stringify(s); } catch (err) {}
-      let session = null;
-      try {
-        if (sessionStorage.length) {
-          const kept = {};
-          for (let i = 0; i < sessionStorage.length; i++) { const key = sessionStorage.key(i); kept[key] = sessionStorage.getItem(key); }
-          const text = JSON.stringify(kept);
-          if (text.length < 500000) session = text;
-        }
-      } catch (err) {}
-      return { typed: typeof typedAndNotSent === 'function' && typedAndNotSent(), x: scrollX, y: scrollY,
-               inner: inner, session: session, origin: location.origin };
+      return { typed: typeof typedAndNotSent === 'function' && typedAndNotSent(), x: scrollX, y: scrollY, inner: inner };
     })()
     """
 
@@ -135,21 +126,6 @@ enum Keepsake {
     return true;
     """
 
-    /// The script that gives a new view's first document of `origin` the session storage `items` (JSON) back, in
-    /// Backlight's world (the storage is the same in every world) and in the main frame only.
-    static func sessionScript(origin: String, items: String) -> WKUserScript {
-        let source = """
-        (() => {
-          try {
-            if (location.origin !== \(String(reflecting: origin)) || sessionStorage.length) return;
-            const items = \(items);
-            for (const key in items) sessionStorage.setItem(key, items[key]);
-          } catch (err) {}
-        })()
-        """
-        return WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient)
-    }
-
     /// Back to a page that keeps its own scroll comes back where it was left. GitHub's issue and pull request pages
     /// say they put their scroll back themselves (history.scrollRestoration = 'manual'); Chrome brings them out of its
     /// back-forward cache where they were, WebKit at the very top, Safari included (Search, KeptScroll.swift, measured
@@ -194,8 +170,7 @@ enum Keepsake {
     """#, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient)
 
     static func remove(_ script: WKUserScript, from controller: WKUserContentController) {
-        let remove = NSSelectorFromString("_removeUserScript:")
-        if controller.responds(to: remove) { _ = controller.perform(remove, with: script) }
+        controller.removeOwn(script)
     }
 }
 
@@ -205,31 +180,30 @@ extension Tab {
         hasTypedInput = (state["typed"] as? Bool) ?? false
         if let x = state["x"] as? Double, let y = state["y"] as? Double { scrolled = CGPoint(x: x, y: y) }
         innerScroll = state["inner"] as? String
-        if let items = state["session"] as? String, let origin = state["origin"] as? String, origin != "null" {
-            sessionKept = (origin, items)
-        } else {
-            sessionKept = nil
+    }
+
+    /// Takes the page's session storage from WebKit, to be given back to the view that brings the page back.
+    func keepSessionStorage(of web: WKWebView) {
+        guard !isPrivate else { sessionBlob = nil; return }
+        web.fetchData(of: .sessionStorage) { [weak self] data, _ in
+            MainActor.assumeIsolated {
+                // Not more than is sensible to hold in memory for a tab that is not shown.
+                self?.sessionBlob = (data.map { $0.count < 20_000_000 } ?? false) ? data : nil
+            }
         }
     }
 
     /// For a view about to bring the page back: its session storage, given to its first document.
     func armKeepsake(_ web: WKWebView) {
-        if let kept = sessionKept {
-            let script = Keepsake.sessionScript(origin: kept.origin, items: kept.items)
-            let controller = web.configuration.userContentController
-            controller.addOwn(script)
-            sessionScript = (script, controller)
+        if let blob = sessionBlob {
+            web.restoreData(blob) { _ in }
+            sessionBlob = nil
         }
         innerBack = innerScroll
     }
 
-    /// The page has loaded: the one-time session script goes, and the scroll is put back.
+    /// The page has loaded: the scroll is put back.
     func finishKeepsake(_ web: WKWebView) {
-        if let (script, controller) = sessionScript {
-            Keepsake.remove(script, from: controller)
-            sessionScript = nil
-            sessionKept = nil
-        }
         let main = scrollBack
         let inner = innerBack
         scrollBack = nil

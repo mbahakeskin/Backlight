@@ -488,7 +488,7 @@ final class ReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
         }
     }
     private let controls: NSHostingView<ReaderBar>
-    private var watching: NSObjectProtocol?
+    private var watching: (any NSObjectProtocol)?
 
     init(article: Reader.Article, tab: Tab, close: @escaping () -> Void) {
         self.article = article
@@ -536,7 +536,7 @@ final class ReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     /// The reader is closed: it no longer listens.
     func stop() {
-        if let watching { NotificationCenter.default.removeObserver(watching) }
+        if let watching { NotificationCenter.default.unwatch(watching) }
         watching = nil
         popover?.close()
         web.stopLoading()

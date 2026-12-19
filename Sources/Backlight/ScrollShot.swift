@@ -27,18 +27,18 @@ import WebKit
 // is a debounce, not a wait for the scroll to end.
 
 /// What the pill says and shows.
-@MainActor
-final class ScrollShotState: ObservableObject {
+@MainActor @Observable
+final class ScrollShotState {
     enum Phase { case choosing, capturing, putting }
-    @Published var phase = Phase.choosing
+    var phase = Phase.choosing
     /// A word on what is wrong (the page could not be lined up, the picture is as long as it can be).
-    @Published var note = ""
+    var note = ""
     /// How much has been captured, in points.
-    @Published var length = 0
+    var length = 0
 }
 
 struct ScrollShotHUD: View {
-    @ObservedObject var state: ScrollShotState
+    let state: ScrollShotState
     let done: () -> Void
     let cancel: () -> Void
 
@@ -1093,8 +1093,8 @@ final class ScrollShot {
                 let board = NSPasteboard.general
                 board.clearContents()
                 board.setData(made.png, forType: .png)
-                let save = Toast.Action(title: "Save", symbol: "square.and.arrow.down", help: "Save the picture in Downloads", label: "Save screenshot") { [weak window] in
-                    window?.say(ScrollShot.save(made.png))
+                let save = Toast.Action(title: "Save", symbol: "square.and.arrow.down", help: "Save the picture in Downloads", label: "Save screenshot") { [weak shown = window] in
+                    shown?.say(ScrollShot.save(made.png))
                 }
                 window.say("Screenshot copied (\(made.width.formatted()) × \(made.height.formatted()))", actions: [save])
             }

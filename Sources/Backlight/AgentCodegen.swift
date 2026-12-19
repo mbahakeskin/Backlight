@@ -44,11 +44,21 @@ enum AgentCodegen {
     static func isWrite(_ tool: String, _ args: [String: Any]) -> Bool {
         let looking: Set<String> = ["open", "navigate", "scroll", "hover", "select", "wait", "close", "read_text", "read_page", "read_pages", "find", "table",
                                     "screenshot", "console", "network", "tabs", "source", "site_info", "inspect", "performance", "selection", "help", "codegen",
-                                    "history", "bookmarks", "downloads", "extensions", "features", "settle", "record", "resize", "pick"]
+                                    "history", "bookmarks", "downloads", "settle", "record", "resize", "pick"]
         if tool == "api" {
             if let method = (args["method"] as? String)?.uppercased(), method != "GET" { return true }
-            // A repeat by number is what the page sent then: a POST as likely as a GET, and a script cannot know which.
-            return args["request"] != nil && args["method"] == nil
+            // A repeat by number is what the page sent then (its own method, whatever `method` says): a POST as likely as a GET,
+            // and a script cannot know which.
+            return args["request"] != nil
+        }
+        // Looks unless told to change: the action says.
+        let action = (args["action"] as? String)?.lowercased() ?? ""
+        switch tool {
+        case "features": return ["set", "reset"].contains(action)
+        case "extensions": return action == "reload"
+        case "storage": return ["delete", "clear"].contains(action)
+        case "clipboard": return !(action.isEmpty || action == "read")
+        default: break
         }
         return !looking.contains(tool)
     }
@@ -69,7 +79,7 @@ enum AgentCodegen {
             // A `$` outside a tab's name is the page's own text: said as JSON, where the command line does not read it as a variable.
             if s.contains("$") && key != "tab" { return nil }
             if plain(s) { return "\(key)=\(s)" }
-            if !s.contains("\"") && !s.contains("'") && !s.contains("\\") && !s.contains("\n") && !s.hasPrefix("{") { return "\(key)=\"\(s)\"" }
+            if !s.contains("\"") && !s.contains("'") && !s.contains("\\") && !s.contains("\n") && !s.contains("\r") && !s.hasPrefix("{") { return "\(key)=\"\(s)\"" }
             return nil
         default:
             return nil
@@ -106,11 +116,13 @@ enum AgentCodegen {
         var opened: [Int] = []
         var steps: [Step] = []
         func number(of text: String) -> Int? {
-            guard let r = text.range(of: #"Opened tab \[(\d+)\]"#, options: .regularExpression) else { return nil }
-            return Int(text[r].filter(\.isNumber))
+            guard let first = text.split(separator: "\n", omittingEmptySubsequences: true).first(where: { !$0.hasPrefix("[page content") }),
+                  let r = first.range(of: #"^Opened tab \[(\d+)\]"#, options: .regularExpression) else { return nil }
+            return Int(first[r].filter(\.isNumber))
         }
         for entry in entries {
-            if let n = number(of: entry.text), !opened.contains(n) { opened.append(n) }
+            // From `open` alone: another tool's output may hold a page's words.
+            if entry.tool == "open", !entry.failed, let n = number(of: entry.text), !opened.contains(n) { opened.append(n) }
             if entry.failed && !everything { continue }
             if !everything && AgentJournal.inspecting.contains(entry.tool) { continue }
             var args = entry.args

@@ -397,12 +397,17 @@ nonisolated enum OnlineTranslate {
         let message: String
     }
 
-    private static let session: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 20
-        configuration.httpMaximumConnectionsPerHost = 4
-        return URLSession(configuration: configuration)
-    }()
+    @MainActor private static var made: (session: URLSession, proxy: String)?
+    @MainActor private static var session: URLSession {
+        if let made, made.proxy == Proxy.key { return made.session }
+        made?.session.finishTasksAndInvalidate()
+        let session = Net.session {
+            $0.timeoutIntervalForRequest = 20
+            $0.httpMaximumConnectionsPerHost = 4
+        }
+        made = (session, Proxy.key)
+        return session
+    }
 
     /// Google's code for a language: Chinese by script, the rest as the Mac names it.
     private static func code(_ language: Locale.Language) -> String {
@@ -420,7 +425,7 @@ nonisolated enum OnlineTranslate {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
         request.httpBody = texts.map { "q=" + ($0.addingPercentEncoding(withAllowedCharacters: allowed) ?? "") }.joined(separator: "&").data(using: .utf8)
         let (data, response): (Data, URLResponse)
-        do { (data, response) = try await session.data(for: request) } catch is CancellationError { throw CancellationError() } catch { throw Failure(message: error.localizedDescription) }
+        do { (data, response) = try await MainActor.run { session }.data(for: request) } catch is CancellationError { throw CancellationError() } catch { throw Failure(message: error.localizedDescription) }
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw Failure(message: "answer \((response as? HTTPURLResponse)?.statusCode ?? 0)")
         }

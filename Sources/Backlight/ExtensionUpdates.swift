@@ -109,7 +109,7 @@ extension Extensions {
             URLQueryItem(name: "acceptformat", value: "crx3"),
         ] + ids.map { URLQueryItem(name: "x", value: "id=\($0)&v=0&uc") }
         func fetch(_ url: URL) async throws -> Data {
-            let (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 60))
+            let (data, response) = try await Net.session.data(for: URLRequest(url: url, timeoutInterval: 60))
             if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { throw Crx.Refused.download(http.statusCode) }
             return data
         }

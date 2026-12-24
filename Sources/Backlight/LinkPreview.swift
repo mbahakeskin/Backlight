@@ -84,6 +84,7 @@ final class LinkPreview: NSObject, WKScriptMessageHandler {
 
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
+        Proxy.apply(to: configuration.websiteDataStore)
         configuration.applicationNameForUserAgent = Web.userAgentName
         configuration.mediaTypesRequiringUserActionForPlayback = .all
         let preview = WKWebView(frame: NSRect(origin: .zero, size: size), configuration: configuration)

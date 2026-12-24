@@ -143,7 +143,7 @@ final class Updater: NSObject {
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("Backlight/\(Running.version)", forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await Net.session.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
             throw Failure(message: "GitHub answered \((response as? HTTPURLResponse)?.statusCode ?? 0).")
         }
@@ -251,7 +251,7 @@ final class Updater: NSObject {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("BacklightUpdate-\(UUID().uuidString)", isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let (file, response) = try await URLSession.shared.download(from: release.asset)
+            let (file, response) = try await Net.session.download(from: release.asset)
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw Failure(message: "the download answered \((response as? HTTPURLResponse)?.statusCode ?? 0).") }
             let zip = folder.appendingPathComponent("update.zip")
             try FileManager.default.moveItem(at: file, to: zip)

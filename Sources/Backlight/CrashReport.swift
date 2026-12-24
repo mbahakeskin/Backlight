@@ -203,16 +203,12 @@ enum CrashReport {
 
     private static func post(_ body: Data, to urls: ArraySlice<URL>, done: @escaping @MainActor (Bool) -> Void) {
         guard let url = urls.first else { return done(false) }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpShouldSetCookies = false
-        configuration.httpCookieStorage = nil
-        configuration.urlCache = nil
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.httpMethod = "POST"
         request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Backlight/\(Running.version)", forHTTPHeaderField: "User-Agent")
-        URLSession(configuration: configuration).dataTask(with: request) { _, response, error in
+        Net.session { $0.urlCache = nil }.dataTask(with: request) { _, response, error in
             let sent = error == nil && (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } == true
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {

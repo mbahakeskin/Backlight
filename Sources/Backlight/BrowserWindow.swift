@@ -1779,7 +1779,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     @objc func addSiteSearch(_ sender: Any?) {
         guard let tab = shell.selected, let description = tab.offeredSearch, let site = tab.url?.host() else { return }
         Task {
-            guard let (data, _) = try? await URLSession.shared.data(from: description),
+            guard let (data, _) = try? await Net.session.data(from: description),
                   let found = OpenSearch.parse(data) else { return say("\(site) didn't say how to search it") }
             let bare = site.hasPrefix("www.") ? String(site.dropFirst(4)) : site
             let key = bare.split(separator: ".").first.map { String($0).lowercased() } ?? bare

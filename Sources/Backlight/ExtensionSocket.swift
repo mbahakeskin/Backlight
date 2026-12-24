@@ -20,8 +20,15 @@ enum ExtensionSocket {
     static let name = "backlight.socket"
 
     /// One session for every socket; each task has its connection as its
-    /// own delegate.
-    private static let session = URLSession(configuration: .default, delegate: nil, delegateQueue: .main)
+    /// own delegate. Another once the proxy is changed; the sockets open go on.
+    private static var made: (session: URLSession, proxy: String)?
+    private static var session: URLSession {
+        if let made, made.proxy == Proxy.key { return made.session }
+        made?.session.finishTasksAndInvalidate()
+        let session = Net.session(queue: .main) { _ in }
+        made = (session, Proxy.key)
+        return session
+    }
     /// Held from the port's opening until either end lets go.
     private static var open: [ObjectIdentifier: Connection] = [:]
 

@@ -21,19 +21,6 @@ enum Favicons {
     static func forget() { cache = [:] }
     private static var used: [URL] = []
     private static let limit = 512
-    private nonisolated static let session = URLSession(configuration: .ephemeral)
-    /// The same, through the proxy of Settings › Privacy when there is one.
-    private static var proxied: (URLSession, String)?
-    private static func currentSession() -> URLSession {
-        guard let dictionary = Proxy.dictionary else { return session }
-        let key = "\(dictionary)"
-        if let (made, was) = proxied, was == key { return made }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.connectionProxyDictionary = dictionary
-        let made = URLSession(configuration: configuration)
-        proxied = (made, key)
-        return made
-    }
     /// The pixels kept: twice the 32 points the sidebar shows them at.
     private nonisolated static let side = 64
 
@@ -63,7 +50,7 @@ enum Favicons {
             }
             // Read here: the appearance is the main thread's to ask.
             let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            let session = currentSession()
+            let session = Net.session
             Task {
                 for address in candidates {
                     guard let picture = await Task.detached(priority: .utility, operation: { await prepared(from: address, dark: dark, session: session) }).value

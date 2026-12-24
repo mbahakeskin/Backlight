@@ -4,7 +4,7 @@ import WebKit
 
 // Settings › Privacy › Proxy, off unless turned on: an HTTP CONNECT or SOCKS5 proxy that the pages of every profile go
 // through (a company's or a school's, one of your own server's, or to leave from another country with only the
-// browser), and Backlight's own fetches of icons. The rest of the Mac is untouched (after Search's Proxy).
+// browser), and what Backlight fetches itself (Net.swift). The rest of the Mac is untouched (after Search's Proxy).
 @MainActor
 enum Proxy {
     static let kindKey = "proxy.kind", hostKey = "proxy.host", portKey = "proxy.port"
@@ -34,16 +34,10 @@ enum Proxy {
         for store in stores.allObjects { store.proxyConfigurations = configurations }
     }
 
-    /// For URLSession: the same proxy, as Foundation's dictionary.
-    static var dictionary: [AnyHashable: Any]? {
+    /// What is set, in a word: a session made for another is made again (Net).
+    static var key: String {
         let defaults = UserDefaults.standard
-        guard let kind = Kind(rawValue: defaults.string(forKey: kindKey) ?? ""), kind != .off,
-              let host = defaults.string(forKey: hostKey), !host.isEmpty, defaults.integer(forKey: portKey) > 0 else { return nil }
-        let port = defaults.integer(forKey: portKey)
-        return kind == .socks
-            ? [kCFNetworkProxiesSOCKSEnable: 1, kCFNetworkProxiesSOCKSProxy: host, kCFNetworkProxiesSOCKSPort: port]
-            : [kCFNetworkProxiesHTTPSEnable: 1, kCFNetworkProxiesHTTPSProxy: host, kCFNetworkProxiesHTTPSPort: port,
-               kCFNetworkProxiesHTTPEnable: 1, kCFNetworkProxiesHTTPProxy: host, kCFNetworkProxiesHTTPPort: port]
+        return [defaults.string(forKey: kindKey) ?? "", defaults.string(forKey: hostKey) ?? "", "\(defaults.integer(forKey: portKey))"].joined(separator: "|")
     }
 }
 

@@ -221,7 +221,7 @@ extension Tab {
             for (key, value) in HTTPCookie.requestHeaderFields(with: fitting) { request.setValue(value, forHTTPHeaderField: key) }
             if let referrer { request.setValue(referrer.absoluteString, forHTTPHeaderField: "Referer") }
             Task {
-                guard let (data, _) = try? await URLSession.shared.data(for: request), let picture = NSImage(data: data) else { return }
+                guard let (data, _) = try? await Net.session.data(for: request), let picture = NSImage(data: data) else { return }
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.writeObjects([picture])
             }

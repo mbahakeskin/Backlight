@@ -549,6 +549,7 @@ final class Downloads: NSObject, WKDownloadDelegate {
         if let host = hosts[item.isPrivate] { return host }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = persistent ? .default() : (Web.privateStore ?? .nonPersistent())
+        Proxy.apply(to: config.websiteDataStore)
         config.applicationNameForUserAgent = Web.userAgentName
         let host = WKWebView(frame: .zero, configuration: config)
         hosts[item.isPrivate] = host

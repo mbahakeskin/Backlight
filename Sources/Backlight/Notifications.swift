@@ -181,7 +181,7 @@ enum WebNotifications {
             request.timeoutInterval = 2
             Task {
                 var attachment: UNNotificationAttachment?
-                if let (data, response) = try? await URLSession.shared.data(for: request),
+                if let (data, response) = try? await Net.session.data(for: request),
                    (response as? HTTPURLResponse)?.statusCode == 200, NSImage(data: data) != nil {
                     let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
                     if (try? data.write(to: file)) != nil {

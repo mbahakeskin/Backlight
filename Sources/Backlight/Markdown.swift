@@ -13,7 +13,7 @@ enum Markdown {
         guard let page = web.url,
               let found = try? await web.evaluateJavaScript("(() => { const l = document.querySelector('link[rel~=\"alternate\"][type=\"text/markdown\"]'); return l ? l.href : null })()") as? String,
               let address = URL(string: found), ["http", "https"].contains(address.scheme ?? ""), address.host() == page.host(),
-              let (data, response) = try? await URLSession.shared.data(from: address),
+              let (data, response) = try? await Net.session.data(from: address),
               (response as? HTTPURLResponse)?.statusCode == 200, data.count < 2 << 20,
               let text = String(data: data, encoding: .utf8) else { return nil }
         let html = render(text, base: address)

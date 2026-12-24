@@ -38,7 +38,8 @@ final class StreamSaver {
     private let isPrivate: Bool
     private let directory: URL
     private var headers: [String: String] = [:]
-    private let session = URLSession(configuration: .ephemeral)
+    /// With cookies: a playlist may set one its pieces are asked with.
+    private let session = Net.session(cookies: true) { _ in }
     private var item: Downloads.Item?
     private var received: Int64 = 0
 

@@ -667,13 +667,13 @@ enum AgentTools {
 
     /// The numbers go on from where they were (Handover): an agent's tab keeps its number over an update.
     static func carriedNumbers() -> NSDictionary {
-        ["last": lastNumber, "opened": lastOpened?.uuidString ?? "",
+        ["last": lastNumber, "openedBy": lastOpened.mapValues(\.uuidString),
          "numbered": Dictionary(uniqueKeysWithValues: numbered.map { (String($0.key), $0.value.uuidString) })]
     }
 
     static func takeNumbers(_ carried: NSDictionary) {
         lastNumber = carried["last"] as? Int ?? 0
-        lastOpened = (carried["opened"] as? String).flatMap(UUID.init(uuidString:))
+        lastOpened = (carried["openedBy"] as? [String: String] ?? [:]).compactMapValues(UUID.init(uuidString:))
         for (key, value) in carried["numbered"] as? [String: String] ?? [:] {
             if let number = Int(key), let id = UUID(uuidString: value) { numbered[number] = id }
         }
@@ -687,11 +687,21 @@ enum AgentTools {
         return lastNumber
     }
 
-    /// The tab the agent opened last, while it is open.
-    fileprivate static var lastOpened: UUID?
+    /// The tab each agent opened last, by its caller's session. One for all of them, a second agent's call without a tab
+    /// number read (and clicked in) the first one's page.
+    private static var lastOpened: [String: UUID] = [:]
+
+    fileprivate static func opened(_ tab: Tab) {
+        // Those of agents that have gone go with their tabs.
+        if lastOpened.count > 50 {
+            let there = Set(Windows.all.flatMap { $0.shell.allTabs }.map(\.id))
+            lastOpened = lastOpened.filter { there.contains($0.value) }
+        }
+        lastOpened[AgentCaller.now?.session ?? ""] = tab.id
+    }
 
     static func lastOpenedTab() -> Tab? {
-        guard let id = lastOpened else { return nil }
+        guard let id = lastOpened[AgentCaller.now?.session ?? ""] else { return nil }
         for window in Windows.all {
             if let tab = window.shell.allTabs.first(where: { $0.id == id }) { return tab.isPrivate ? nil : tab }
         }
@@ -1211,7 +1221,7 @@ private struct Call {
         // loaded again, rather than one more copy left open (yab's AgentTabReuse). The person's tabs never are.
         if !flag("front"), let reused = Self.reusable(for: url, in: chosen) {
             access.hold(reused)
-            AgentTools.lastOpened = reused.id
+            AgentTools.opened(reused)
             reused.load(url)
             var listing = "", languageNote = ""
             if let web = reused.webView {
@@ -1242,7 +1252,7 @@ private struct Call {
         }
         access.hold(tab)
         tab.agentOpened = true
-        AgentTools.lastOpened = tab.id
+        AgentTools.opened(tab)
         tab.load(url)
         var listing = "", languageNote = ""
         if let web = tab.webView {

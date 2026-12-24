@@ -1012,7 +1012,7 @@ private struct Call {
     private func opened(from tab: Tab) -> String {
         var lines: [String] = []
         for window in Windows.all {
-            for other in window.shell.tabs where other.opener === tab && !other.isPrivate && !Call.toldOpened.contains(other.id) {
+            for other in window.shell.allTabs where other.opener === tab && !other.isPrivate && !Call.toldOpened.contains(other.id) {
                 Call.toldOpened.insert(other.id)
                 if access.holds(tab) || tab.agentOpened { other.agentOpened = true }
                 let number = AgentTools.number(of: other)

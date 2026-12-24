@@ -338,7 +338,9 @@ extension Tab: WKUIDelegate {
         tab.openedByPage = true
         // ⌘ asks for it behind (or in front, as Settings › Tabs says); a plain click on a link that opens a window comes forward.
         let behind = UserDefaults.standard.object(forKey: "links.background") as? Bool ?? true
-        let foreground = action.modifierFlags.contains(.command) ? (action.modifierFlags.contains(.shift) == behind) : true
+        var foreground = action.modifierFlags.contains(.command) ? (action.modifierFlags.contains(.shift) == behind) : true
+        // A page that isn't the one looked at (an agent works in it, or its own script did it) doesn't take the place of the one that is.
+        if let window = host as? BrowserWindow, !window.shows(self) { foreground = false }
         host.insert(tab, after: self, select: foreground)
         Sleep.noteScriptWindow(tab, opener: self)
         return tab.webView

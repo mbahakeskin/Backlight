@@ -893,8 +893,24 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         insert(tab, after: opener, select: select, atTop: false)
     }
 
+    /// Whether the tab is one of those looked at in this window.
+    func shows(_ tab: Tab) -> Bool {
+        tab === shell.selected || shell.split?.contains(tab) == true || tab === shell.popout?.tab
+    }
+
     func insert(_ tab: Tab, after opener: Tab?, select: Bool, atTop: Bool) {
         tab.host = self
+        // Opened from a page of a profile that isn't shown (an agent works there): it is that profile's, with its cookies,
+        // and stays with its tabs. Among those shown it said it was of the profile shown, and was signed in to nothing.
+        if let opener, !shell.tabs.contains(opener), let home = shell.parked.values.first(where: { $0.tabs.contains(opener) }) {
+            tab.profile = opener.profile
+            tab.opener = opener
+            if let group = opener.group, tab.group == nil, !tab.isPrivate { tab.group = group }
+            var index = (home.tabs.firstIndex { $0 === opener } ?? home.tabs.count - 1) + 1
+            while index < home.tabs.count, home.tabs[index].opener === opener { index += 1 }
+            home.tabs.insert(tab, at: index)
+            return Session.touch()
+        }
         tab.profile = shell.profile
         tab.opener = opener
         if let opener, let at = shell.tabs.firstIndex(of: opener) {

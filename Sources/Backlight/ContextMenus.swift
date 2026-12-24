@@ -211,20 +211,19 @@ extension Tab {
         }
         let store = web.configuration.websiteDataStore
         let referrer = url
-        store.httpCookieStore.getAllCookies { cookies in
+        Task {
             var request = URLRequest(url: address)
-            let fitting = cookies.filter { cookie in
-                guard let host = address.host() else { return false }
-                let domain = cookie.domain.hasPrefix(".") ? String(cookie.domain.dropFirst()) : cookie.domain
-                return host == domain || host.hasSuffix("." + domain)
+            // The ones a page's own request for it would carry (secure, path and expiry looked at too), picked by WebKit.
+            for (key, value) in HTTPCookie.requestHeaderFields(with: await store.httpCookieStore.cookies(for: address)) { request.setValue(value, forHTTPHeaderField: key) }
+            // And as much of the page's address as another site is told: where it is, not the page. Nothing over a plain connection.
+            if let referrer, var parts = URLComponents(url: referrer, resolvingAgainstBaseURL: false), !(referrer.scheme == "https" && address.scheme != "https") {
+                (parts.fragment, parts.user, parts.password) = (nil, nil, nil)
+                if referrer.host() != address.host() || referrer.scheme != address.scheme || referrer.port != address.port { (parts.path, parts.query) = ("/", nil) }
+                request.setValue(parts.string, forHTTPHeaderField: "Referer")
             }
-            for (key, value) in HTTPCookie.requestHeaderFields(with: fitting) { request.setValue(value, forHTTPHeaderField: key) }
-            if let referrer { request.setValue(referrer.absoluteString, forHTTPHeaderField: "Referer") }
-            Task {
-                guard let (data, _) = try? await Net.session.data(for: request), let picture = NSImage(data: data) else { return }
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.writeObjects([picture])
-            }
+            guard let (data, _) = try? await Net.session.data(for: request), let picture = NSImage(data: data) else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.writeObjects([picture])
         }
     }
 

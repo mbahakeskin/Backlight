@@ -1710,7 +1710,77 @@ private struct Call {
 
     /// Where in the web view (its own points, from its top left) a call
     /// means: a ref's own spot, or a position in the last screenshot.
-    private func place(in tab: Tab, _ web: WKWebView, typing: Bool = false) async throws -> (point: CGPoint, what: String, file: Bool) {
+    /// Where to press, once the person has said yes when it would pay, delete or send (Weighty). However the press was
+    /// asked for: by ref, by label, by a position in a picture, or as the button that sends a form. Looked for again
+    /// after the question: the page went on while it was read, and another button may stand there by now.
+    private func pressing(in tab: Tab, _ web: WKWebView, typing: Bool = false) async throws -> (point: CGPoint, what: String, file: Bool, words: [String]?) {
+        var allowed: [String]?
+        while true {
+            var place = try await place(in: tab, web, typing: typing)
+            guard Weighty.asks, !place.file else { return place }
+            if place.words == nil {
+                let zoom = web.pageZoom
+                let press = try await pressed(["x": place.point.x / zoom, "y": place.point.y / zoom], in: tab, web)
+                place.words = press.words
+                if let what = press.what { place.what += ", \(what)" }
+            }
+            let words = place.words ?? []
+            if let allowed, allowed == words { return place }
+            guard try await Weighty.confirm(place.what, words: words, in: tab, client: client) else { return place }
+            allowed = words
+        }
+    }
+
+    /// Before Return (or the space bar) is pressed where the keyboard is: the button it presses, or that sends the form.
+    private func returning(_ key: String = "enter", in tab: Tab, _ web: WKWebView) async throws {
+        guard Weighty.asks else { return }
+        var allowed: [String]?
+        while true {
+            let press = try await pressed([key: true], in: tab, web)
+            if let allowed, allowed == press.words { return }
+            guard try await Weighty.confirm(press.what ?? "Return", words: press.words, in: tab, client: client) else { return }
+            allowed = press.words
+        }
+    }
+
+    /// What a press there says of itself; asked of the frame it lands in when that is another site's.
+    private func pressed(_ query: [String: Any], in tab: Tab, _ web: WKWebView) async throws -> (words: [String], what: String?) {
+        var answer = try await script("return __agent.pressed(q);", ["q": query], in: web) as? [String: Any] ?? [:]
+        for _ in 0..<4 {
+            guard let inner = answer["frame"] as? [String: Any] else { break }
+            // The frame is known by its size, and by having the keyboard; what is asked of it is where in it the press is.
+            let body = """
+            if (q.keyboard) { const held = __agent.focus(); if (!held.what && !held.frame) return null; return __agent.pressed(k); }
+            return Math.abs(innerWidth - q.w) < 2 && Math.abs(innerHeight - q.h) < 2 ? __agent.pressed({ x: q.x, y: q.y }) : null;
+            """
+            var found: [String: Any]?
+            for frame in tab.frames {
+                if let said = await inFrame(frame, body, ["q": inner, "k": query], web) as? [String: Any], (said["words"] as? [String])?.isEmpty == false || said["frame"] != nil {
+                    found = said
+                    break
+                }
+            }
+            guard let found else {
+                // Nothing said what it is: asked about as such, rather than let by.
+                return ([Weighty.unseen], "something in a frame from another site, whose words Backlight can't read")
+            }
+            answer = found
+        }
+        return (answer["words"] as? [String] ?? [], answer["what"] as? String)
+    }
+
+    /// A script of ours in one of the page's frames from another site.
+    private func inFrame(_ frame: WKFrameInfo, _ body: String, _ values: [String: Any], _ web: WKWebView) async -> Any? {
+        let said: Any?? = await within(3) { done in
+            web.callAsyncJavaScript(AgentPage.ifReady + body, arguments: values, in: frame, in: AgentPage.world) { result in
+                guard (try? result.get()) as? String == AgentPage.missing else { return done(try? result.get()) }
+                web.callAsyncJavaScript(AgentPage.helperSource() + "\n" + body, arguments: values, in: frame, in: AgentPage.world) { done(try? $0.get()) }
+            }
+        }
+        return said ?? nil
+    }
+
+    private func place(in tab: Tab, _ web: WKWebView, typing: Bool = false) async throws -> (point: CGPoint, what: String, file: Bool, words: [String]?) {
         if let meant = try await meant(in: web, fields: typing) {
             let ref = meant.ref
             guard let spot = try await script("return __agent.spot(ref);", ["ref": ref], in: web) as? [String: Any] else {
@@ -1725,14 +1795,14 @@ private struct Call {
             if spot["disabled"] as? Bool == true { throw Refusal(message: "\(what) is disabled.") }
             let file = spot["file"] as? Bool ?? false
             if spot["hidden"] as? Bool == true {
-                if file { return (.zero, what, true) }
+                if file { return (.zero, what, true, nil) }
                 throw Refusal(message: "\(what) takes no room on the page, so it can't be clicked. Something else may open it.")
             }
             guard let x = spot["x"] as? Double, let y = spot["y"] as? Double else { throw Refusal(message: "The page didn't say where that is.") }
             let zoom = web.pageZoom
             var described = what + meant.note
             if let under = spot["under"] as? String { described += " (something is over it there: \(under))" }
-            return (CGPoint(x: x * zoom, y: y * zoom), described, file)
+            return (CGPoint(x: x * zoom, y: y * zoom), described, file, spot["words"] as? [String] ?? [])
         }
         guard let x = number("x"), let y = number("y") else { throw Refusal(message: "Say where: a ref, a label or selector, or x and y in a screenshot.") }
         var origin = CGPoint.zero, scale = tab.agentScale
@@ -1751,7 +1821,7 @@ private struct Call {
         }
         let point = CGPoint(x: origin.x + x * scale, y: origin.y + y * scale)
         guard web.bounds.contains(point) else { throw Refusal(message: "That position is outside the page's view; take a screenshot and use its pixels.") }
-        return (point, "(\(Int(x)), \(Int(y)))", false)
+        return (point, "(\(Int(x)), \(Int(y)))", false, nil)
     }
 
     /// Whether the call names something on the page: a ref, a label or a selector.
@@ -1809,13 +1879,7 @@ private struct Call {
             throw Refusal(message: "The keyboard is inside a frame from another site, which Backlight can't look into here (the page was opened before the agent was let in). Reload the page, then try again.")
         }
         for frame in tab.frames {
-            let said: Any?? = await within(3) { done in
-                web.callAsyncJavaScript(AgentPage.ifReady + "return __agent.focus();", arguments: [:], in: frame, in: AgentPage.world) { result in
-                    guard (try? result.get()) as? String == AgentPage.missing else { return done(try? result.get()) }
-                    web.callAsyncJavaScript(AgentPage.helperSource() + "\nreturn __agent.focus();", arguments: [:], in: frame, in: AgentPage.world) { done(try? $0.get()) }
-                }
-            }
-            if let inner = said as? [String: Any], inner["secret"] as? Bool == true { throw Refusal(message: secretRefusal) }
+            if let inner = await inFrame(frame, "return __agent.focus();", [:], web) as? [String: Any], inner["secret"] as? Bool == true { throw Refusal(message: secretRefusal) }
         }
         return focus
     }
@@ -1845,10 +1909,10 @@ private struct Call {
     func click() async throws -> Reply {
         let (tab, web) = try await page(.act)
         let site = AgentAccess.site(tab.url)
-        let place = try await place(in: tab, web)
+        // The right button presses nothing.
+        let place = try await (string("button") == "right" ? place(in: tab, web) : pressing(in: tab, web))
         if place.file { throw Refusal(message: "That is a file field; give it files with `upload`.") }
         let count = min(max(integer("count") ?? 1, 1), 3)
-        if string("button") != "right" { try await Weighty.confirm(place.what, in: tab, client: client) }
         let marked = await mark(web)
         let right = string("button") == "right", keys = modifiers(string("modifiers"))
         try stillOn(tab, site)
@@ -1985,6 +2049,8 @@ private struct Call {
             AgentCursor.play(.typing, in: web)
         }
         if flag("submit") {
+            try await returning(in: tab, web)
+            try stillOn(tab, site)
             await delivered(web, ["keyup"]) { AgentInput.press("Enter", in: web) }
             AgentCursor.play(.key("Enter"), in: web)
         }
@@ -2003,6 +2069,12 @@ private struct Call {
             for key in keys {
                 // A character typed is typing, and not into a secret field.
                 if key.count == 1 { _ = try await keyboard(in: tab, web) }
+                // Return and the space bar press what has the keyboard, and Return sends a form.
+                switch key.split(separator: "+").last?.lowercased() {
+                case "enter", "return": try await returning(in: tab, web)
+                case "space": try await returning("space", in: tab, web)
+                default: break
+                }
                 var known = true
                 await delivered(web, ["keyup"], limit: 0.2) { known = AgentInput.press(key, in: web) }
                 guard known else { throw Refusal(message: "Backlight doesn't know the key \(key).") }
@@ -2073,6 +2145,7 @@ private struct Call {
 
     func fillForm() async throws -> Reply {
         let (tab, web) = try await page(.act)
+        let site = AgentAccess.site(tab.url)
         guard let fields = arguments["fields"] as? [[String: Any]], !fields.isEmpty else {
             throw Refusal(message: "`fill_form` wants `fields`: a list of {ref, value}.")
         }
@@ -2096,12 +2169,15 @@ private struct Call {
             var end: [String: Any] = [:]
             if let button = integer("submit_ref") { end["ref"] = button }
             if let label = string("submit_label") { end["label"] = label; end["role"] = "button" }
-            let place = try await Call(arguments: end, client: client).place(in: tab, web)
+            let place = try await Call(arguments: end, client: client).pressing(in: tab, web)
+            try stillOn(tab, site)
             await delivered(web, ["mouseup"]) { AgentInput.click(web, at: place.point, right: false, count: 1, modifiers: []) }
             done.append("Clicked \(place.what).")
         } else if flag("submit") {
             let place = try await Call(arguments: ["ref": last], client: client).place(in: tab, web, typing: true)
             await delivered(web, ["mouseup"]) { AgentInput.click(web, at: place.point, right: false, count: 1, modifiers: []) }
+            try await returning(in: tab, web)
+            try stillOn(tab, site)
             await delivered(web, ["keyup"]) { AgentInput.press("Enter", in: web) }
             done.append("Pressed Return.")
         }
@@ -2144,6 +2220,7 @@ private struct Call {
         if done != "typed" { AgentInput.insert(query, in: web); await behind(web) }
         AgentCursor.play(.typing, in: web)
         if choice("submit") != false {
+            try await returning(in: tab, web)
             await delivered(web, ["keyup"]) { AgentInput.press("Enter", in: web) }
             AgentCursor.play(.key("Enter"), in: web)
         }
@@ -3932,20 +4009,20 @@ enum Weighty {
             case .send: "send or post"
             }
         }
-        /// Whole words or phrases, lowercased.
+        /// Whole words or phrases.
         var words: [String] {
             switch self {
-            case .pay: ["pay", "pay now", "buy", "buy now", "purchase", "checkout", "check out", "place order", "place your order",
-                        "complete order", "complete purchase", "confirm order", "confirm payment", "subscribe", "donate",
-                        "öde", "ödeme yap", "ödemeyi tamamla", "satın al", "hemen al", "siparişi tamamla", "sipariş ver",
-                        "siparişi onayla", "abone ol"]
-            case .delete: ["delete", "delete account", "remove", "erase", "destroy", "permanently delete", "empty trash",
-                           "sil", "kalıcı olarak sil", "hesabı sil", "hesabı kapat", "kaldır", "çöpü boşalt"]
-            case .send: ["send", "send now", "post", "publish", "submit", "reply", "tweet", "share", "transfer",
-                         "gönder", "yayınla", "paylaş", "yanıtla", "cevapla", "ilet", "transfer et"]
+            case .pay: WeightyWords.pay
+            case .delete: WeightyWords.delete
+            case .send: WeightyWords.send
             }
         }
     }
+
+    /// Whether anything is asked at all.
+    static var asks: Bool { !AgentAccess.bypass && Kind.allCases.contains(where: \.on) }
+    /// Stands for the words of what can't be looked into (a frame of another site that doesn't answer).
+    static let unseen = "\u{0}unseen"
 
     private static let allowedKey = "agent.confirm.allowed"
     /// Settings › Agents › Ask me before it presses › Sending a request again (the `api` tool's POST, PUT, DELETE).
@@ -3959,6 +4036,7 @@ enum Weighty {
         var what: String {
             switch stored.split(separator: "|", maxSplits: 1).last.map(String.init) {
             case "replay": "send a request again"
+            case "unseen": "press in frames it can't read"
             case let kind? where Kind(rawValue: kind) != nil: Kind(rawValue: kind)!.verb
             default: "act"
             }
@@ -3972,29 +4050,21 @@ enum Weighty {
         UserDefaults.standard.set((UserDefaults.standard.stringArray(forKey: allowedKey) ?? []).filter { $0 != item.stored }, forKey: allowedKey)
     }
 
-    /// What `what` (a control as `place` names it) would do, if it is one of the kinds that are on.
-    static func kind(of what: String) -> Kind? {
-        let text = what.lowercased()
-        // The control's own words: what follows its role, in quotes.
-        let words = text.split(whereSeparator: { "\"“”".contains($0) }).dropFirst().first.map(String.init) ?? text
-        let tokens = words.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
-        let joined = " " + tokens.joined(separator: " ") + " "
-        for kind in Kind.allCases where kind.on {
-            if kind.words.contains(where: { joined.contains(" \($0) ") }) { return kind }
-        }
-        return nil
-    }
-
-    static func confirm(_ what: String, in tab: Tab, client: String) async throws {
-        guard !AgentAccess.bypass, let kind = kind(of: what) else { return }
+    /// Asks before pressing `what`, when one of `words` (what the control says of itself) is one of the kinds that are on.
+    /// False when there was nothing to ask, or the person has allowed it here for good; throws when they say no.
+    static func confirm(_ what: String, words: [String], in tab: Tab, client: String) async throws -> Bool {
+        let unseen = words == [Weighty.unseen]
+        let kind = Kind.allCases.first { $0.on && WeightyWords.any($0.words, in: words) }
+        guard asks, unseen || kind != nil else { return false }
+        let verb = kind?.verb ?? "press something it can't name"
         let site = AgentAccess.site(tab.url) ?? "this page"
-        let remembered = "\(site)|\(kind.rawValue)"
-        if (UserDefaults.standard.stringArray(forKey: allowedKey) ?? []).contains(remembered) { return }
+        let remembered = "\(site)|\(kind?.rawValue ?? "unseen")"
+        if (UserDefaults.standard.stringArray(forKey: allowedKey) ?? []).contains(remembered) { return false }
         guard let web = tab.webView, web.window != nil || (tab.host as? BrowserWindow)?.window != nil else {
-            throw AgentAccess.Refusal(message: "Pressing \(what) would \(kind.verb), which the person wants to be asked about, and no Backlight window is open to ask in. Ask them to do it.")
+            throw AgentAccess.Refusal(message: "Pressing \(what) would \(verb), which the person wants to be asked about, and no Backlight window is open to ask in. Ask them to do it.")
         }
         let alert = NSAlert()
-        alert.messageText = "\(client.isEmpty ? "The agent" : client) wants to \(kind.verb) on \(site)"
+        alert.messageText = "\(client.isEmpty ? "The agent" : client) wants to \(verb) on \(site)"
         alert.informativeText = "It is about to press \(what.replacingOccurrences(of: #"^\[\d+\]\s*"#, with: "", options: .regularExpression))."
         alert.addButton(withTitle: "Don't Allow")
         alert.addButton(withTitle: "Allow Once")
@@ -4004,11 +4074,12 @@ enum Weighty {
             throw AgentAccess.Refusal(message: "The person did not answer the question in Backlight within a minute and a half, so nothing was done. Tell them it is waiting, or ask again.")
         }
         switch answer {
-        case .alertSecondButtonReturn: return
+        case .alertSecondButtonReturn: return true
         case .alertThirdButtonReturn:
             UserDefaults.standard.set((UserDefaults.standard.stringArray(forKey: allowedKey) ?? []) + [remembered], forKey: allowedKey)
+            return true
         default:
-            throw AgentAccess.Refusal(message: "The person said no to pressing \(what) (\(kind.verb)). Don't look for another way; tell them.")
+            throw AgentAccess.Refusal(message: "The person said no to pressing \(what) (\(verb)). Don't look for another way; tell them.")
         }
     }
 

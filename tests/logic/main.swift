@@ -7,6 +7,7 @@ func check(_ what: String, _ ok: Bool, _ got: @autoclosure () -> String = "") {
 func same<T: Equatable>(_ what: String, _ got: T, _ wanted: T) { check(what, got == wanted, "got \(got), wanted \(wanted)") }
 
 testLists()
+testWeighty()
 
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

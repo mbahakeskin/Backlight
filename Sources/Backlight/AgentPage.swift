@@ -678,6 +678,53 @@ enum AgentPage {
         return line(e, r || e.tagName.toLowerCase()).join(" ");
       };
 
+      // What a press would do, in the words of what is pressed, for the question asked before paying or deleting. `at` with
+      // {x, y}: what is at that point; {enter}: what Return does where the keyboard is (the control itself, or the button
+      // that sends the field's form); {space}: the control that has the keyboard. The nearest thing around that acts is
+      // what counts: a click lands on the icon or the span inside a button. `frame`: it is in a frame from another site,
+      // which answers for itself.
+      const outward = (n) => n.parentElement || (n.getRootNode && n.getRootNode().host) || (n.ownerDocument && n.ownerDocument.defaultView && n.ownerDocument.defaultView !== window && n.ownerDocument.defaultView.frameElement) || null;
+      const control = (e) => {
+        for (let n = e, i = 0; n && i < 60; n = outward(n), i++) {
+          if (n.tagName === "BODY" || n.tagName === "HTML") continue;
+          const r = role(n);
+          if (acting.has(r) || n.tagName === "LABEL" || clickable(n, r, getComputedStyle(n))) return n;
+        }
+        return null;
+      };
+      const wordsOf = (e) => {
+        if (!e || typable(e)) return e ? [name(e, role(e))] : [];
+        const own = e.tagName === "LABEL" && e.control && !typable(e.control) ? wordsOf(e.control) : [];
+        const picture = e.querySelector && e.querySelector("img[alt], svg title, [aria-label]");
+        return [...new Set([name(e, role(e)), e.getAttribute("aria-label"), e.getAttribute("title"), e.tagName === "INPUT" ? e.value : clean(e.innerText || e.textContent, 200),
+          picture ? picture.getAttribute("alt") || picture.getAttribute("aria-label") || picture.textContent : "", ...own].map((t) => clean(t, 200)).filter(Boolean))];
+      };
+      const sender = (field) => {
+        const form = field && field.form;
+        if (!form) return null;
+        const all = [...new Set([...form.elements, ...form.querySelectorAll('input[type="image"]')])]
+          .filter((b) => (b.tagName === "BUTTON" && b.type === "submit") || (b.tagName === "INPUT" && (b.type === "submit" || b.type === "image")));
+        return all.sort((a, b) => a.compareDocumentPosition(b) & 4 ? -1 : 1)[0] || null;
+      };
+      const pressed = (q) => {
+        let e;
+        if (q.enter || q.space) {
+          const held = focused();
+          if (held && held.tagName === "IFRAME") return { frame: { keyboard: true } };
+          if (!held || held === document.body) return { words: [] };
+          e = !typable(held) && held.tagName !== "SELECT" && !["checkbox", "radio"].includes(held.type) ? held : q.enter && held.tagName !== "TEXTAREA" ? sender(held) : null;
+        } else {
+          const hit = at(q.x, q.y);
+          if (hit && hit.tagName === "IFRAME") {
+            const b = box(hit);
+            return { frame: { x: q.x - b.x - hit.clientLeft, y: q.y - b.y - hit.clientTop, w: hit.clientWidth, h: hit.clientHeight } };
+          }
+          // Words that nothing says can be pressed: only when they are few, as a button's are, and not a paragraph.
+          e = control(hit) || (hit && hit.textContent.length <= 40 ? hit : null);
+        }
+        return e ? { words: wordsOf(e), what: describe(e) } : { words: [] };
+      };
+
       // A point on the element that is the element's, brought into view first.
       const spot = (r) => {
         const e = byRef(r);
@@ -693,7 +740,11 @@ enum AgentPage {
           for (const [fx, fy] of [[0.5, 0.5], [0.25, 0.5], [0.75, 0.5], [0.5, 0.25], [0.5, 0.75], [0.1, 0.5], [0.9, 0.5]]) {
             const x = Math.min(Math.max(b.x + b.w * fx, 1), innerWidth - 1), y = Math.min(Math.max(b.y + b.h * fy, 1), innerHeight - 1);
             const hit = at(x, y);
-            if (hit && (holds(e, hit) || holds(hit, e))) return { ...what, x, y };
+            if (hit && (holds(e, hit) || holds(hit, e))) {
+              // The words of the thing asked for, and of the one inside it that this very point is on.
+              const inner = control(hit);
+              return { ...what, x, y, words: [...new Set([...wordsOf(e), ...(inner && inner !== e ? wordsOf(inner) : [])])] };
+            }
           }
           return null;
         };
@@ -705,7 +756,8 @@ enum AgentPage {
         }
         if (found) return found;
         const last = box(e), x = last.x + last.w / 2, y = last.y + last.h / 2;
-        return { ...what, x, y, under: describe(at(x, y)) };
+        const over = at(x, y);
+        return { ...what, x, y, under: describe(over), words: [...new Set([...wordsOf(e), ...wordsOf(control(over))])] };
       };
 
       // What has the keyboard, through shadow trees and this site's own frames.
@@ -1105,7 +1157,7 @@ enum AgentPage {
         timer = setTimeout(finish, ms);
       });
 
-      return { tree, text, pageText, structured, resolve, guarded, find, findMany, spot, fill, insert, scroll, header, byRef, selection, inspect, quiet, language, vocabulary, mark, diff, searchField, markUp, markDown, links, since, arm, armed, frames, changed, settleFocus,
+      return { tree, text, pageText, structured, resolve, pressed, guarded, find, findMany, spot, fill, insert, scroll, header, byRef, selection, inspect, quiet, language, vocabulary, mark, diff, searchField, markUp, markDown, links, since, arm, armed, frames, changed, settleFocus,
         focus: focusNow,
         boxOf: (r) => { const e = byRef(r); return e ? box(e) : null; },
         show: (r) => { const e = byRef(r); if (!e) return false; e.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); return true; } };

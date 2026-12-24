@@ -1785,6 +1785,8 @@ private struct Call {
             }
             answer = found
         }
+        // Frames in frames, deeper than is looked: not known, so asked about.
+        if answer["frame"] != nil { return ([Weighty.unseen], "something deep in frames of other sites, whose words Backlight can't read") }
         return (answer["words"] as? [String] ?? [], answer["what"] as? String)
     }
 
@@ -1964,7 +1966,8 @@ private struct Call {
     func drag() async throws -> Reply {
         let (tab, web) = try await page(.act)
         let site = AgentAccess.site(tab.url)
-        let from = try await place(in: tab, web)
+        // A drag of a pixel inside a button is a press of it: asked about as one.
+        let from = try await pressing(in: tab, web)
         if from.file { throw Refusal(message: "That is a file field; give it files with `upload`.") }
         // The place where it lets go, asked for the same way.
         var end: [String: Any] = [:]
@@ -2412,7 +2415,8 @@ private struct Call {
             }
             files.append(URL(fileURLWithPath: path))
         }
-        let place = try await place(in: tab, web)
+        // What is clicked to open the chooser may be any button.
+        let place = try await pressing(in: tab, web)
         let site = AgentAccess.site(tab.url) ?? "this page"
         // Asked every time, unless nothing is: a file leaves the Mac for the site.
         if !AgentAccess.bypass {

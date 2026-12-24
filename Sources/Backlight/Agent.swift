@@ -744,9 +744,22 @@ nonisolated final class AgentConnection: @unchecked Sendable {
 
     fileprivate init(fd: Int32) { self.fd = fd }
 
+    /// Nothing once it is closed: its number is given to the next connection at once, and an answer written to the number
+    /// went to whoever connected next (a call begun by an agent that had left: three times of three).
     func send(_ data: Data) {
         lock.lock()
-        _ = AgentWire.write(data, to: fd)
+        if !closed { _ = AgentWire.write(data, to: fd) }
+        lock.unlock()
+    }
+
+    fileprivate func close() {
+        // First shut, so that an answer being written to an agent that doesn't read ends instead of holding this up.
+        shutdown(fd, SHUT_RDWR)
+        lock.lock()
+        if !closed {
+            closed = true
+            Darwin.close(fd)
+        }
         lock.unlock()
     }
 }
@@ -795,8 +808,8 @@ nonisolated final class AgentListener: @unchecked Sendable {
                     closed(connection)
                     lock.lock()
                     self?.open.remove(client)
-                    Darwin.close(client)
                     lock.unlock()
+                    connection.close()
                 }
             }
         }

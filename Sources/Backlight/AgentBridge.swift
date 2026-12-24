@@ -438,14 +438,14 @@ nonisolated enum AgentLink {
         // them): calls sent together, such as three clicks in one turn, would otherwise reach it in whatever order
         // their threads happened to run, and be done in that order.
         let sent = enabled ? submit(tool, carried.arguments, client: client, socketPath: socketPath, appPath: appPath) : nil
-        if let sent { lock.withLock { asked["\(id)"] = (sent.id, sent.fd) } }
+        lock.withLock { asked["\(id)"] = (sent?.id ?? 0, sent?.fd ?? -1) }
         DispatchQueue.global().async {
             let reply: (parts: [[String: Any]], failed: Bool)
             switch sent.map({ outcome(of: $0.waiter) }) {
             case .answered(let parts, let failed)?: reply = (parts, failed)
             case .lost? where !mayRepeat(tool, carried.arguments): reply = unknown(tool)
             // Never written, never begun, or one that only looks: asked again.
-            case .lost?, .unrun?, nil: reply = call(tool, carried.arguments, enabled: enabled, client: client, socketPath: socketPath, appPath: appPath)
+            case .lost?, .unrun?, nil: reply = call(tool, carried.arguments, enabled: enabled, client: client, socketPath: socketPath, appPath: appPath, asked: "\(carried.id)")
             }
             // One taken back wants no answer.
             if !finished(carried.id) { emit(["jsonrpc": "2.0", "id": carried.id, "result": ["content": reply.parts, "isError": reply.failed]]) }
@@ -460,15 +460,16 @@ nonisolated enum AgentLink {
     /// The agent has taken a call back (`notifications/cancelled`): the browser is told, and stops at its next step.
     static func cancel(_ id: Any) {
         let key = "\(id)"
-        guard let call = lock.withLock({ () -> (id: Int, fd: Int32)? in
-            // Not over a socket that has gone: its number may be another file's by now.
-            guard let call = asked[key], call.fd == socket else { return nil }
-            takenBack.insert(key)
-            return call
-        }), let data = try? JSONSerialization.data(withJSONObject: ["cancel": call.id]) else { return }
+        // Held while it is looked up and written: a socket is closed under the same lock (`drop`), so its number can't have
+        // become another file's in between.
         writing.lock()
+        defer { writing.unlock() }
+        guard let call = lock.withLock({ () -> (id: Int, fd: Int32)? in
+            guard let call = asked[key] else { return nil }
+            takenBack.insert(key)
+            return open.contains(call.fd) ? call : nil
+        }), let data = try? JSONSerialization.data(withJSONObject: ["cancel": call.id]) else { return }
         _ = AgentWire.write(data, to: call.fd)
-        writing.unlock()
     }
 
     /// The call is over; true when it had been taken back.
@@ -515,7 +516,9 @@ nonisolated enum AgentLink {
         waiter.semaphore.wait()
         guard let reply = waiter.reply else { return .lost }
         if reply["unrun"] as? Bool == true {
-            drop(waiter.fd)
+            // Not closed here: the lines after this one say the same of the other calls, which would be told that it isn't
+            // known whether they were done. The browser closes it.
+            lock.withLock { if socket == waiter.fd { socket = -1 } }
             return .unrun
         }
         missedLast = reply["missed"] as? Bool ?? false
@@ -556,7 +559,7 @@ nonisolated enum AgentLink {
         ([["type": "text", "text": text]], true)
     }
 
-    private static func call(_ tool: String, _ arguments: [String: Any], enabled: Bool, client: String, socketPath: String, appPath: String) -> (parts: [[String: Any]], failed: Bool) {
+    private static func call(_ tool: String, _ arguments: [String: Any], enabled: Bool, client: String, socketPath: String, appPath: String, asked key: String? = nil) -> (parts: [[String: Any]], failed: Bool) {
         guard enabled else {
             return failure("The agent isn't let into Backlight: the person turns that on in Backlight's Settings › Agents. Tell them; don't try another way.")
         }
@@ -568,6 +571,11 @@ nonisolated enum AgentLink {
             next += 1
             let fd = socket
             let waiter = Waiter(fd: fd)
+            // Taken back while it waited to be sent again; else it can be from now on, by its new number.
+            if let key {
+                guard !takenBack.contains(key) else { lock.unlock(); return failure("Taken back.") }
+                asked[key] = (id, fd)
+            }
             waiting[id] = waiter
             lock.unlock()
             guard let data = try? JSONSerialization.data(withJSONObject: request(id, tool, arguments, client)) else {
@@ -581,7 +589,8 @@ nonisolated enum AgentLink {
                 switch outcome(of: waiter) {
                 case .answered(let parts, let failed): return (parts, failed)
                 case .lost where !mayRepeat(tool, arguments): return unknown(tool)
-                case .lost, .unrun: break
+                case .unrun: continue
+                case .lost: break
                 }
             } else {
                 lock.lock(); waiting[id] = nil; lock.unlock()
@@ -604,7 +613,10 @@ nonisolated enum AgentLink {
         let stuck = waiting.filter { $0.value.fd == fd }
         for (id, waiter) in stuck { waiting[id] = nil; waiter.semaphore.signal() }
         lock.unlock()
-        if mine { Darwin.close(fd) }
+        guard mine else { return }
+        // Shut first: a write that is held up ends, and lets go of the lock.
+        shutdown(fd, SHUT_RDWR)
+        writing.withLock { Darwin.close(fd) }
     }
 
     /// Connected to the running browser, opening it (behind everything)

@@ -80,6 +80,7 @@ final class PageEyeDropper: NSObject, WKScriptMessageHandlerWithReply {
         open(options) {
           if (options && options.signal && options.signal.aborted) return Promise.reject(new DOMException('Aborted', 'AbortError'));
           return window.webkit.messageHandlers.\(name).postMessage('open').then((hex) => {
+            if (hex === 0) throw new DOMException('A click or a key press is needed first.', 'NotAllowedError');
             if (!hex) throw new DOMException('The user canceled the selection.', 'AbortError');
             return { sRGBHex: hex };
           });
@@ -89,9 +90,24 @@ final class PageEyeDropper: NSObject, WKScriptMessageHandlerWithReply {
     })();
     """, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
 
+    /// Whether the person has just clicked or pressed a key in the frame: asked in a world the page can't reach, by the one
+    /// way that doesn't count as a click itself (WebKit's public ones run a script as if the person had asked for it, and
+    /// the answer was always yes). No, on a WebKit without it.
+    private static func isActive(_ frame: WKFrameInfo, of web: WKWebView, _ done: @escaping @MainActor (Bool) -> Void) {
+        let ask = NSSelectorFromString("_evaluateJavaScript:withSourceURL:inFrame:inContentWorld:withUserGesture:completionHandler:")
+        guard web.responds(to: ask) else { return done(false) }
+        typealias Ask = @convention(c) (AnyObject, Selector, NSString, NSURL?, WKFrameInfo?, WKContentWorld, Bool, @escaping @convention(block) (AnyObject?, NSError?) -> Void) -> Void
+        unsafeBitCast(web.method(for: ask), to: Ask.self)(web, ask, "navigator.userActivation.isActive", nil, frame, .defaultClient, false) { answer, _ in
+            MainActor.assumeIsolated { done(answer as? Bool == true) }
+        }
+    }
+
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                                replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
-        MainActor.assumeIsolated {
+        // As the standard says, only just after a click or a key in that page or frame, and never two at once.
+        guard let web = message.webView else { return replyHandler(0, nil) }
+        Self.isActive(message.frameInfo, of: web) { [weak self] active in
+            guard let self, active, self.sampler == nil else { return replyHandler(0, nil) }
             let made = NSColorSampler()
             sampler = made
             made.show { [weak self] colour in

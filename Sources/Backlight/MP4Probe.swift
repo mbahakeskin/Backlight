@@ -56,20 +56,22 @@ enum MP4Probe {
         }
 
         /// Boxes between `start` and `end`, each looked into as far as it matters.
-        func walk(_ start: Int, _ end: Int, track: Bool) {
+        func walk(_ start: Int, _ end: Int, track: Bool, depth: Int = 0) {
+            // moov, trak, mdia, minf: no file goes deeper, and one made to would use the stack up.
+            guard depth < 8 else { return }
             var at = start
             while at + 8 <= end, let size32 = u32(at), let type = kind(at + 4) {
                 var size = size32, header = 8
-                if size == 1, let big = u64(at + 8) { size = Int(big); header = 16 }
+                if size == 1, let big = u64(at + 8) { size = big < Double(end - at) ? Int(big) : end - at; header = 16 }
                 else if size == 0 { size = end - at }
                 guard size >= header else { return }
                 let body = at + header
                 let stop = min(at + size, end)
                 switch type {
                 case "ftyp": sawFtyp = true
-                case "moov", "mdia", "minf": walk(body, stop, track: track)
-                case "trak": walk(body, stop, track: true)
-                case "mvex": walk(body, stop, track: track)
+                case "moov", "mdia", "minf": walk(body, stop, track: track, depth: depth + 1)
+                case "trak": walk(body, stop, track: true, depth: depth + 1)
+                case "mvex": walk(body, stop, track: track, depth: depth + 1)
                 case "mvhd":
                     if let version = bytes[safe: body] {
                         if version == 1 { movieScale = Double(u32(body + 20) ?? 0); movieDuration = u64(body + 24) ?? 0 }

@@ -9,6 +9,7 @@ func same<T: Equatable>(_ what: String, _ got: T, _ wanted: T) { check(what, got
 testLists()
 testWeighty()
 testAddresses()
+testMedia()
 
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

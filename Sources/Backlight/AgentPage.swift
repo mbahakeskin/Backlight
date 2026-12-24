@@ -61,7 +61,8 @@ enum AgentPage {
         if (!e || e.tagName !== "INPUT") return false;
         if (e.type === "password") return true;
         const hint = [e.getAttribute("autocomplete"), e.name, e.id].join(" ").toLowerCase();
-        return /cc-|one-time-code|password|card.?number|cvv|cvc|security.?code/.test(hint);
+        // Shown by the page's own eye button, a password is in a text field: known by what it is called, in Turkish too.
+        return /cc-|one-time-code|password|passwd|passcode|\bpwd|parola|sifre|şifre|card.?number|kart.?(no|num)|cvv|cvc|security.?code|guvenlik.?kodu/.test(hint.replace(/\u0307/g, ""));
       };
 
       // A password field and nothing else of the kind (not a card or a one-time code): the one the person may let the

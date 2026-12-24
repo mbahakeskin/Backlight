@@ -2697,7 +2697,7 @@ private struct Call {
         guard let found, found["cancelled"] == nil else {
             return .text("The person didn't pick anything (they pressed Esc, or a minute went by). Ask them again, or describe what to look for.")
         }
-        return .text(AgentPick.describe(found, in: tab))
+        return .text(AgentPick.describe(await AgentPick.withComponents(found, in: web), in: tab))
     }
 
     func selection() async throws -> Reply {

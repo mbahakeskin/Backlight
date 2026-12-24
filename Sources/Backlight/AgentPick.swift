@@ -63,33 +63,15 @@ enum AgentPick {
         if (plain.has(v.trim()) || (n === 'border' && /^0px/.test(v))) continue;
         styles[n] = v.length > 120 ? v.slice(0, 119) + '…' : v;
       }
-      const components = [];
-      let source = '';
-      const reactKey = Object.keys(el).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
-      if (reactKey) {
-        for (let f = el[reactKey], n = 0; f && n < 40 && components.length < 5; f = f.return, n++) {
-          if (typeof f.type === 'function') {
-            components.push('React ' + (f.type.displayName || f.type.name || 'Anonymous'));
-            if (!source && f._debugSource) source = f._debugSource.fileName + ':' + f._debugSource.lineNumber;
-          }
-        }
-      }
-      if (el.__vueParentComponent) {
-        for (let c = el.__vueParentComponent, n = 0; c && n < 40 && components.length < 5; c = c.parent, n++) {
-          const t = c.type || {};
-          components.push('Vue ' + (t.name || t.__name || 'Anonymous'));
-          if (!source && t.__file) source = t.__file;
-        }
-      } else if (el.__vue__) {
-        for (let c = el.__vue__, n = 0; c && n < 40 && components.length < 5; c = c.$parent, n++) {
-          components.push('Vue ' + ((c.$options && (c.$options.name || c.$options._componentTag)) || 'Anonymous'));
-        }
-      }
+      // For the page's own world to find it by (`components`), and gone in a moment.
+      const mark = Math.random().toString(36).slice(2);
+      el.setAttribute('data-backlight-picked', mark);
+      setTimeout(() => el.removeAttribute('data-backlight-picked'), 2000);
       const rect = el.getBoundingClientRect();
       const html = el.outerHTML || '';
       return {
         selector: path.join(' > '), tag, role, name: label || (text.length < 80 ? text : ''), text: text.length > 240 ? text.slice(0, 239) + '…' : text,
-        html: html.length > 1600 ? html.slice(0, 1599) + '…' : html, attrs, styles, components, source,
+        html: html.length > 1600 ? html.slice(0, 1599) + '…' : html, attrs, styles, mark,
         rect: { x: Math.round(rect.x), y: Math.round(rect.y), w: Math.round(rect.width), h: Math.round(rect.height) },
         page: location.href, scroll: { x: Math.round(scrollX), y: Math.round(scrollY) },
       };
@@ -135,6 +117,47 @@ enum AgentPick {
     });
     """#
 
+    /// The React or Vue components an element is made by, and the file: kept on the element by the page's own code, where
+    /// a script in a world of Backlight's can't see them. What the page answers is the page's word.
+    private static let components = #"""
+    const el = document.querySelector('[data-backlight-picked="' + mark + '"]');
+    if (!el) return null;
+    el.removeAttribute('data-backlight-picked');
+    const components = [];
+    let source = '';
+    const reactKey = Object.keys(el).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
+    if (reactKey) {
+      for (let f = el[reactKey], n = 0; f && n < 40 && components.length < 5; f = f.return, n++) {
+        if (typeof f.type === 'function') {
+          components.push('React ' + (f.type.displayName || f.type.name || 'Anonymous'));
+          if (!source && f._debugSource) source = f._debugSource.fileName + ':' + f._debugSource.lineNumber;
+        }
+      }
+    }
+    if (el.__vueParentComponent) {
+      for (let c = el.__vueParentComponent, n = 0; c && n < 40 && components.length < 5; c = c.parent, n++) {
+        const t = c.type || {};
+        components.push('Vue ' + (t.name || t.__name || 'Anonymous'));
+        if (!source && t.__file) source = t.__file;
+      }
+    } else if (el.__vue__) {
+      for (let c = el.__vue__, n = 0; c && n < 40 && components.length < 5; c = c.$parent, n++) {
+        components.push('Vue ' + ((c.$options && (c.$options.name || c.$options._componentTag)) || 'Anonymous'));
+      }
+    }
+    return { components, source };
+    """#
+
+    @MainActor
+    static func withComponents(_ found: [String: Any], in web: WKWebView) async -> [String: Any] {
+        guard let mark = found["mark"] as? String,
+              let said = try? await web.callAsyncJavaScript(components, arguments: ["mark": mark], in: nil, contentWorld: .page) as? [String: Any] else { return found }
+        var out = found
+        out["components"] = (said["components"] as? [Any] ?? []).prefix(5).compactMap { ($0 as? String).map { String($0.prefix(80)) } }
+        out["source"] = (said["source"] as? String).map { String($0.prefix(300)) }
+        return out
+    }
+
     /// What the agent is told of a pick, in words.
     @MainActor
     static func describe(_ found: [String: Any], in tab: Tab) -> String {
@@ -174,7 +197,7 @@ enum AgentPick {
             Task { @MainActor in
                 guard case .success(let value) = result, let found = value as? [String: Any], found["cancelled"] == nil else { return window.say("Nothing picked") }
                 if found["secret"] as? Bool == true { return window.say("That holds a secret: the agent can't have it") }
-                tab.picked = describe(found, in: tab)
+                tab.picked = describe(await withComponents(found, in: web), in: tab)
                 window.say("Picked. Ask the agent to look at it (it has it from selection).")
             }
         }

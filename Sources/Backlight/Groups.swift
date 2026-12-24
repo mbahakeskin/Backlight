@@ -89,13 +89,14 @@ extension BrowserWindow {
     /// The tab beside the group's others, at the end of them.
     private func place(_ tab: Tab, in group: TabGroup?) {
         guard let from = shell.tabs.firstIndex(of: tab) else { return }
+        let old = tab.group
         shell.tabs.remove(at: from)
         tab.group = group
         if let group, let last = shell.tabs.lastIndex(where: { $0.group === group }) {
             shell.tabs.insert(tab, at: last + 1)
-        } else if let group {
-            _ = group
-            shell.tabs.insert(tab, at: min(from, shell.tabs.count))
+        } else if let old, old !== group, let last = shell.tabs.lastIndex(where: { $0.group === old }), last >= from {
+            // Out of the middle of its old group: after it, or the group would be in two pieces.
+            shell.tabs.insert(tab, at: last + 1)
         } else {
             shell.tabs.insert(tab, at: min(from, shell.tabs.count))
         }
@@ -107,8 +108,7 @@ extension BrowserWindow {
         guard !tab.pinned else { return }
         askGroupName(initial: "Group \(shell.groups.count + 1)", title: "Name the new group") { [weak self] name in
             guard let self, self.shell.tabs.contains(tab) else { return }
-            tab.group = self.makeGroup(named: name, color: nil)
-            Session.touch()
+            self.place(tab, in: self.makeGroup(named: name, color: nil))
         }
     }
 

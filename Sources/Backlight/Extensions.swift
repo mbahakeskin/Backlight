@@ -134,6 +134,8 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
         watchForUpdates()
         Task {
             for item in installed {
+                // Turned off in Settings › Privacy: kept as it is, not started.
+                if item.id == Extensions.blockerID, UserDefaults.standard.object(forKey: Extensions.blockerWanted) as? Bool == false { continue }
                 do {
                     // One downloaded before goes in as it starts.
                     if ready[item.id]?.asks.isEmpty == true { try await applyUpdate(item.id) } else { try await load(item.id) }
@@ -319,12 +321,23 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
                     Debug.log("extension", "uBlock Origin Lite not added: \(error.localizedDescription)")
                     return
                 }
+            } else if !hasBlocker {
+                // Turned off before, and on again.
+                do { try await load(found.id) } catch { return Debug.log("extension", "uBlock Origin Lite not started: \(error.localizedDescription)") }
             }
             defaults.set(true, forKey: Extensions.blockerWanted)
             forgetFormerBlockers()
         } else if wanted == nil, asking {
             askForBlocker()
         }
+    }
+
+    /// Settings › Privacy › Block ads turned off: it stops at once, and keeps its own settings for when it is on again. The
+    /// switch only wrote down what was wanted before, and the blocking went on.
+    func stopBlocker() {
+        guard let running = contexts.first(where: { $0.uniqueIdentifier == Extensions.blockerID }) else { return }
+        unload(running)
+        Debug.log("extension", "uBlock Origin Lite turned off")
     }
 
     private func askForBlocker() {

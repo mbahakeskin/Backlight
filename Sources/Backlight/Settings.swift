@@ -311,7 +311,7 @@ private struct PrivacySettings: View {
                     Text("The Safari extension from its App Store app.")
                 }
                 .onChange(of: blocker) { _, on in
-                    guard on else { return }
+                    guard on else { return Extensions.shared.stopBlocker() }
                     Task { await Extensions.shared.addBlocker(asking: false) }
                 }
                 if blocker, !Extensions.shared.hasBlocker, Extensions.blockerOnThisMac() == nil {

@@ -44,8 +44,6 @@ enum Address {
             || host.hasSuffix(".test")
             || host == "127.0.0.1"
             || host == "0.0.0.0"
-            || host.hasPrefix("192.168.")
-            || host.hasPrefix("10.")
             || NetRetry.isLocal(host.lowercased())
             || NetRetry.isAddress(host)
         return URL(string: (local ? "http://" : "https://") + text)

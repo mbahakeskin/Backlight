@@ -100,8 +100,10 @@ enum NetRetry {
 
     /// An IPv4 address on a private network (or this Mac's).
     static func isAddress(_ host: String) -> Bool {
-        let parts = host.split(separator: ".").compactMap { Int($0) }
-        guard parts.count == 4 else { return false }
+        // Four numbers and nothing else: "10.0.0.1.example.com" has four too, and is anyone's.
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        let parts = labels.compactMap { UInt8($0) }
+        guard labels.count == 4, parts.count == 4 else { return false }
         return parts[0] == 10 || parts[0] == 127 || (parts[0] == 192 && parts[1] == 168)
             || (parts[0] == 172 && (16...31).contains(parts[1])) || (parts[0] == 169 && parts[1] == 254)
     }

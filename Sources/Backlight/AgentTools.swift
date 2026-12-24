@@ -2776,6 +2776,8 @@ private struct Call {
         case "sleep":
             guard tab !== window.shell.selected else { throw Refusal(message: "That tab is the one shown; the person is looking at it.") }
             guard !(await tab.askTyped()) else { throw Refusal(message: "\(name) holds something typed and not sent, which would be lost. Ask the person; they can unload it from the sidebar.") }
+            // Gone to meanwhile, perhaps.
+            guard tab !== window.shell.selected else { throw Refusal(message: "That tab is the one shown; the person is looking at it.") }
             tab.unload()
             return .text("Put \(name) to sleep.")
         case "move":

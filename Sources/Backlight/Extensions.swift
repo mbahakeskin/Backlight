@@ -46,10 +46,18 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
     private(set) var actions = 0
     /// How many times WebKit has asked for a popup, for the debug log.
     @ObservationIgnored private(set) var popupsAsked = 0
-    private(set) var installed: [Installed] = Store.read("extensions.json", as: [Installed].self) ?? []
+    private(set) var installed: [Installed] = Extensions.readInstalled()
     /// Newer versions downloaded and not yet put in, by id (ExtensionUpdates).
     var ready: [String: Ready] = [:]
     @ObservationIgnored var checkingUpdates = false
+
+    /// The ones added before. When any of them can't be read, nothing WebKit keeps for extensions now is taken for a
+    /// leftover from then on: what a password manager stored can't be had back (DiskUse.sweepExtensions).
+    private static func readInstalled() -> [Installed] {
+        let found = Store.list("extensions.json", as: Installed.self)
+        if !found.whole { DiskUse.spareExtensions() }
+        return found.items
+    }
 
     static var folder: URL { Store.folder.appendingPathComponent("Extensions", isDirectory: true) }
     static func folder(for id: String) -> URL { folder.appendingPathComponent(id, isDirectory: true) }
@@ -569,6 +577,7 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
         installed.removeAll { $0.id == id }
         Store.write(installed, to: "extensions.json")
         UserDefaults.standard.removeObject(forKey: Extensions.grantedKey(id))
+        DiskUse.spareNoMore(id)
         keepData()
         // What it stored goes too, once WebKit has let go of it. WebKit's
         // own way of removing an extension's data wants the extension still

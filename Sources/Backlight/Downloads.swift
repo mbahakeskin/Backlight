@@ -103,7 +103,7 @@ final class Downloads: NSObject, WKDownloadDelegate {
 
     private override init() {
         super.init()
-        items = (Store.read("downloads.json", as: [Record].self) ?? []).prefix(Downloads.kept + 20).map(\.item)
+        items = Store.list("downloads.json", as: Record.self).items.prefix(Downloads.kept + 20).map(\.item)
         // Off the main thread: a file on a drive that is gone can stall.
         let finished = items.filter { $0.state == .finished }
         let paths = finished.compactMap { item in item.file.map { (item.id, $0.path) } }

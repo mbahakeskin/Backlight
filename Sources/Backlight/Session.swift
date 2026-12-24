@@ -238,10 +238,13 @@ enum Session {
     private static func load(_ file: URL) -> Saved? {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        guard let data = try? Data(contentsOf: file),
-              var saved = try? decoder.decode(Saved.self, from: data),
-              !saved.windows.isEmpty
-        else { return nil }
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        guard var saved = try? decoder.decode(Saved.self, from: data) else {
+            // Written over in a moment by the session that begins now: the tabs it had are kept beside it.
+            Store.keepUnreadable(file)
+            return nil
+        }
+        guard !saved.windows.isEmpty else { return nil }
         // Written by a build that kept popouts too.
         saved.windows = saved.windows.compactMap { window in
             var window = window

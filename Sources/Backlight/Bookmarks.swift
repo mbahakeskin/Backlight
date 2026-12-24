@@ -35,11 +35,11 @@ final class Bookmarks {
     init(file: String) {
         self.file = file
         foldersFile = file.replacingOccurrences(of: "bookmarks", with: "bookmark-folders")
-        let folders = Store.read(foldersFile, as: [Folder].self) ?? []
+        let folders = Store.list(foldersFile, as: Folder.self).items
         self.folders = folders
         // A bookmark whose folder is gone (deleted by an older Backlight) is at the top.
         let known = Set(folders.map(\.id))
-        marks = (Store.read(file, as: [Mark].self) ?? []).map { mark in
+        marks = Store.list(file, as: Mark.self).items.map { mark in
             var mark = mark
             if let folder = mark.folder, !known.contains(folder) { mark.folder = nil }
             return mark
@@ -192,7 +192,7 @@ final class Archive {
 
     private init() {
         let cutoff = Date().addingTimeInterval(-30 * 86400)
-        entries = (Store.read("archive.json", as: [Entry].self) ?? []).filter { $0.date > cutoff }
+        entries = Store.list("archive.json", as: Entry.self).items.filter { $0.date > cutoff }
     }
 
     /// How long a tab goes unseen before it is archived. Twelve hours, or

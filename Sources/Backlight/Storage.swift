@@ -105,9 +105,27 @@ enum DiskUse {
         }
     }
 
+    /// The extensions whose data is kept although the list doesn't have them: those there when the list couldn't be read
+    /// whole (Extensions.readInstalled). One removed by hand comes off (`spareNoMore`).
+    private static let sparedKey = "extensions.spared"
+
+    static func spareExtensions() {
+        let there = (try? FileManager.default.contentsOfDirectory(atPath: extensionsFolder.path)) ?? []
+        let spared = Set(UserDefaults.standard.stringArray(forKey: sparedKey) ?? []).union(there.filter { !$0.hasPrefix(".") })
+        UserDefaults.standard.set(spared.sorted(), forKey: sparedKey)
+        Debug.log("storage", "the list of extensions didn't read whole: the data of \(spared.count) is kept whatever it says")
+    }
+
+    static func spareNoMore(_ id: String) {
+        guard var spared = UserDefaults.standard.stringArray(forKey: sparedKey) else { return }
+        spared.removeAll { $0 == id }
+        UserDefaults.standard.set(spared.isEmpty ? nil : spared, forKey: sparedKey)
+    }
+
     /// What WebKit kept for extensions that are no longer installed, deleted.
     /// `scheme` is the one their pages are served from.
-    static func sweepExtensions(keeping installed: Set<String>, scheme: String) {
+    static func sweepExtensions(keeping listed: Set<String>, scheme: String) {
+        let installed = listed.union(UserDefaults.standard.stringArray(forKey: sparedKey) ?? [])
         let folder = extensionsFolder
         let sites = sitesFolder
         DispatchQueue.global(qos: .utility).async {

@@ -48,7 +48,7 @@ final class History {
 
     init(file: String) {
         self.file = file
-        visits = Store.read(file, as: [Visit].self) ?? []
+        visits = Store.list(file, as: Visit.self).items
     }
 
     /// A page finished loading in an ordinary tab. The same address again

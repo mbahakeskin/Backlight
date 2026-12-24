@@ -14,6 +14,40 @@ enum Store {
         return try? decoder.decode(type, from: data)
     }
 
+    /// A list, an item at a time when it doesn't read whole: one item an older or newer Backlight wrote otherwise used to
+    /// make the whole list count as empty, and the next save wrote that over it. `whole` is false when anything was left
+    /// out; the file as it was is then kept beside it (`keepUnreadable`).
+    static func list<T: Decodable>(_ name: String, as type: T.Type) -> (items: [T], whole: Bool) {
+        let file = folder.appendingPathComponent(name)
+        guard FileManager.default.fileExists(atPath: file.path) else { return ([], true) }
+        // There and not to be read (its permissions, the disk): not an empty list either.
+        guard let data = try? Data(contentsOf: file) else { return ([], false) }
+        let found = items(of: data, as: type)
+        if !found.whole { keepUnreadable(file) }
+        return found
+    }
+
+    nonisolated static func items<T: Decodable>(of data: Data, as type: T.Type) -> (items: [T], whole: Bool) {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        if let all = try? decoder.decode([T].self, from: data) { return (all, true) }
+        guard let each = try? decoder.decode([Perhaps<T>].self, from: data) else { return ([], false) }
+        return (each.compactMap(\.value), false)
+    }
+
+    private nonisolated struct Perhaps<T: Decodable>: Decodable {
+        let value: T?
+        init(from decoder: any Decoder) { value = try? T(from: decoder) }
+    }
+
+    /// The file as it is now, copied to `<name>.unreadable` before anything writes over it.
+    static func keepUnreadable(_ file: URL) {
+        let copy = file.appendingPathExtension("unreadable")
+        try? FileManager.default.removeItem(at: copy)
+        try? FileManager.default.copyItem(at: file, to: copy)
+        NSLog("Backlight: %@ has something in it that can't be read; it is kept as %@", file.lastPathComponent, copy.lastPathComponent)
+    }
+
     nonisolated static func write<T: Encodable>(_ value: T, to name: String) {
         // After an update has passed everything on, what this core holds is old (Handover).
         guard !Retired.now else { return }

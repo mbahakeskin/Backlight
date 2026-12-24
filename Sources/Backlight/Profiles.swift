@@ -51,7 +51,7 @@ final class Profiles {
     private(set) var list: [Profile]
 
     private init() {
-        let saved = Store.read("profiles.json", as: [Saved].self) ?? []
+        let saved = Store.list("profiles.json", as: Saved.self).items
         var found = saved.map { Profile(id: $0.id, name: $0.name, color: $0.color, isMain: $0.main) }
         if !found.contains(where: \.isMain) { found.insert(Profile(name: "Main", color: 0, isMain: true), at: 0) }
         // The main one always first.

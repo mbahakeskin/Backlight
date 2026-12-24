@@ -272,9 +272,12 @@ enum Session {
     private static let closedFile = Store.folder.appendingPathComponent("session.closed.json")
     private static let closedKept = 10
 
-    /// A window is about to go, its tabs still in it. Quitting doesn't close the windows, so doesn't come here.
+    /// Set once the quit is certain: AppKit closes the windows on the way out, and those come back by themselves.
+    static var quitting = false
+
+    /// A window is about to go, its tabs still in it.
     static func keepClosed(_ window: BrowserWindow) {
-        guard !Retired.now, let closing = savedWindow(window) else { return }
+        guard !Retired.now, !quitting, let closing = savedWindow(window) else { return }
         keepClosedWindows(Array(((load(closedFile)?.windows ?? []) + [closing]).suffix(closedKept)))
     }
 

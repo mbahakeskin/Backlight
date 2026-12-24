@@ -144,6 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 SessionCookies.save {
                     Trail.note("quit.saved")
                     Debug.flush()
+                    Session.quitting = true
                     NSApp.reply(toApplicationShouldTerminate: true)
                 }
             }

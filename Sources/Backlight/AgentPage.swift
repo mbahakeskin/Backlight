@@ -515,15 +515,17 @@ enum AgentPage {
       // The one thing a call means by `label` (what it says), `selector` (CSS),
       // `role` and `nth`, instead of a ref: the page is searched when the call
       // is made, so a number that has died with a page change is not needed.
+      // Compared with the Turkish i's as one letter: "HESABI SİL" is "hesabı sil" (toLowerCase alone makes it "hesabi si̇l").
+      const low = (s) => String(s).replace(/[İIı]/g, "i").toLowerCase();
       const resolve = (q) => {
-        const want = q.label ? String(q.label).toLowerCase().replace(/\s+/g, " ").trim() : "";
+        const want = q.label ? low(q.label).replace(/\s+/g, " ").trim() : "";
         const role_ = q.role ? String(q.role).toLowerCase() : "";
         const found = [];
         let bad = false;
         const rank = (text) => {
           if (!want) return 1;
-          const t = String(text || "").toLowerCase().replace(/\s+/g, " ").trim();
-          return t === want ? 4 : t.startsWith(want) ? 3 : t.includes(want) ? 2 : 0;
+          const t = low(text || "").replace(/\s+/g, " ").trim();
+          return String(text || "").trim() === String(q.label).trim() ? 5 : t === want ? 4 : t.startsWith(want) ? 3 : t.includes(want) ? 2 : 0;
         };
         const walk = (node, text) => {
           for (const c of kids(node)) {
@@ -589,13 +591,13 @@ enum AgentPage {
       const find = (query, limit, offset, regex) => {
         let re = null;
         if (regex) { try { re = new RegExp(query, "i"); } catch (error) { return "That isn't a regular expression: " + query; } }
-        const q = query.toLowerCase().trim(), out = [];
-        const hit = (said) => re ? re.test(said) : said.toLowerCase().includes(q);
+        const q = low(query).trim(), out = [];
+        const hit = (said) => re ? re.test(said) : low(said).includes(q);
         // The closest words first: a control that is called what was asked for, then one that starts with it, then one
         // that has it among its words, then the rest; what is in view before what is not; the page's own order otherwise.
         const closeness = (said) => {
           if (re) return 3;
-          const n = clean(said, 200).toLowerCase();
+          const n = low(clean(said, 200));
           if (n === q) return 0;
           if (n.startsWith(q)) return 1;
           return new RegExp("(^|[^\\p{L}\\p{N}])" + q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "($|[^\\p{L}\\p{N}])", "u").test(n) ? 2 : 3;
@@ -787,9 +789,9 @@ enum AgentPage {
         if (e.disabled) return "It is disabled.";
         const tag = e.tagName;
         if (tag === "SELECT") {
-          const want = String(value).toLowerCase();
-          const option = [...e.options].find((o) => o.value === String(value)) || [...e.options].find((o) => clean(o.textContent).toLowerCase() === want)
-            || [...e.options].find((o) => clean(o.textContent).toLowerCase().includes(want));
+          const want = low(value);
+          const option = [...e.options].find((o) => o.value === String(value)) || [...e.options].find((o) => low(clean(o.textContent)) === want)
+            || [...e.options].find((o) => low(clean(o.textContent)).includes(want));
           if (!option) return "It has no such choice. It has: " + [...e.options].slice(0, 30).map((o) => clean(o.textContent, 40)).join(" | ");
           e.value = option.value; events(e);
           return "Chose " + JSON.stringify(clean(option.textContent, 60)) + ".";

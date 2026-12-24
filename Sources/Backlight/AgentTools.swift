@@ -1002,7 +1002,7 @@ private struct Call {
             return text.count > 90 ? String(text.prefix(89)) + "…" : text
         }
         var notable: [String] = [], others = 0
-        for entry in tab.logged where entry.kind == "network" && entry.id > tab.actionMark {
+        for entry in tab.logged where entry.kind == "network" && entry.id > tab.actionMark && entry.site == AgentAccess.site(tab.url) {
             let text = entry.text as NSString
             guard let m = Call.calling.firstMatch(in: entry.text, range: NSRange(location: 0, length: text.length)) else { continue }
             let method = text.substring(with: m.range(at: 1)), address = text.substring(with: m.range(at: 2)), status = text.substring(with: m.range(at: 3))
@@ -2990,7 +2990,7 @@ private struct Call {
         try developer()
         let (tab, _) = try await page(.read)
         if network, let number = integer("show") {
-            guard let entry = tab.logged.first(where: { $0.id == number && $0.kind == "network" }) else {
+            guard let entry = tab.logged.first(where: { $0.id == number && $0.kind == "network" && $0.site == AgentAccess.site(tab.url) }) else {
                 throw Refusal(message: "No request numbered \(number) is noted; `network` lists them.")
             }
             guard !entry.detail.isEmpty else {
@@ -3001,9 +3001,10 @@ private struct Call {
             return .text(entry.detail)
         }
         let pattern = string("pattern")?.lowercased()
-        let errors = flag("only_errors")
+        let errors = flag("only_errors"), here = AgentAccess.site(tab.url)
         let lines = tab.logged.filter { entry in
-            guard (entry.kind == "network") == network else { return false }
+            // What another site did in this tab before is not this one's to tell.
+            guard (entry.kind == "network") == network, entry.site == here else { return false }
             if errors, entry.kind != "error" { return false }
             if let pattern, !entry.text.lowercased().contains(pattern) { return false }
             return true
@@ -3126,7 +3127,7 @@ private struct Call {
         let (tab, web) = try await page(.act)
         struct Made { let id: Int; let method: String; let url: String; let status: String; let ms: String; let call: Int }
         var made: [Made] = []
-        for entry in tab.logged where entry.kind == "network" {
+        for entry in tab.logged where entry.kind == "network" && entry.site == AgentAccess.site(tab.url) {
             let text = entry.text as NSString
             guard let m = Call.calling.firstMatch(in: entry.text, range: NSRange(location: 0, length: text.length)) else { continue }
             made.append(Made(id: entry.id, method: text.substring(with: m.range(at: 1)), url: text.substring(with: m.range(at: 2)),

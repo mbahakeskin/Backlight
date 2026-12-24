@@ -1688,7 +1688,8 @@ enum AgentPage {
             }
             let frame = body["frame"] as? String ?? ""
             tab.logSerial += 1
-            tab.logged.append(Tab.Logged(id: tab.logSerial, date: Date(), kind: kind, text: frame.isEmpty ? text : "[\(frame)] \(text)", detail: body["detail"] as? String ?? "", call: (body["call"] as? NSNumber)?.intValue ?? 0))
+            tab.logged.append(Tab.Logged(id: tab.logSerial, date: Date(), kind: kind, text: frame.isEmpty ? text : "[\(frame)] \(text)", detail: body["detail"] as? String ?? "",
+                                         site: AgentAccess.site(message.frameInfo.isMainFrame ? message.frameInfo.request.url ?? tab.url : tab.url), call: (body["call"] as? NSNumber)?.intValue ?? 0))
             if tab.logged.count > 600 { tab.logged.removeFirst(tab.logged.count - 600) }
         }
     }

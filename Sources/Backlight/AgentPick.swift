@@ -183,7 +183,7 @@ enum AgentPick {
         if let html = found["html"] as? String { lines.append("HTML:\n\(html)") }
         // What went wrong lately in the page, when the developer tools are on.
         if AgentPower.developer.isOn {
-            let trouble = tab.logged.suffix(80).filter { $0.kind == "error" || ($0.kind == "network" && ($0.text.contains("→ 4") || $0.text.contains("→ 5") || $0.text.contains("failed"))) }.suffix(5)
+            let trouble = tab.logged.suffix(80).filter { $0.site == AgentAccess.site(tab.url) }.filter { $0.kind == "error" || ($0.kind == "network" && ($0.text.contains("→ 4") || $0.text.contains("→ 5") || $0.text.contains("failed"))) }.suffix(5)
             if !trouble.isEmpty { lines.append("Recent errors in the page:\n" + trouble.map { "  [\($0.kind)] \($0.text.prefix(200))" }.joined(separator: "\n")) }
         }
         return lines.joined(separator: "\n")

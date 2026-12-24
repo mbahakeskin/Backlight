@@ -228,6 +228,8 @@ final class Tab: NSObject, Identifiable {
         let text: String
         /// For a network line, with the bodies turned on: the whole of it.
         let detail: String
+        /// Whose page it was: a tab goes from site to site, and the agent may be let into one and not the other.
+        let site: String?
         /// For a call that changes something: which of `rawCalls` it is.
         var call = 0
     }

@@ -21,7 +21,10 @@ enum AgentBridge {
                   let method = message["method"] as? String
             else { continue }
             // Without an id it is a notice, and wants no answer.
-            guard let id = message["id"] else { continue }
+            guard let id = message["id"] else {
+                if method == "notifications/cancelled", let back = (message["params"] as? [String: Any])?["requestId"] { AgentLink.cancel(back) }
+                continue
+            }
             let parameters = message["params"] as? [String: Any] ?? [:]
             switch method {
             case "initialize":
@@ -435,6 +438,7 @@ nonisolated enum AgentLink {
         // them): calls sent together, such as three clicks in one turn, would otherwise reach it in whatever order
         // their threads happened to run, and be done in that order.
         let sent = enabled ? submit(tool, carried.arguments, client: client, socketPath: socketPath, appPath: appPath) : nil
+        if let sent { lock.withLock { asked["\(id)"] = (sent.id, sent.fd) } }
         DispatchQueue.global().async {
             let reply: (parts: [[String: Any]], failed: Bool)
             switch sent.map({ outcome(of: $0.waiter) }) {
@@ -443,8 +447,35 @@ nonisolated enum AgentLink {
             // Never written, never begun, or one that only looks: asked again.
             case .lost?, .unrun?, nil: reply = call(tool, carried.arguments, enabled: enabled, client: client, socketPath: socketPath, appPath: appPath)
             }
-            emit(["jsonrpc": "2.0", "id": carried.id, "result": ["content": reply.parts, "isError": reply.failed]])
+            // One taken back wants no answer.
+            if !finished(carried.id) { emit(["jsonrpc": "2.0", "id": carried.id, "result": ["content": reply.parts, "isError": reply.failed]]) }
             gate.signal()
+        }
+    }
+
+    /// The calls the agent has asked and not been answered, by its own number for them: the browser's, and the socket.
+    private nonisolated(unsafe) static var asked: [String: (id: Int, fd: Int32)] = [:]
+    private nonisolated(unsafe) static var takenBack: Set<String> = []
+
+    /// The agent has taken a call back (`notifications/cancelled`): the browser is told, and stops at its next step.
+    static func cancel(_ id: Any) {
+        let key = "\(id)"
+        guard let call = lock.withLock({ () -> (id: Int, fd: Int32)? in
+            // Not over a socket that has gone: its number may be another file's by now.
+            guard let call = asked[key], call.fd == socket else { return nil }
+            takenBack.insert(key)
+            return call
+        }), let data = try? JSONSerialization.data(withJSONObject: ["cancel": call.id]) else { return }
+        writing.lock()
+        _ = AgentWire.write(data, to: call.fd)
+        writing.unlock()
+    }
+
+    /// The call is over; true when it had been taken back.
+    private static func finished(_ id: Any) -> Bool {
+        lock.withLock {
+            asked["\(id)"] = nil
+            return takenBack.remove("\(id)") != nil
         }
     }
 

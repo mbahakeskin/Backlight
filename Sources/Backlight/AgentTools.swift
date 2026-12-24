@@ -476,6 +476,8 @@ enum AgentTools {
     }
 
     private static func perform(_ name: String, _ arguments: [String: Any], for client: String) async -> Reply {
+        // Taken back while it waited for its turn, or between two steps of a batch.
+        if AgentCaller.isGone { return .failure(AgentCaller.farewell) }
         do {
             let call = Call(arguments: arguments, client: client)
             // The tools that ask about no site are stopped with the rest.
@@ -2476,7 +2478,7 @@ private struct Call {
         var lastLook = Date.distantPast
         while true {
             let remaining = until.timeIntervalSinceNow
-            if remaining <= 0 { break }
+            if remaining <= 0 || AgentCaller.isGone { break }
             if web.isLoading { await tab.settled(atMost: remaining) }
             else {
                 do { _ = try await script("return await __agent.changed(ms);", ["ms": remaining * 1000], in: web, timeout: remaining + 5, leaving: tab) }
@@ -2574,7 +2576,7 @@ private struct Call {
             }
             if missing.isEmpty { return (true, holding, missing) }
             let remaining = until.timeIntervalSinceNow
-            if remaining <= 0 { return (false, holding, missing) }
+            if remaining <= 0 || AgentCaller.isGone { return (false, holding, missing) }
             // A load under way ends when it ends.
             if web.isLoading { await tab.settled(atMost: remaining); continue }
             var wake = remaining

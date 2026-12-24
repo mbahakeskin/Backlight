@@ -310,16 +310,26 @@ final class AgentAccess {
     // MARK: - connections
 
     @ObservationIgnored private var connections: [ObjectIdentifier: String] = [:]
+    /// The calls under way for each connection, by the number it gave them.
+    @ObservationIgnored private var callers: [ObjectIdentifier: [Int: AgentCaller]] = [:]
 
     private func received(_ data: Data, from connection: AgentConnection) {
         guard let message = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
         let key = ObjectIdentifier(connection)
-        let client = message["client"] as? String ?? "An agent"
+        let client = message["client"] as? String ?? connections[key] ?? "An agent"
         if connections[key] != client {
             connections[key] = client
             clients = connections.values.sorted()
             Debug.log("agent", "\(client) connected")
             Trail.note("agent.connect", ["clients": connections.count])
+        }
+        // The agent doesn't want it any more: what of it isn't done is not done.
+        if let back = message["cancel"] as? Int {
+            callers[key]?[back]?.leave()
+            kept?.removeAll { data, from in
+                from === connection && ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["id"] as? Int == back
+            }
+            return
         }
         guard let id = message["id"], let tool = message["tool"] as? String else { return }
         if kept != nil {
@@ -328,10 +338,14 @@ final class AgentAccess {
         }
         let arguments = message["args"] as? [String: Any] ?? [:]
         underway += 1
+        let caller = AgentCaller(session: client == "Backlight --call" ? client : message["session"] as? String ?? client)
+        let number = id as? Int
+        if let number { callers[key, default: [:]][number] = caller }
         Task {
             // Turned off while it was connected: nothing more.
-            let reply = AgentAccess.enabled ? await AgentTools.run(tool, arguments, for: client)
+            let reply = AgentAccess.enabled ? await AgentCaller.$now.withValue(caller) { await AgentTools.run(tool, arguments, for: client) }
                 : .failure("The agent was turned off in Backlight's Settings › Agents. Tell the person; don't try another way.")
+            if let number { callers[key]?[number] = nil }
             // Written down and sent on another thread: a picture is hundreds of kilobytes of text,
             // and the main thread is the person's.
             let answer = AgentAnswer(value: ["id": id, "content": reply.parts, "error": reply.failed, "missed": reply.missed])
@@ -343,6 +357,7 @@ final class AgentAccess {
     }
 
     private func gone(_ connection: AgentConnection) {
+        callers.removeValue(forKey: ObjectIdentifier(connection))?.values.forEach { $0.leave() }
         guard let client = connections.removeValue(forKey: ObjectIdentifier(connection)) else { return }
         clients = connections.values.sorted()
         Debug.log("agent", "\(client) disconnected")
@@ -500,10 +515,12 @@ final class AgentAccess {
         case nil: if AgentAccess.bypass { return }
         }
         let key = "\(kind.rawValue) \(site)"
-        let task = asking[key] ?? Task { await self.ask(kind, site: site, for: client, over: window) }
+        // Asked for whoever waits for it, not for this call alone: others may be waiting for the same answer.
+        let task = asking[key] ?? AgentCaller.$now.withValue(nil) { Task { await self.ask(kind, site: site, for: client, over: window) } }
         asking[key] = task
         let allowed = await task.value
         asking[key] = nil
+        if AgentCaller.isGone { throw Refusal(message: AgentCaller.farewell) }
         if !allowed { throw Refusal(message: denied(kind, site)) }
     }
 
@@ -585,13 +602,15 @@ final class AgentAccess {
     /// unanswered.
     static func show(_ alert: NSAlert, over window: NSWindow?) async -> NSApplication.ModalResponse? {
         guard let window = window ?? Windows.front?.window else { return nil }
+        let caller = AgentCaller.now
         if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
         return await withCheckedContinuation { continuation in
             var answered = false
             alert.beginSheetModal(for: window) { response in
                 guard !answered else { return }
                 answered = true
-                continuation.resume(returning: response == .abort ? nil : response)
+                // Said yes to an agent that has left since: to nobody.
+                continuation.resume(returning: response == .abort || caller?.gone == true ? nil : response)
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 90) {
                 guard !answered else { return }

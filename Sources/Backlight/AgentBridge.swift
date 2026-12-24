@@ -14,6 +14,7 @@ enum AgentBridge {
         // Read here, on the main thread: the calls themselves run on others.
         let socketPath = AgentAccess.socket
         let appPath = Bundle.main.bundleURL.path
+        AgentLink.again = AgentTools.onlyLooking
         while let line = readLine(strippingNewline: true) {
             guard let data = line.data(using: .utf8),
                   let message = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -83,6 +84,7 @@ enum AgentBridge {
             FileHandle.standardError.write(Data((text + "\n").utf8))
             exit(status)
         }
+        AgentLink.again = AgentTools.onlyLooking
         guard let at = arguments.firstIndex(of: "--call") else { quit("Usage: Backlight --call <tool> ['{\"json\": \"arguments\"}' | key=value ...]", 2) }
         // Flags may stand before `--call` too (`Backlight --raw --call ...`): taken as if after it.
         let known: Set<String> = ["--json", "--dry-run", "--raw", "--keep"]
@@ -434,11 +436,12 @@ nonisolated enum AgentLink {
         // their threads happened to run, and be done in that order.
         let sent = enabled ? submit(tool, carried.arguments, client: client, socketPath: socketPath, appPath: appPath) : nil
         DispatchQueue.global().async {
-            var reply: (parts: [[String: Any]], failed: Bool)
-            if let sent, let answered = answer(to: sent) {
-                reply = answered
-            } else {
-                reply = call(tool, carried.arguments, enabled: enabled, client: client, socketPath: socketPath, appPath: appPath)
+            let reply: (parts: [[String: Any]], failed: Bool)
+            switch sent.map({ outcome(of: $0.waiter) }) {
+            case .answered(let parts, let failed)?: reply = (parts, failed)
+            case .lost? where !mayRepeat(tool, carried.arguments): reply = unknown(tool)
+            // Never written, never begun, or one that only looks: asked again.
+            case .lost?, .unrun?, nil: reply = call(tool, carried.arguments, enabled: enabled, client: client, socketPath: socketPath, appPath: appPath)
             }
             emit(["jsonrpc": "2.0", "id": carried.id, "result": ["content": reply.parts, "isError": reply.failed]])
             gate.signal()
@@ -458,8 +461,7 @@ nonisolated enum AgentLink {
         let waiter = Waiter(fd: fd)
         waiting[id] = waiter
         lock.unlock()
-        let request: [String: Any] = ["id": id, "tool": tool, "args": arguments, "client": client]
-        guard let data = try? JSONSerialization.data(withJSONObject: request) else {
+        guard let data = try? JSONSerialization.data(withJSONObject: request(id, tool, arguments, client)) else {
             lock.lock(); waiting[id] = nil; lock.unlock()
             return nil
         }
@@ -474,12 +476,41 @@ nonisolated enum AgentLink {
         return Sent(waiter: waiter, fd: fd, id: id)
     }
 
-    /// The browser's answer to a call written by `submit`; nil when the socket went before it came.
-    private static func answer(to sent: Sent) -> (parts: [[String: Any]], failed: Bool)? {
-        sent.waiter.semaphore.wait()
-        guard let reply = sent.waiter.reply else { return nil }
+    /// How a call that was written ended. `lost`: the socket went before the answer came, and whether it was done isn't
+    /// known. `unrun`: the browser says it did not begin it (it was handing over to an update), and drops the socket.
+    private enum Outcome { case answered([[String: Any]], Bool), unrun, lost }
+
+    private static func outcome(of waiter: Waiter) -> Outcome {
+        waiter.semaphore.wait()
+        guard let reply = waiter.reply else { return .lost }
+        if reply["unrun"] as? Bool == true {
+            drop(waiter.fd)
+            return .unrun
+        }
         missedLast = reply["missed"] as? Bool ?? false
-        return (reply["content"] as? [[String: Any]] ?? [], reply["error"] as? Bool ?? false)
+        return .answered(reply["content"] as? [[String: Any]] ?? [], reply["error"] as? Bool ?? false)
+    }
+
+    /// The tools that may be sent a second time when it isn't known whether the first was done: they only look
+    /// (AgentTools.onlyLooking). A click sent again is a second click: it went three times to a browser that took the
+    /// call and was gone before it answered.
+    nonisolated(unsafe) static var again: Set<String> = []
+
+    private static func mayRepeat(_ tool: String, _ arguments: [String: Any]) -> Bool {
+        // `table` follows a Next button when it is given one.
+        again.contains(tool) && arguments["next"] == nil
+    }
+
+    private static func unknown(_ tool: String) -> (parts: [[String: Any]], failed: Bool) {
+        failure("Backlight took this `\(tool)` and the connection ended before it answered, so it isn't known whether it was done. It was not sent again. Look first (`read_page`, `screenshot`, `tabs`) whether it happened, then decide.")
+    }
+
+    /// This program's own word for itself, the same over a reconnection: the tab it opened last is kept by it.
+    private static let session = UUID().uuidString
+
+    /// `resends`: an answer of "unrun" is understood.
+    private static func request(_ id: Int, _ tool: String, _ arguments: [String: Any], _ client: String) -> [String: Any] {
+        ["id": id, "tool": tool, "args": arguments, "client": client, "session": session, "resends": true]
     }
 
     /// Whether the last answer was a plain "no" (nothing found, the wait ran out): `--call` ends with status 4 for it.
@@ -508,8 +539,7 @@ nonisolated enum AgentLink {
             let waiter = Waiter(fd: fd)
             waiting[id] = waiter
             lock.unlock()
-            let request: [String: Any] = ["id": id, "tool": tool, "args": arguments, "client": client]
-            guard let data = try? JSONSerialization.data(withJSONObject: request) else {
+            guard let data = try? JSONSerialization.data(withJSONObject: request(id, tool, arguments, client)) else {
                 lock.lock(); waiting[id] = nil; lock.unlock()
                 return failure("That call couldn't be written down.")
             }
@@ -517,10 +547,10 @@ nonisolated enum AgentLink {
             let sent = AgentWire.write(data, to: fd)
             writing.unlock()
             if sent {
-                waiter.semaphore.wait()
-                if let reply = waiter.reply {
-                    missedLast = reply["missed"] as? Bool ?? false
-                    return (reply["content"] as? [[String: Any]] ?? [], reply["error"] as? Bool ?? false)
+                switch outcome(of: waiter) {
+                case .answered(let parts, let failed): return (parts, failed)
+                case .lost where !mayRepeat(tool, arguments): return unknown(tool)
+                case .lost, .unrun: break
                 }
             } else {
                 lock.lock(); waiting[id] = nil; lock.unlock()

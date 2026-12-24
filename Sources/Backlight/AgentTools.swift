@@ -79,6 +79,12 @@ enum AgentTools {
         "description": "\"page\" (the default): what is on the page that can be clicked or filled (the first 40 in the view). \"none\": only where the tab is.",
     ]
 
+    /// The tools that change nothing, so that one may be asked again when its answer was lost (AgentLink.again). Not `pick`,
+    /// which asks the person.
+    static var onlyLooking: Set<String> {
+        Set(catalogue.filter { ($0["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool == true }.compactMap { $0["name"] as? String }).subtracting(["pick"])
+    }
+
     /// Every tool with its whole description: what `help` gives, and what the
     /// terse list the agent is handed is made from.
     static let full: [[String: Any]] = [

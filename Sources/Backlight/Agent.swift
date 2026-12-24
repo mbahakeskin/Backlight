@@ -281,8 +281,24 @@ final class AgentAccess {
         let old = listener
         listener = nil
         stop(listening: true)
-        let close: @convention(block) () -> Void = { old?.close(leavingPath: true) }
+        // Whatever comes from here on is kept too, and told unrun once the next core listens.
+        if kept == nil { kept = [] }
+        let close: @convention(block) () -> Void = {
+            MainActor.assumeIsolated { self.sayUnrun() }
+            old?.close(leavingPath: true)
+        }
         return ["stopped": stopped, "close": unsafeBitCast(close, to: AnyObject.self)]
+    }
+
+    /// The calls kept and never begun: their agents are told so, and send them again to the next core. Without that word an
+    /// agent's bridge can't tell a call that was lost from one that was done, and sends again only what looks.
+    private func sayUnrun() {
+        for (data, connection) in kept ?? [] {
+            guard let message = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], message["resends"] as? Bool == true,
+                  let id = message["id"], let line = try? JSONSerialization.data(withJSONObject: ["id": id, "unrun": true]) else { continue }
+            connection.send(line)
+        }
+        kept = []
     }
 
     func takeOver(_ d: NSDictionary) {
@@ -741,6 +757,7 @@ nonisolated struct AgentAnswer: @unchecked Sendable { let value: [String: Any] }
 nonisolated final class AgentConnection: @unchecked Sendable {
     fileprivate let fd: Int32
     private let lock = NSLock()
+    nonisolated(unsafe) private var closed = false
 
     fileprivate init(fd: Int32) { self.fd = fd }
 

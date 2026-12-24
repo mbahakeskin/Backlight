@@ -432,7 +432,10 @@ enum AgentTools {
                                               // What an action says came back from the page too: the text that appeared after a click,
                                               // control names, the title it went on to, a question the page asked, storage keys.
                                               "click", "hover", "drag", "type", "key", "scroll", "fill", "fill_form", "search", "dialog",
-                                              "wait", "storage", "select", "close", "inspect", "pick", "batch"]
+                                              "wait", "storage", "select", "close", "inspect", "pick",
+                                              // Not `batch`: each step's answer has its own fence, and what is between them is Backlight's.
+                                              // Titles and addresses are the sites' words too, and so are the names of what a page loads.
+                                              "history", "bookmarks", "downloads", "performance", "site_info", "arrange", "record"]
 
     /// The answer's text between two lines that carry a word made for this answer alone: a page can write
     /// "end of page content" but not the word, which it can't know.

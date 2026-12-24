@@ -421,7 +421,9 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
             }
         } else {
             let folder = Extensions.folder(for: id)
-            try Extensions.patch(folder)
+            // Off the main thread: hundreds of files are looked at, and all of them written after an update.
+            let fixes = Extensions.fixes, marker = Extensions.marker
+            try await Task.detached(priority: .userInitiated) { try Extensions.patch(folder, with: fixes, marker: marker) }.value
             found = try await WKWebExtension(resourceBaseURL: folder)
         }
         let context = WKWebExtensionContext(for: found)
@@ -481,9 +483,9 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
     /// From a Chrome Web Store link or id.
     func add(fromStore text: String) async throws -> String {
         guard let id = Crx.id(in: text) else { throw Crx.Refused.notAnID }
-        let zip = try Crx.verifiedZip(try await Crx.fetch(id), id: id)
+        let crx = try await Crx.fetch(id)
         let staging = Extensions.folder.appendingPathComponent(".staging-\(id)", isDirectory: true)
-        try Crx.unpack(zip, into: staging)
+        try await Task.detached(priority: .userInitiated) { try Crx.unpack(try Crx.verifiedZip(crx, id: id), into: staging) }.value
         return try await finish(staging, id: id, source: "store")
     }
 
@@ -878,7 +880,7 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
         .replacingOccurrences(of: "__CHROME__", with: Crx.chromeVersion) + "\n" }
 
     /// What every version of the fixes begins with: the app's name then (BasicShell, before 0.9.0) or now.
-    private static let markerStarts = ["/* Backlight: extension fixes", "/* BasicShell: extension fixes"]
+    private nonisolated static let markerStarts = ["/* Backlight: extension fixes", "/* BasicShell: extension fixes"]
 
     /// Puts the fixes first in every script the extension ships, replacing
     /// any older version of them. Each version is one line that begins with
@@ -886,13 +888,12 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
     /// carries: after the rename the BasicShell ones were not recognised, a
     /// second copy went in front of them, and the old one (which asks for a
     /// native app, `basicshell.socket`, that is gone) ran after the new.
-    static func patch(_ folder: URL) throws {
+    nonisolated static func patch(_ folder: URL, with current: String, marker: String) throws {
         let files = FileManager.default
         guard let walker = files.enumerator(at: folder, includingPropertiesForKeys: [.isSymbolicLinkKey, .isRegularFileKey]) else { return }
         // The shim as bytes, once: a file that begins with exactly this, and with no older copy behind it, is as it should be,
         // and is known from its first 18 KB. Each file was read whole to find that out (6 MB in 343 files for uBlock, 19 MB
         // for a password manager) every time an extension loaded, on the main thread.
-        let current = fixes
         let shim = Array(current.utf8)
         let probe = shim.count + 40
         for case let file as URL in walker where ["js", "mjs"].contains(file.pathExtension.lowercased()) {

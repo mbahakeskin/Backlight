@@ -18,7 +18,7 @@ import Security
 //
 // From Search's Crx.swift (Office Commun, MIT), unchanged but for names.
 
-enum Crx {
+nonisolated enum Crx {
     enum Refused: LocalizedError {
         case notAnID, download(Int), empty, notCrx, unsignedOrWrong, unpack
 
@@ -67,7 +67,7 @@ enum Crx {
     static func fetch(_ id: String) async throws -> Data {
         var request = URLRequest(url: downloadURL(for: id))
         request.timeoutInterval = 60
-        let (data, response) = try await Net.session.data(for: request)
+        let (data, response) = try await MainActor.run { Net.session }.data(for: request)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw Refused.download(http.statusCode)
         }

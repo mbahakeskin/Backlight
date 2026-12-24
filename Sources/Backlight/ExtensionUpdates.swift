@@ -124,10 +124,11 @@ extension Extensions {
                   let current = Extensions.manifest(in: Extensions.folder(for: id))["version"] as? String,
                   Updater.newer(version, than: current), ready[id]?.version != version
             else { continue }
-            let zip = try Crx.verifiedZip(try await fetch(link), id: id)
+            let crx = try await fetch(link)
             guard !Retired.now else { return }
             let staged = Extensions.staged(id)
-            try Crx.unpack(zip, into: staged)
+            // Checked and opened off the main thread: a third of a second for a password manager's package, the window still meanwhile.
+            try await Task.detached(priority: .utility) { try Crx.unpack(try Crx.verifiedZip(crx, id: id), into: staged) }.value
             let new = Extensions.manifest(in: staged)
             guard let got = new["version"] as? String, Updater.newer(got, than: current) else {
                 try? FileManager.default.removeItem(at: staged)

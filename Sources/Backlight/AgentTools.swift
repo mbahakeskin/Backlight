@@ -962,6 +962,11 @@ private struct Call {
             }
         }
         if let dialog = tab.dialog { return "\nThe page now asks (\(dialog.kind)): \"\(dialog.message)\". Answer it with `dialog`." }
+        // It may have gone on to a site the agent was not let into: its title, its controls and its address with what is in
+        // it are that site's. Not asked here (a click is not a request to read what comes next); `read_page` asks.
+        guard access.mayRead(tab) else {
+            return "\nNow at: another site, \(AgentAccess.site(tab.url) ?? "one with no name"), which the person has not let you read. `read_page` asks them." + opened(from: tab)
+        }
         var text = "\nNow at: \(tab.name) — \(tab.url?.absoluteString ?? "")"
         text += opened(from: tab)
         if marked { text += requestsSince(tab) + (await changes(web)) }
@@ -1011,7 +1016,7 @@ private struct Call {
                 Call.toldOpened.insert(other.id)
                 if access.holds(tab) || tab.agentOpened { other.agentOpened = true }
                 let number = AgentTools.number(of: other)
-                lines.append("A new tab opened from this page: [\(number)] \(other.name) — \(other.url?.absoluteString ?? "loading")\(other.isLoading ? " (still loading)" : ""). Use tab \(number) to carry on there.")
+                lines.append("A new tab opened from this page: [\(number)] \(access.mayRead(other) || other.url == nil ? "\(other.name) — \(other.url?.absoluteString ?? "loading")" : AgentAccess.site(other.url) ?? "a page")\(other.isLoading ? " (still loading)" : ""). Use tab \(number) to carry on there.")
             }
         }
         return lines.isEmpty ? "" : "\n" + lines.joined(separator: "\n")
@@ -1186,6 +1191,15 @@ private struct Call {
         return chosen
     }
 
+    /// A page has come up: where it has got to may be another site than the one asked about (a redirect), and anything said
+    /// of it, its title too, is that site's.
+    private func arrived(_ tab: Tab) async throws {
+        guard tab.url != nil else { return }
+        do { try await access.permit(.read, in: tab, for: client) } catch let refusal as Refusal {
+            throw Refusal(message: "Tab [\(AgentTools.number(of: tab))] went on to another site. " + refusal.message)
+        }
+    }
+
     func open() async throws -> Reply {
         let url = try address(string("url") ?? "")
         let window = Windows.front ?? Windows.open(empty: true)
@@ -1201,6 +1215,7 @@ private struct Call {
             if let web = reused.webView {
                 await reused.settled()
                 await rest(web, idle: 120, atMost: 1500)
+                try await arrived(reused)
                 languageNote = await languageLine(reused, web)
                 if string("observe") != "none" { listing = await changes(web, listing: 15) }
             }
@@ -1231,6 +1246,7 @@ private struct Call {
         if let web = tab.webView {
             await tab.settled()
             await rest(web, idle: 120, atMost: 1500)
+            try await arrived(tab)
             languageNote = await languageLine(tab, web)
             if string("observe") != "none" { listing = await changes(web, listing: 15) }
         }
@@ -1318,7 +1334,7 @@ private struct Call {
             }
         default:
             let url = try address(to)
-            try await access.permit(.read, site: AgentAccess.site(url)!, for: client, over: window)
+            try await access.permit(.read, site: AgentAccess.site(AgentAccess.site(url)!, in: tab.profile), for: client, over: window)
             // Leaving a page it was not let into is the person's to do; and an extension's page (a password manager's
             // vault in a tab, say) or anything else it may not read is never the agent's to take elsewhere.
             if tab.url != nil, !access.holds(tab) {
@@ -1333,6 +1349,7 @@ private struct Call {
         guard let web = tab.webView else { throw Refusal(message: "That tab has no page.") }
         await tab.settled()
         await rest(web, idle: 120, atMost: 1500)
+        try await arrived(tab)
         let languageNote = await languageLine(tab, web)
         let listing = string("observe") == "none" ? "" : await changes(web, listing: 15)
         return .text("Tab [\(AgentTools.number(of: tab))] is at: \(tab.name) — \(tab.url?.absoluteString ?? "")" + languageNote + listing)
@@ -2779,7 +2796,7 @@ private struct Call {
     func download() async throws -> Reply {
         let url = try address(string("url") ?? "")
         let (tab, web) = try await page(.act)
-        try await access.permit(.read, site: AgentAccess.site(url)!, for: client, over: askWindow(web))
+        try await access.permit(.read, site: AgentAccess.site(AgentAccess.site(url)!, in: tab.profile), for: client, over: askWindow(web))
         try await confirm("Let an agent download this file?", "\(url.absoluteString)\n\nIt goes into your Downloads folder, fetched as \(AgentAccess.site(tab.url) ?? "this tab") would.", over: web)
         guard let started: WKDownload = await within(30, { done in
             web.startDownload(using: URLRequest(url: url)) { done($0) }

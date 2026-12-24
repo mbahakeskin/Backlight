@@ -507,6 +507,13 @@ final class AgentAccess {
         if !allowed { throw Refusal(message: denied(kind, site)) }
     }
 
+    /// Whether the agent may read this tab as it is now, by what the person has said already: nothing is asked.
+    func mayRead(_ tab: Tab) -> Bool {
+        guard !tab.isPrivate, let plain = AgentAccess.site(tab.url) else { return false }
+        if answer(.read, plain) == false { return false }
+        return answer(.read, AgentAccess.site(plain, in: tab.profile)) ?? AgentAccess.bypass
+    }
+
     private func denied(_ kind: Kind, _ site: String) -> String {
         "The person hasn't allowed the agent to \(kind == .read ? "read" : "click and type on") \(site) in Backlight. Don't try another way in; tell them, and carry on only if they change it (Settings › Agents)."
     }

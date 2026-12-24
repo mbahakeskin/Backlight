@@ -165,7 +165,11 @@ enum Sleep {
         let finish: (Bool) -> Void = { playing in
             guard !answered else { return }
             answered = true
-            if !playing, tab.webView === web, !tab.isOnScreen { tab.unload() }
+            guard !playing else { return }
+            // Asked now: an agent may have typed in it since it left the screen.
+            tab.askTyped { typed in
+                if !typed, tab.webView === web, !tab.isOnScreen { tab.unload() }
+            }
         }
         web.requestMediaPlaybackState { state in
             MainActor.assumeIsolated { finish(state == .playing) }
@@ -197,7 +201,11 @@ enum Sleep {
             MainActor.assumeIsolated {
                 guard !answered else { return }
                 answered = true
-                if state == .none, tab.webView === web, !tab.isOnScreen, !web.isLoading { Freeze.freeze(tab) }
+                guard state == .none else { return }
+                // What is typed is asked first: a frozen page can't say it when it is to be unloaded.
+                tab.askTyped { _ in
+                    if tab.webView === web, !tab.isFrozen, !tab.isOnScreen, !web.isLoading, !tab.isWorkedIn { Freeze.freeze(tab) }
+                }
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { answered = true }
@@ -212,7 +220,14 @@ enum Sleep {
     static let typingWatch = WKUserScript(source: """
     (() => {
       const touched = new Set();
-      const note = e => { if (e.isTrusted && e.target) touched.add(e.target); };
+      let told = window === top;
+      // The field itself, also one inside a web component (from outside, the event is the component's).
+      const note = e => {
+        if (!e.isTrusted || !e.target) return;
+        touched.add(e.composedPath()[0] || e.target);
+        // A frame says once that something was typed in it: it is asked too, then (Tab.askTyped).
+        if (!told) { told = true; try { webkit.messageHandlers.\(typedHandler).postMessage(1); } catch (err) {} }
+      };
       addEventListener('input', note, true);
       addEventListener('change', note, true);
       addEventListener('submit', () => touched.clear(), true);
@@ -222,12 +237,25 @@ enum Sleep {
           if (el.isContentEditable) { if (el.innerText.trim() !== '') return true; continue; }
           if (el.type === 'checkbox' || el.type === 'radio') { if (el.checked !== el.defaultChecked) return true; continue; }
           if (el.tagName === 'SELECT') { if ([...el.options].some(o => o.selected !== o.defaultSelected)) return true; continue; }
-          if ('value' in el && el.value !== el.defaultValue && el.value.trim() !== '') return true;
+          if ('value' in el) { if (el.value !== el.defaultValue && String(el.value ?? '').trim() !== '') return true; continue; }
+          // A component that keeps what is in it to itself: something was typed there, and what became of it can't be seen.
+          if (el.localName && el.localName.includes('-')) return true;
         }
         return false;
       };
     })();
-    """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient)
+    """, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient)
+
+    static let typedHandler = "backlightTyped"
+
+    final class TypedFrames: NSObject, WKScriptMessageHandler {
+        static let shared = TypedFrames()
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard let tab = message.webView?.navigationDelegate as? Tab, !message.frameInfo.isMainFrame else { return }
+            tab.typedFrames.append(message.frameInfo)
+        }
+    }
 
     /// Where the page is scrolled to, and whether it holds anything typed and not sent.
 }
@@ -499,5 +527,35 @@ extension Tab {
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { finish() }
+    }
+
+    /// Whether the page holds something typed and not sent, asked of the page and of the frames in it that said something
+    /// was typed; kept in `hasTypedInput`. What was known already when it can't be asked (frozen) or doesn't answer.
+    func askTyped(_ done: @escaping (Bool) -> Void) {
+        guard let web = webView, !isFrozen else { return done(hasTypedInput) }
+        let frames: [WKFrameInfo?] = [nil] + typedFrames
+        var left = frames.count, typed = false, over = false
+        for frame in frames {
+            web.evaluateJavaScript("typeof typedAndNotSent === 'function' && typedAndNotSent()", in: frame, in: .defaultClient) { [weak self] result in
+                MainActor.assumeIsolated {
+                    guard !over else { return }
+                    if case .success(let value) = result, value as? Bool == true { typed = true }
+                    left -= 1
+                    guard left == 0 || typed else { return }
+                    over = true
+                    self?.hasTypedInput = typed
+                    done(typed)
+                }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard !over else { return }
+            over = true
+            done(self?.hasTypedInput ?? false)
+        }
+    }
+
+    func askTyped() async -> Bool {
+        await withCheckedContinuation { continuation in askTyped { continuation.resume(returning: $0) } }
     }
 }

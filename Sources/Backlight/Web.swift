@@ -49,6 +49,7 @@ enum Web {
         PiP.allow(in: config)
         config.allowsAirPlayForMediaPlayback = true
         config.userContentController.addOwn(Sleep.typingWatch)
+        config.userContentController.add(Sleep.TypedFrames.shared, contentWorld: .defaultClient, name: Sleep.typedHandler)
         config.userContentController.addOwn(Keepsake.manualScroll)
         config.userContentController.addOwn(Keepsake.videoKeys)
         config.userContentController.addOwn(MediaKeys.watch)

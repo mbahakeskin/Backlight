@@ -2760,7 +2760,8 @@ private struct Call {
             return .text("Copied \(name) into tab [\(AgentTools.number(of: copy))].")
         case "sleep":
             guard tab !== window.shell.selected else { throw Refusal(message: "That tab is the one shown; the person is looking at it.") }
-            window.unload(tab)
+            guard !(await tab.askTyped()) else { throw Refusal(message: "\(name) holds something typed and not sent, which would be lost. Ask the person; they can unload it from the sidebar.") }
+            tab.unload()
             return .text("Put \(name) to sleep.")
         case "move":
             guard let position = integer("position"), position >= 1 else { throw Refusal(message: "`move` wants a `position`, 1 or more.") }

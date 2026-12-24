@@ -178,6 +178,8 @@ extension Tab {
     /// Takes what `Keepsake.collect` answered.
     func noteKeepsake(_ state: [String: Any]) {
         hasTypedInput = (state["typed"] as? Bool) ?? false
+        // Its frames are asked too, when something was typed in one.
+        if !hasTypedInput, !typedFrames.isEmpty { askTyped { _ in } }
         if let x = state["x"] as? Double, let y = state["y"] as? Double { scrolled = CGPoint(x: x, y: y) }
         innerScroll = state["inner"] as? String
     }

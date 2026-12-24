@@ -1199,10 +1199,19 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         Session.touch()
     }
 
-    /// Unload now, from the sidebar's menu.
+    /// Unload now, from the sidebar's menu; asked first when something typed would go with it, as the unloading by itself
+    /// never takes that.
     func unload(_ tab: Tab) {
         guard tab !== shell.selected else { return }
-        tab.unload()
+        tab.askTyped { [weak self, weak tab] typed in
+            guard let self, let tab, tab !== self.shell.selected else { return }
+            guard typed else { return tab.unload() }
+            self.say("\(tab.name) holds something typed and not sent", actions: [
+                Toast.Action(title: "Unload Anyway", symbol: "moon.zzz", help: "What was typed there is lost", label: "Unload the tab anyway") { [weak self, weak tab] in
+                    if let tab, tab !== self?.shell.selected { tab.unload() }
+                }
+            ])
+        }
     }
 
     /// The tabs in the order they were last shown, the latest last.

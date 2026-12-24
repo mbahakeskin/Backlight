@@ -107,6 +107,8 @@ final class Tab: NSObject, Identifiable {
     @ObservationIgnored var lastSeen = Date()
     /// Whether the page, when it was last on screen, held something typed and not sent.
     @ObservationIgnored var hasTypedInput = false
+    /// The frames in the page now that something was typed in (Sleep.typingWatch).
+    @ObservationIgnored var typedFrames: [WKFrameInfo] = []
     /// What the page looked like when it was last on screen, as a JPEG, shown
     /// while an unloaded tab loads again.
     @ObservationIgnored var snapshot: Data?
@@ -666,6 +668,7 @@ extension Tab: WKNavigationDelegate {
         readerPageChanged()
         // Another page: the frames noted were the last one's.
         frames = []
+        typedFrames = []
         commits += 1
         Garbage.commits += 1
         applySiteZoom(webView)

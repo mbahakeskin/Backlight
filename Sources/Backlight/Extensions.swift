@@ -454,8 +454,10 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
     private func listen(to context: WKWebExtensionContext) {
         let id = context.uniqueIdentifier, found = context.webExtension, optional = context.webExtension.optionalPermissions
         for name in [WKWebExtensionContext.permissionsWereGrantedNotification, WKWebExtensionContext.grantedPermissionsWereRemovedNotification] {
-            NotificationCenter.default.watch(forName: name, object: context, queue: .main) { _ in
+            // Weakly: held here, every reload left the extension as it was before in memory.
+            NotificationCenter.default.watch(forName: name, object: context, queue: .main) { [weak context] _ in
                 MainActor.assumeIsolated {
+                    guard let context else { return }
                     let kept = context.grantedPermissions.keys.filter { optional.contains($0) }.map(\.rawValue).sorted()
                     UserDefaults.standard.set(kept, forKey: Extensions.grantedKey(id))
                 }

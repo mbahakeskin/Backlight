@@ -447,6 +447,8 @@ enum Freeze {
         // longer suspended, so it can be loaded again.
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
             guard !answered else { return }
+            // Loading it again would lose what was typed: left to come back by itself, or be reloaded by hand.
+            guard !tab.hasTypedInput else { return Trail.note("tab.thaw_slow_typed") }
             answered = true
             if tab.webView === web, web.url != nil { web.reload() }
         }

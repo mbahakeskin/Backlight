@@ -42,9 +42,11 @@ final class YouTubeGuard: NSObject, WKScriptMessageHandler {
         Viewport.setAgent(nil, for: tab)
         controller.removeUserScripts(in: Self.world)
         var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        var items = (parts?.queryItems ?? []).filter { $0.name != "t" }
-        if seconds >= 1 { items.append(URLQueryItem(name: "t", value: "\(Int(seconds))s")) }
-        parts?.queryItems = items
+        parts?.drop { $0 == "t" }
+        if seconds >= 1 {
+            let others = parts?.percentEncodedQueryItems ?? []
+            parts?.percentEncodedQueryItems = others + [URLQueryItem(name: "t", value: "\(Int(seconds))s")]
+        }
         tab.load(parts?.url ?? url)
         (tab.host as? BrowserWindow)?.say("YouTube stopped the video under Chrome's name; this tab is Safari again")
     }

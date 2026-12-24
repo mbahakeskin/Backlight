@@ -45,21 +45,15 @@ enum LinkCleaner {
     /// The address without its tracking, and how many parameters that took off.
     static func clean(_ url: URL) -> (url: URL, removed: Int) {
         guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
-              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let items = parts.queryItems, !items.isEmpty
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
         else { return (url, 0) }
         let host = url.host()?.lowercased() ?? ""
         var site: Set<String> = []
         for (name, names) in bySite where host == name || host.hasSuffix("." + name) { site.formUnion(names) }
         // Amazon's shops are on a domain of each country.
         if host.hasPrefix("amazon.") || host.contains(".amazon.") { site.formUnion(bySite["amazon.com"] ?? []) }
-        let kept = items.filter { item in
-            let name = item.name.lowercased()
-            return !(everywhere.contains(name) || site.contains(name) || prefixes.contains { name.hasPrefix($0) })
-        }
-        let removed = items.count - kept.count
+        let removed = parts.drop { name in everywhere.contains(name) || site.contains(name) || prefixes.contains { name.hasPrefix($0) } }
         guard removed > 0 else { return (url, 0) }
-        parts.queryItems = kept.isEmpty ? nil : kept
         return (parts.url ?? url, removed)
     }
 }

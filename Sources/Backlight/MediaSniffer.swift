@@ -73,9 +73,7 @@ final class MediaSniffer: NSObject {
     }
 
     static func whole(_ url: URL) -> URL {
-        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false), let items = parts.queryItems else { return url }
-        let kept = items.filter { !pieces.contains($0.name.lowercased()) }
-        parts.queryItems = kept.isEmpty ? nil : kept
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.drop({ pieces.contains($0) }) > 0 else { return url }
         return parts.url ?? url
     }
 

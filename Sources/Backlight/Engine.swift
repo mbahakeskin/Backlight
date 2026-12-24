@@ -24,15 +24,16 @@ enum Engine: String, CaseIterable {
         case .kagi: parts = URLComponents(string: "https://kagi.com/search")!
         case .bing: parts = URLComponents(string: "https://www.bing.com/search")!
         }
-        parts.queryItems = [URLQueryItem(name: "q", value: words)]
+        var items = [URLQueryItem(name: "q", value: words)]
         // Google picks the language and country of its results from the
         // address it sees the search coming from; behind a VPN that can be
         // another country entirely. Saying them outright keeps results in
         // the Mac's own language and region.
         if self == .google, Engine.tellsRegion {
-            parts.queryItems! += [URLQueryItem(name: "hl", value: Engine.language)]
-            if let region = Engine.region { parts.queryItems!.append(URLQueryItem(name: "gl", value: region)) }
+            items.append(URLQueryItem(name: "hl", value: Engine.language))
+            if let region = Engine.region { items.append(URLQueryItem(name: "gl", value: region)) }
         }
+        parts.ask(items)
         return parts.url
     }
 

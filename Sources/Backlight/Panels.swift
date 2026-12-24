@@ -129,7 +129,15 @@ struct PanelView: View {
                 .buttonStyle(.borderless)
                 .disabled(!Downloads.shared.items.contains { !$0.isActive })
         case .archive:
-            Button("Clear") { Archive.shared.clear() }.buttonStyle(.borderless)
+            Button("Clear…") {
+                let alert = NSAlert()
+                alert.messageText = "Clear the archive?"
+                alert.informativeText = "The tabs in it can't be brought back."
+                alert.addButton(withTitle: "Clear")
+                alert.addButton(withTitle: "Cancel")
+                if alert.runModal() == .alertFirstButtonReturn { Archive.shared.clear() }
+            }
+            .buttonStyle(.borderless)
         case .bookmarks:
             Button("New Folder") {
                 if let name = BookmarkTree.askName("New Folder", value: "") { Bookmarks.shared.makeFolder(name) }

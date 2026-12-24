@@ -567,7 +567,14 @@ private struct ExtensionSettings: View {
                         }
                         Button("Reload") { Extensions.shared.reload(context) }
                             .help("Start the extension afresh, as if Backlight had just opened")
-                        Button("Remove") { Extensions.shared.remove(context) }
+                        Button("Remove…") {
+                            let alert = NSAlert()
+                            alert.messageText = "Remove “\(context.webExtension.displayName ?? "this extension")”?"
+                            alert.informativeText = "What it has stored goes with it (a password manager's sign-in, a blocker's own rules). This can't be undone."
+                            alert.addButton(withTitle: "Remove")
+                            alert.addButton(withTitle: "Cancel")
+                            if alert.runModal() == .alertFirstButtonReturn { Extensions.shared.remove(context) }
+                        }
                     }
                 }
             }

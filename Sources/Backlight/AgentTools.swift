@@ -1768,12 +1768,16 @@ private struct Call {
             if (q.keyboard) { const held = __agent.focus(); if (!held.what && !held.frame) return null; return __agent.pressed(k); }
             return Math.abs(innerWidth - q.w) < 2 && Math.abs(innerHeight - q.h) < 2 ? __agent.pressed({ x: q.x, y: q.y }) : null;
             """
-            var found: [String: Any]?
+            // Every frame it may be, not the first: two of one size (an advertisement's slots) can't be told apart from here,
+            // and the words of all of them count then.
+            var said: [[String: Any]] = []
             for frame in tab.frames {
-                if let said = await inFrame(frame, body, ["q": inner, "k": query], web) as? [String: Any], (said["words"] as? [String])?.isEmpty == false || said["frame"] != nil {
-                    found = said
-                    break
-                }
+                if let one = await inFrame(frame, body, ["q": inner, "k": query], web) as? [String: Any] { said.append(one) }
+            }
+            var found = said.first
+            if said.count > 1 {
+                found = said.contains { $0["frame"] != nil } ? nil : ["words": said.flatMap { $0["words"] as? [String] ?? [] },
+                                                                      "what": said.compactMap { $0["what"] as? String }.joined(separator: " or ")]
             }
             guard let found else {
                 // Nothing said what it is: asked about as such, rather than let by.
@@ -1817,7 +1821,7 @@ private struct Call {
             let zoom = web.pageZoom
             var described = what + meant.note
             if let under = spot["under"] as? String { described += " (something is over it there: \(under))" }
-            return (CGPoint(x: x * zoom, y: y * zoom), described, file, spot["words"] as? [String] ?? [])
+            return (CGPoint(x: x * zoom, y: y * zoom), described, file, spot["words"] as? [String])
         }
         guard let x = number("x"), let y = number("y") else { throw Refusal(message: "Say where: a ref, a label or selector, or x and y in a screenshot.") }
         var origin = CGPoint.zero, scale = tab.agentScale
@@ -2078,6 +2082,7 @@ private struct Call {
         let (tab, web) = try await page(.act)
         let keys = (string("keys") ?? "").split(separator: " ").map(String.init)
         guard !keys.isEmpty else { throw Refusal(message: "`key` wants keys to press.") }
+        let site = AgentAccess.site(tab.url)
         let times = min(max(integer("repeat") ?? 1, 1), 100)
         let marked = await mark(web)
         for _ in 0..<times {
@@ -2090,6 +2095,8 @@ private struct Call {
                 case "space": try await returning("space", in: tab, web)
                 default: break
                 }
+                // The person took their time over the question, perhaps, and the page went on.
+                try stillOn(tab, site)
                 var known = true
                 await delivered(web, ["keyup"], limit: 0.2) { known = AgentInput.press(key, in: web) }
                 guard known else { throw Refusal(message: "Backlight doesn't know the key \(key).") }
@@ -2204,6 +2211,7 @@ private struct Call {
         let (tab, web) = try await page(.act)
         let query = (string("query") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { throw Refusal(message: "`search` wants a `query`.") }
+        let site = AgentAccess.site(tab.url)
         let marked = await mark(web)
         var found = try await script("return __agent.searchField();", in: web) as? [String: Any]
         // Only an icon: it opens the field.
@@ -2236,6 +2244,7 @@ private struct Call {
         AgentCursor.play(.typing, in: web)
         if choice("submit") != false {
             try await returning(in: tab, web)
+            try stillOn(tab, site)
             await delivered(web, ["keyup"]) { AgentInput.press("Enter", in: web) }
             AgentCursor.play(.key("Enter"), in: web)
         }

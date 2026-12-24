@@ -707,6 +707,9 @@ enum AgentPage {
           .filter((b) => (b.tagName === "BUTTON" && b.type === "submit") || (b.tagName === "INPUT" && (b.type === "submit" || b.type === "image")));
         return all.sort((a, b) => a.compareDocumentPosition(b) & 4 ? -1 : 1)[0] || null;
       };
+      // What a click there presses. Words that nothing says can be pressed count too, when they are few, as a button's
+      // are, and not a paragraph.
+      const little = (hit) => control(hit) || (hit && hit.textContent.length <= 40 ? hit : null);
       const pressed = (q) => {
         let e;
         if (q.enter || q.space) {
@@ -720,8 +723,7 @@ enum AgentPage {
             const b = box(hit);
             return { frame: { x: q.x - b.x - hit.clientLeft, y: q.y - b.y - hit.clientTop, w: hit.clientWidth, h: hit.clientHeight } };
           }
-          // Words that nothing says can be pressed: only when they are few, as a button's are, and not a paragraph.
-          e = control(hit) || (hit && hit.textContent.length <= 40 ? hit : null);
+          e = little(hit);
         }
         return e ? { words: wordsOf(e), what: describe(e) } : { words: [] };
       };
@@ -743,8 +745,8 @@ enum AgentPage {
             const hit = at(x, y);
             if (hit && (holds(e, hit) || holds(hit, e))) {
               // The words of the thing asked for, and of the one inside it that this very point is on.
-              const inner = control(hit);
-              return { ...what, x, y, words: [...new Set([...wordsOf(e), ...(inner && inner !== e ? wordsOf(inner) : [])])] };
+              const inner = little(hit);
+              return { ...what, x, y, words: hit.tagName === "IFRAME" ? null : [...new Set([...wordsOf(e), ...(inner && inner !== e ? wordsOf(inner) : [])])] };
             }
           }
           return null;
@@ -758,7 +760,7 @@ enum AgentPage {
         if (found) return found;
         const last = box(e), x = last.x + last.w / 2, y = last.y + last.h / 2;
         const over = at(x, y);
-        return { ...what, x, y, under: describe(over), words: [...new Set([...wordsOf(e), ...wordsOf(control(over))])] };
+        return { ...what, x, y, under: describe(over), words: over && over.tagName === "IFRAME" ? null : [...new Set([...wordsOf(e), ...wordsOf(little(over))])] };
       };
 
       // What has the keyboard, through shadow trees and this site's own frames.

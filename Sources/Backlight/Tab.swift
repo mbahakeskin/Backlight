@@ -501,8 +501,8 @@ final class Tab: NSObject, Identifiable {
     /// 3-4 seconds after the tab is closed", reported). A source taken away ends the player there and then, what it
     /// had queued with it; muted and paused only, a player may unmute and play its video again by itself.
     func silence() {
-        guard !silenced, !isFrozen, let web = webView else { return }
-        silenced = true
+        guard !isFrozen, let web = webView, silenced !== web else { return }
+        silenced = web
         let mute = Selector(("_setPageMuted:"))
         if web.responds(to: mute) {
             typealias SetMuted = @convention(c) (AnyObject, Selector, UInt) -> Void
@@ -516,7 +516,8 @@ final class Tab: NSObject, Identifiable {
         web.evaluateJavaScript(quiet, in: nil, in: .defaultClient) { _ in }
         web.pauseAllMediaPlayback(completionHandler: nil)
     }
-    @ObservationIgnored private var silenced = false
+    /// The view it was said to: a tab unloaded and brought back has another.
+    @ObservationIgnored private weak var silenced: WKWebView?
 
     /// Lets the page go: its process ends.
     func discard() {

@@ -60,6 +60,7 @@ enum Menus {
         menu.addItem(item("Close Tab", #selector(BrowserWindow.closeTab(_:)), "w"))
         menu.addItem(item("Close Window", #selector(NSWindow.performClose(_:)), "w", [.command, .shift]))
         menu.addItem(item("Reopen Closed Tab", #selector(AppDelegate.reopenTab(_:)), "t", [.command, .shift]))
+        menu.addItem(item("Reopen Closed Window", #selector(AppDelegate.reopenWindow(_:))))
         menu.addItem(.separator())
         menu.addItem(item("Print…", #selector(BrowserWindow.printPage(_:)), "p"))
         return menu

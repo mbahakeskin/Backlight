@@ -57,7 +57,7 @@ enum DiskUse {
         cacheSize { bytes in
             guard bytes > Int64(limit) << 20 else { return }
             Debug.log("storage", "web cache at \(bytes >> 20) MB, over the \(limit) MB limit: emptied")
-            clearCache {}
+            trimCache {}
         }
     }
 
@@ -70,10 +70,38 @@ enum DiskUse {
         }
     }
 
-    static func clearCache(_ done: @escaping @MainActor () -> Void) {
-        // The service workers' Cache Storage too: without it, a site's worker went on serving its old version (Search 1.0.16).
-        WKWebsiteDataStore.default().removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeFetchCache], modifiedSince: .distantPast) {
+    // Never the service workers' types (registrations, and Cache Storage) removed by date: WebKit then drops every
+    // registration (SWServer::clearAll), the extensions' too, and a loaded extension's worker is not started again, not
+    // even by loading the extension again: Bitwarden went dead each time the cache went over its limit (measured).
+    // Removed for the records WebKit lists, only those sites' go; extensions are not among them (measured).
+    private static let workerTypes: Set<String> = [WKWebsiteDataTypeFetchCache, WKWebsiteDataTypeServiceWorkerRegistrations]
+
+    /// The web cache and nothing else: what the limit measures. Done by itself, so it takes nothing a site keeps.
+    private static func trimCache(_ done: @escaping @MainActor () -> Void) {
+        WKWebsiteDataStore.default().removeData(ofTypes: [WKWebsiteDataTypeDiskCache], modifiedSince: .distantPast) {
             MainActor.assumeIsolated { done() }
+        }
+    }
+
+    /// Emptied by hand: the sites' Cache Storage goes too (without it, a site's worker went on serving its old version).
+    static func clearCache(in store: WKWebsiteDataStore = .default(), _ done: @escaping @MainActor () -> Void) {
+        store.removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast) {
+            MainActor.assumeIsolated { removeFromSites([WKWebsiteDataTypeFetchCache], in: store, done) }
+        }
+    }
+
+    /// Everything sites keep.
+    static func removeAllSiteData(in store: WKWebsiteDataStore = .default(), _ done: @escaping @MainActor () -> Void = {}) {
+        store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes().subtracting(workerTypes), modifiedSince: .distantPast) {
+            MainActor.assumeIsolated { removeFromSites(workerTypes, in: store, done) }
+        }
+    }
+
+    private static func removeFromSites(_ types: Set<String>, in store: WKWebsiteDataStore, _ done: @escaping @MainActor () -> Void) {
+        store.fetchDataRecords(ofTypes: types) { records in
+            MainActor.assumeIsolated {
+                store.removeData(ofTypes: types, for: records) { MainActor.assumeIsolated { done() } }
+            }
         }
     }
 

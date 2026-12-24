@@ -119,8 +119,13 @@ Website: https://mbahakeskin.github.io/Backlight/ (built from `site/`, served fr
   (cookies, storage, caches) and loads it again; Window › Keep Window on Top
   keeps a window above other apps' windows.
 - The web cache is kept under a limit (Settings › Privacy, 250 MB unless
-  changed) and emptied when it passes it; what an extension stored goes
-  when the extension is removed.
+  changed) and emptied when it passes it (the pages' files only: what sites
+  and extensions keep stays); what an extension stored goes when the
+  extension is removed.
+- File › Reopen Closed Window brings back the last window closed, with its
+  tabs and profiles, one at a time for the last ten (Clear History forgets
+  them). In a window whose profile shown has no tabs while another's has,
+  `⌘W` says so and leaves the window open; `⇧⌘W` closes it.
 - Tabs opened from a link sit under the tab they came from. Closing the tab
   shown goes back to the one shown before it, not to its neighbour.
 - Picture in picture, the system's own: just the video, in a borderless

@@ -402,8 +402,7 @@ private struct PrivacySettings: View {
                 Button("Clear History…") { confirm("Clear all history?", "Every page in History is forgotten.") { History.shared.clear() } }
                 Button("Remove All Website Data…") {
                     confirm("Remove all website data?", "Cookies, caches and site storage go, so you will be signed out of every site. History and bookmarks stay.") {
-                        let store = WKWebsiteDataStore.default()
-                        store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
+                        DiskUse.removeAllSiteData()
                     }
                 }
             }

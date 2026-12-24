@@ -696,10 +696,7 @@ extension BrowserWindow {
 
     @objc func emptyCaches(_ sender: Any?) {
         guard let store = page?.configuration.websiteDataStore else { return }
-        // The service workers' Cache Storage too: emptied without it, a site's worker went on serving its old version.
-        store.removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeFetchCache], modifiedSince: .distantPast) { [weak self] in
-            MainActor.assumeIsolated { self?.say("Caches emptied") }
-        }
+        DiskUse.clearCache(in: store) { [weak self] in self?.say("Caches emptied") }
     }
 
     @objc func copyProcessID(_ sender: Any?) {

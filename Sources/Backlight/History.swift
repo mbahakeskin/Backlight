@@ -103,6 +103,8 @@ final class History {
     }
 
     func clear() {
+        // The closed windows kept for Reopen Closed Window hold addresses too.
+        Session.forgetClosedWindows()
         visits = []
         forgetPlaces()
         saver.flush()

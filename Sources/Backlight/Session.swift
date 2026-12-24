@@ -85,25 +85,28 @@ enum Session {
         // front one ends up in front again.
         let ordered = NSApp.orderedWindows.compactMap { $0.windowController as? BrowserWindow }
         let rest = Windows.all.filter { window in !ordered.contains { $0 === window } }
-        let windows: [SavedWindow] = (ordered + rest).compactMap { window in
-            let tabs = window.shell.tabs.filter { !$0.isPrivate && $0.url != nil && !isPopout($0.url) }
-            let others: [SavedProfile] = window.shell.parked.compactMap { id, parked in
-                let kept = parked.tabs.filter { !$0.isPrivate && $0.url != nil && !isPopout($0.url) }
-                guard !kept.isEmpty else { return nil }
-                return SavedProfile(id: id.uuidString, tabs: kept.map { savedTab($0, among: kept) },
-                                    selected: parked.selected.flatMap { selected in kept.firstIndex { $0 === selected } })
-            }
-            guard !(tabs.isEmpty && others.isEmpty), let frame = window.restingFrame else { return nil }
-            return SavedWindow(
-                frame: NSStringFromRect(frame),
-                tabs: tabs.map { savedTab($0, among: tabs) },
-                selected: window.shell.selected.flatMap { selected in tabs.firstIndex { $0 === selected } },
-                profile: window.shell.profile.id.uuidString,
-                others: others.isEmpty ? nil : others
-            )
-        }
-        let saved = Saved(windows: windows), file = file
+        let saved = Saved(windows: (ordered + rest).compactMap(savedWindow)), file = file
         writer.async { write(saved, to: file) }
+    }
+
+    /// A window as it is written down: its tabs and the other profiles' parked in it; nil with none to keep
+    /// (private ones are never written).
+    private static func savedWindow(_ window: BrowserWindow) -> SavedWindow? {
+        let tabs = window.shell.tabs.filter { !$0.isPrivate && $0.url != nil && !isPopout($0.url) }
+        let others: [SavedProfile] = window.shell.parked.compactMap { id, parked in
+            let kept = parked.tabs.filter { !$0.isPrivate && $0.url != nil && !isPopout($0.url) }
+            guard !kept.isEmpty else { return nil }
+            return SavedProfile(id: id.uuidString, tabs: kept.map { savedTab($0, among: kept) },
+                                selected: parked.selected.flatMap { selected in kept.firstIndex { $0 === selected } })
+        }
+        guard !(tabs.isEmpty && others.isEmpty), let frame = window.restingFrame else { return nil }
+        return SavedWindow(
+            frame: NSStringFromRect(frame),
+            tabs: tabs.map { savedTab($0, among: tabs) },
+            selected: window.shell.selected.flatMap { selected in tabs.firstIndex { $0 === selected } },
+            profile: window.shell.profile.id.uuidString,
+            others: others.isEmpty ? nil : others
+        )
     }
 
     private nonisolated static func write(_ saved: Saved, to file: URL) {
@@ -231,16 +234,14 @@ enum Session {
     /// Everything is up already, passed on by the core before (Handover): changes are written from now.
     static func takenOver() { restored = true }
 
-    /// Opens the windows saved last time; false when there were none.
-    @discardableResult
-    static func restore() -> Bool {
-        defer { restored = true }
+    /// The windows written in a file, without popouts; nil when there are none.
+    private static func load(_ file: URL) -> Saved? {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let data = try? Data(contentsOf: file),
               var saved = try? decoder.decode(Saved.self, from: data),
               !saved.windows.isEmpty
-        else { return false }
+        else { return nil }
         // Written by a build that kept popouts too.
         saved.windows = saved.windows.compactMap { window in
             var window = window
@@ -252,7 +253,53 @@ enum Session {
             }
             return window.tabs.isEmpty && (window.others ?? []).isEmpty ? nil : window
         }
-        guard !saved.windows.isEmpty else { return false }
+        return saved.windows.isEmpty ? nil : saved
+    }
+
+    /// Opens the windows saved last time; false when there were none.
+    @discardableResult
+    static func restore() -> Bool {
+        defer { restored = true }
+        guard let saved = load(file) else { return false }
+        open(saved)
+        return true
+    }
+
+    // MARK: - closed windows
+
+    /// The windows closed with tabs in them, the last one last, so that one closed by mistake (⌘W with nothing
+    /// shown, 2026-12-21) comes back with File › Reopen Closed Window, whether or not others were open.
+    private static let closedFile = Store.folder.appendingPathComponent("session.closed.json")
+    private static let closedKept = 10
+
+    /// A window is about to go, its tabs still in it. Quitting doesn't close the windows, so doesn't come here.
+    static func keepClosed(_ window: BrowserWindow) {
+        guard !Retired.now, let closing = savedWindow(window) else { return }
+        keepClosedWindows(Array(((load(closedFile)?.windows ?? []) + [closing]).suffix(closedKept)))
+    }
+
+    private static func keepClosedWindows(_ windows: [SavedWindow]) {
+        if windows.isEmpty { try? FileManager.default.removeItem(at: closedFile) }
+        else { write(Saved(windows: windows), to: closedFile) }
+    }
+
+    static func forgetClosedWindows() { keepClosedWindows([]) }
+
+    /// Whether a window was closed with tabs in it that File › Reopen Closed Window can bring back.
+    static var hasClosedWindow: Bool { FileManager.default.fileExists(atPath: closedFile.path) }
+
+    /// The window closed last (its tabs and profiles as they were), opened again; the one before it is next.
+    @discardableResult
+    static func reopenClosedWindow() -> Bool {
+        var closed = load(closedFile)?.windows ?? []
+        guard let last = closed.popLast() else { return false }
+        open(Saved(windows: [last]))
+        keepClosedWindows(closed)
+        touch()
+        return true
+    }
+
+    private static func open(_ saved: Saved) {
         for savedWindow in saved.windows.reversed() {
             let window = Windows.open(empty: true)
             let frame = NSRectFromString(savedWindow.frame)
@@ -285,7 +332,6 @@ enum Session {
             let index = savedWindow.selected.flatMap { tabs.indices.contains($0) ? $0 : nil } ?? tabs.indices.last
             window.select(index.map { tabs[$0] })
         }
-        return true
     }
 }
 

@@ -213,6 +213,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         open(last.url)
     }
 
+    /// File › Reopen Closed Window: the last window closed, with its tabs (Session.closedFile).
+    @objc func reopenWindow(_ sender: Any?) {
+        if !Session.reopenClosedWindow() { NSSound.beep() }
+    }
+
     /// A bookmark or a recently closed tab from the menu bar.
     @objc func openMenuPage(_ sender: NSMenuItem) {
         if let url = sender.representedObject as? URL { open(url) }
@@ -226,6 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(reopenTab(_:)) { return !Closed.tabs.isEmpty }
+        if item.action == #selector(reopenWindow(_:)) { return Session.hasClosedWindow }
         return true
     }
 

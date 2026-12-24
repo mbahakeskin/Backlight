@@ -1771,7 +1771,16 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     @objc func closeTab(_ sender: Any?) {
         if peekView != nil { return closePeek() }
         if omnibox != nil { return dismissOmnibox() }
-        if let tab = shell.selected { closeAsking(tab) } else { window?.performClose(nil) }
+        if let tab = shell.selected { return closeAsking(tab) }
+        // Nothing is shown here, but another profile of this window still has tabs (the Agent's were all closed
+        // and the person's are parked): ⌘W pressed again must not take the window, and them, with it (2026-12-21,
+        // 26 tabs gone). ⇧⌘W still closes the window.
+        let parkedTabs = shell.parked.values.reduce(0) { $0 + $1.tabs.count }
+        if parkedTabs > 0 {
+            say("This profile has no tabs; the others hold \(parkedTabs). ⇧⌘W closes the window.")
+        } else {
+            window?.performClose(nil)
+        }
     }
 
     /// The hand's way of closing a tab (⌘W, its cross, Close Tab): its page is asked first whether it may go, as a
@@ -2914,6 +2923,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     }
 
     func windowWillClose(_ notification: Notification) {
+        // Before anything is taken down: its tabs, and where it stood outside full screen.
+        Session.keepClosed(self)
         window?.removeChildWindow(clockPanel)
         clockPanel.orderOut(nil)
         hideRowCover()

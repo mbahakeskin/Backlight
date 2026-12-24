@@ -898,6 +898,17 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         tab === shell.selected || shell.split?.contains(tab) == true || tab === shell.popout?.tab
     }
 
+    /// At the end of a profile's tabs, whether it is the one shown or not.
+    func insert(_ tab: Tab, in profile: Profile) {
+        guard profile !== shell.profile else { return insert(tab, after: nil, select: false) }
+        tab.host = self
+        tab.profile = profile
+        let parked = shell.parked[profile.id] ?? ParkedTabs(tabs: [], selected: nil)
+        parked.tabs.append(tab)
+        shell.parked[profile.id] = parked
+        Session.touch()
+    }
+
     func insert(_ tab: Tab, after opener: Tab?, select: Bool, atTop: Bool) {
         tab.host = self
         // Opened from a page of a profile that isn't shown (an agent works there): it is that profile's, with its cookies,

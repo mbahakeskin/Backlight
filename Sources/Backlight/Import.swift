@@ -653,7 +653,7 @@ final class ImportModel {
                         let tab = Tab(privately: false)
                         tab.restore(url: item.url, title: item.title, state: nil)
                         tab.pinned = item.pinned
-                        window.insert(tab, after: nil, select: false)
+                        window.insert(tab, in: profile)
                     }
                     Session.touch()
                     parts.append("\(found.count) open tabs")

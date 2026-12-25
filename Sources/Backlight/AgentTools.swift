@@ -3107,10 +3107,14 @@ private struct Call {
         guard !operations.isEmpty else { return false }
         for operation in operations {
             guard var query = operation["query"] as? String, Set(operation.keys).isSubset(of: ["query", "variables", "operationName", "extensions"]) else { return false }
-            // Without its strings and comments, so a word inside one is not an operation.
-            query = query.replacingOccurrences(of: #""""[\s\S]*?""""#, with: "\"\"", options: .regularExpression)
-                .replacingOccurrences(of: #""(\\.|[^"\\])*""#, with: "\"\"", options: .regularExpression)
-                .replacingOccurrences(of: #"#[^\n]*"#, with: "", options: .regularExpression)
+            // A stored operation, named by its hash, may be anything; so may an empty one.
+            if let extensions = operation["extensions"], !(extensions is NSNull) {
+                guard let extensions = extensions as? [String: Any], Set(extensions.keys).isSubset(of: ["clientLibrary"]) else { return false }
+            }
+            guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+            // Without its strings and comments, so a word inside one is not an operation. Taken out in the order they come:
+            // each may hold what looks like the other.
+            query = query.replacingOccurrences(of: #""""(?:\\"""|[\s\S])*?"""|"(?:\\.|[^"\\\r\n])*"|#[^\r\n]*"#, with: " ", options: .regularExpression)
             if query.range(of: #"\b(mutation|subscription)\b"#, options: [.regularExpression, .caseInsensitive]) != nil { return false }
         }
         return true

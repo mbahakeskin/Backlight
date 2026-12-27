@@ -55,7 +55,7 @@ enum Commands {
 
     private static var skippedActions: [Selector] {
         [#selector(NSApplication.hide(_:)), #selector(NSApplication.hideOtherApplications(_:)),
-         #selector(NSApplication.unhideAllApplications(_:)), #selector(NSApplication.terminate(_:)),
+         #selector(NSApplication.unhideAllApplications(_:)), #selector(AppDelegate.quit(_:)),
          // A bookmark or a closed tab, one to a menu item: the field finds those itself.
          #selector(AppDelegate.openMenuPage(_:))]
     }

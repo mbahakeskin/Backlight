@@ -115,9 +115,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     /// Back from the App Store with uBlock Origin Lite, perhaps.
     func applicationDidBecomeActive(_ notification: Notification) {
+        if ready { Updater.shared.lookIfDue() }
         guard ready, UserDefaults.standard.object(forKey: Extensions.blockerWanted) as? Bool == true,
               !Extensions.shared.hasBlocker else { return }
         Task { await Extensions.shared.addBlocker(asking: false) }
+    }
+
+    /// Backlight › Quit: at once from the menu, held from the keyboard (QuitHold).
+    @objc func quit(_ sender: Any?) {
+        if !QuitHold.takes(NSApp.currentEvent) { NSApp.terminate(sender) }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -138,6 +144,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             askedAboutDownloads = true
         }
         Trail.noteCounted("quit.asked")
+        // A restart or a log out is not held up, and nobody is there to answer for a browser an agent woke.
+        guard !Self.systemQuitting, !Headless.on else { saveAndQuit(); return .terminateLater }
+        // Answered before this returns, AppKit is told by what it returns: it takes no reply to a question not yet put off.
+        var putOff = false, stays = false
+        Leaving.quit { [weak self] leave in
+            if leave { self?.saveAndQuit(); return }
+            self?.askedAboutDownloads = false
+            // The new version is waiting for this one to go: it goes in whenever that is.
+            if Updater.quittingToInstall {
+                Updater.quittingToInstall = false
+                Windows.front?.say("The update goes in when you quit")
+            }
+            stays = true
+            if putOff { NSApp.reply(toApplicationShouldTerminate: false) }
+        }
+        putOff = true
+        return stays ? .terminateCancel : .terminateLater
+    }
+
+    private func saveAndQuit() {
         // What is downloading is paused first, so it can go on next time.
         Downloads.shared.pauseForQuit {
             Session.saveBeforeQuitting {
@@ -149,7 +175,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 }
             }
         }
-        return .terminateLater
     }
 
     private var askedAboutDownloads = false
@@ -206,7 +231,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func showSettings(_ sender: Any?) { SettingsWindow.show() }
     @objc func showShortcuts(_ sender: Any?) { ShortcutsWindow.show() }
     @objc func showImport(_ sender: Any?) { SettingsWindow.show("import") }
-    @objc func checkForUpdates(_ sender: Any?) { Task { await Updater.shared.check(manually: true) } }
+    @objc func checkForUpdates(_ sender: Any?) {
+        if Updater.shared.found != nil { return Updater.shared.offerFound() }
+        Task { await Updater.shared.check(manually: true) }
+    }
     @objc func showDebugLog(_ sender: Any?) { DebugWindow.show() }
 
     @objc func reopenTab(_ sender: Any?) {
@@ -233,6 +261,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(reopenTab(_:)) { return !Closed.tabs.isEmpty }
         if item.action == #selector(reopenWindow(_:)) { return Session.hasClosedWindow }
+        if item.action == #selector(checkForUpdates(_:)) {
+            item.title = Updater.shared.found.map { "Update to \($0.version)…" } ?? "Check for Updates…"
+            return !Updater.shared.busy
+        }
         return true
     }
 

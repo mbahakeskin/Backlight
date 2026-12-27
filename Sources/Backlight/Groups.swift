@@ -146,7 +146,12 @@ extension BrowserWindow {
     }
 
     func closeTabs(of group: TabGroup) {
-        for tab in shell.tabs where tab.group === group { close(tab) }
+        let tabs = shell.tabs.filter { $0.group === group }
+        let close = { [weak self] in
+            guard let self else { return }
+            for tab in tabs where self.shell.tabs.contains(where: { $0 === tab }) { self.close(tab) }
+        }
+        if Leaving.close(tabs, in: self, asking: "Close this group?", close) { close() }
     }
 
     func recolor(_ group: TabGroup, _ color: Int) {

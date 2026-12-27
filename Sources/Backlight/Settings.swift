@@ -76,6 +76,7 @@ private struct GeneralSettings: View {
     @AppStorage(Develop.debugKey) private var debugMenu = false
     @AppStorage(StatusLine.key) private var statusLine = false
     @AppStorage("fullscreen.escapeTwice") private var escapeTwice = false
+    @AppStorage(QuitHold.key) private var quitHold = true
     @AppStorage("wheel.glide") private var wheelGlide = true
     @AppStorage(Webmail.key) private var webmail = Webmail.Kind.app.rawValue
     @AppStorage(HotKey.key) private var hotKey = false
@@ -122,6 +123,10 @@ private struct GeneralSettings: View {
                 Text("Backlight comes forward with the address field, wherever you are.")
             }
             .onChange(of: hotKey) { _, _ in HotKey.apply() }
+            Toggle(isOn: $quitHold) {
+                Text("Hold ⌘Q to quit")
+                Text("A quick press only says so. Quit in the menu and in the Dock quits at once.")
+            }
             Toggle(isOn: $wheelGlide) {
                 Text("Smooth scrolling with a mouse wheel")
                 Text("Each notch glides over a few frames, as in Chrome. A trackpad is smooth already.")

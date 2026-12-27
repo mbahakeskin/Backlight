@@ -445,6 +445,8 @@ struct Toast: Equatable {
     let id = UUID()
     let text: String
     var actions: [Action] = []
+    /// Backlight's own news, no answer to anything done here: Tab stays the page's (a form being filled in).
+    var inPassing = false
 
     static func == (a: Toast, b: Toast) -> Bool { a.id == b.id }
 }

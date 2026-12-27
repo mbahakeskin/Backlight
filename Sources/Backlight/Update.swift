@@ -22,6 +22,13 @@ final class Updater: NSObject {
     static let skipKey = "update.skip"
     static let lastKey = "update.last"
     static let installedKey = "update.installed"
+    /// The newer version found last, so that the next launch looks at once and says so again.
+    static let foundKey = "update.found"
+    /// When the pill was last put up by itself: once a day is enough, the row stays.
+    static let toldKey = "update.told"
+    /// Since when no check has been answered.
+    static let failingKey = "update.failing"
+    private static let day = 20.0 * 3600
     /// Quitting for an update going in: nothing is asked on the way out.
     static var quittingToInstall = false
     /// Where the latest release is asked for. Another address (any http or https one) is for trying the updater.
@@ -51,6 +58,9 @@ final class Updater: NSObject {
     }
 
     private(set) var state = State.idle
+    /// A version found and not yet put in or skipped: a row at the foot of the sidebar and the Backlight menu say so until
+    /// then, whatever is looked for meanwhile.
+    private(set) var found: Release?
 
     var current: String { Running.version }
 
@@ -82,28 +92,41 @@ final class Updater: NSObject {
     // MARK: - when
 
     private var timer: Timer?
+    private var tried = Date.distantPast
 
-    /// At launch: a check if one is due (once a day), and the next look is set for when it will be.
+    /// At launch: a check if one is due (once a day), or if the last one found something that has not gone in.
     func start() {
-        guard automatic else { return }
-        let last = UserDefaults.standard.object(forKey: Updater.lastKey) as? Date ?? .distantPast
-        let due = last.addingTimeInterval(20 * 3600)
-        if due <= Date() {
-            Task { await check(manually: false) }
-        }
+        let known = UserDefaults.standard.string(forKey: Updater.foundKey)
+        lookIfDue(anyway: known.map { Updater.newer($0, than: current) } ?? false)
         timer?.invalidate()
-        // A day is the grain: this is not a wait for anything. If the Mac was asleep, the next run finds it due.
+        // A day is the grain: this is not a wait for anything. The timer stands still while the Mac sleeps, so a laptop
+        // opened for an hour a day would get to it once a week: coming to the front looks too (applicationDidBecomeActive).
         timer = Timer.kept(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, self.automatic, !self.busy else { return }
-                let last = UserDefaults.standard.object(forKey: Updater.lastKey) as? Date ?? .distantPast
-                if last.addingTimeInterval(20 * 3600) <= Date() { Task { await self.check(manually: false) } }
-            }
+            MainActor.assumeIsolated { self?.lookIfDue() }
         }
     }
 
-    /// Once the windows are back (see AppDelegate.extensionsLoaded): the first run after an update says so.
+    /// A check, if the last that was answered is a day old. One that failed (no network yet) is tried again after an hour.
+    func lookIfDue(anyway: Bool = false) {
+        guard automatic, !busy else { return }
+        guard anyway || Updater.since(Updater.lastKey) >= Updater.day, tried.addingTimeInterval(3600) <= Date() else {
+            // Found while there was no window to say it in.
+            if let found { mention(found) }
+            return
+        }
+        tried = Date()
+        Task { await check(manually: false) }
+    }
+
+    /// Seconds since what is kept under `key`; without end if it never was.
+    private static func since(_ key: String) -> TimeInterval {
+        (UserDefaults.standard.object(forKey: key) as? Date).map { Date().timeIntervalSince($0) } ?? .infinity
+    }
+
+    /// Once the windows are back (see AppDelegate.extensionsLoaded): the first run after an update says so, and a version
+    /// found before there was a window to say it in is mentioned.
     func announceIfUpdated() {
+        if let found { mention(found) }
         let defaults = UserDefaults.standard
         guard let installed = defaults.string(forKey: Updater.installedKey) else { return }
         defaults.removeObject(forKey: Updater.installedKey)
@@ -121,16 +144,24 @@ final class Updater: NSObject {
         do {
             let release = try await Updater.fetch()
             UserDefaults.standard.set(Date(), forKey: Updater.lastKey)
+            UserDefaults.standard.removeObject(forKey: Updater.failingKey)
             guard let release, Updater.newer(release.version, than: current) else {
                 state = .upToDate
+                found = nil
+                UserDefaults.standard.removeObject(forKey: Updater.foundKey)
                 if manually { Updater.say("Backlight is up to date", "You have \(current), the latest there is.") }
                 return
             }
             state = .available(release)
             let skipped = UserDefaults.standard.string(forKey: Updater.skipKey) == release.version
-            if manually || !skipped { offer(release, manually: manually) }
+            // Skipped and looked for by hand: shown, and still skipped after.
+            guard !skipped else { if manually { offer(release) }; return }
+            found = release
+            UserDefaults.standard.set(release.version, forKey: Updater.foundKey)
+            if manually { offer(release) } else { mention(release) }
         } catch {
             state = .failed("Couldn't look for an update: \((error as? Failure)?.message ?? error.localizedDescription)")
+            if !manually { mentionFailing() }
             if manually { Updater.say("Couldn't look for an update", (error as? Failure)?.message ?? error.localizedDescription) }
         }
     }
@@ -186,7 +217,40 @@ final class Updater: NSObject {
 
     // MARK: - asking
 
-    private func offer(_ release: Release, manually: Bool) {
+    /// Found by itself: a pill that stays until it is answered, and takes neither the keyboard nor the page. A dialog came
+    /// up here, in front of whatever was being typed; answered in passing or left behind other windows, that was all that
+    /// was heard of the version for a day.
+    private func mention(_ release: Release) {
+        guard Updater.since(Updater.toldKey) >= Updater.day, let window = Windows.front else { return }
+        UserDefaults.standard.set(Date(), forKey: Updater.toldKey)
+        window.say("Backlight \(release.version) is available", actions: [
+            Toast.Action(title: "Update…", symbol: "arrow.down.circle", help: "What is new, and Update", label: "See the update") { [weak self] in self?.offerFound() },
+            Toast.Action(title: "Later", symbol: "clock", help: "It stays at the foot of the sidebar", label: "Later") {}
+        ], lasting: true, inPassing: true)
+    }
+
+    /// Two weeks of looking and no answer (a network that keeps GitHub out): said, once in as long, since otherwise an old
+    /// version looks like the latest.
+    private func mentionFailing() {
+        let long = 14.0 * 24 * 3600
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: Updater.failingKey) == nil { defaults.set(Date(), forKey: Updater.failingKey) }
+        guard Updater.since(Updater.failingKey) >= long, Updater.since(Updater.toldKey) >= long, let window = Windows.front else { return }
+        defaults.set(Date(), forKey: Updater.toldKey)
+        window.say("Backlight couldn't look for updates for two weeks", actions: [
+            Toast.Action(title: "See Releases", symbol: "arrow.up.right.square", help: "The latest version, on GitHub", label: "See the releases") {
+                Windows.front?.open(URL(string: "https://github.com/mbahakeskin/Backlight/releases/latest")!, select: true)
+            }
+        ], lasting: true, inPassing: true)
+    }
+
+    /// The pill, the sidebar's row and the menu: what is new, and Update.
+    func offerFound() {
+        guard let found, !busy else { return }
+        offer(found)
+    }
+
+    private func offer(_ release: Release) {
         let alert = NSAlert()
         alert.messageText = "Backlight \(release.version) is available"
         let notes = Updater.excerpt(release.notes)
@@ -201,6 +265,8 @@ final class Updater: NSObject {
             Task { await install(release) }
         case .alertThirdButtonReturn:
             UserDefaults.standard.set(release.version, forKey: Updater.skipKey)
+            found = nil
+            UserDefaults.standard.removeObject(forKey: Updater.foundKey)
         case NSApplication.ModalResponse(rawValue: NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + 3):
             NSWorkspace.shared.open(release.page)
         default:

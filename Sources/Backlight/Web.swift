@@ -317,6 +317,8 @@ extension Tab: WKUIDelegate {
     func runBeforeUnloadConfirmPanel(_ webView: WKWebView, message: String, initiatedByFrame frame: WKFrameInfo,
                                      completionHandler: @escaping (Bool) -> Void) {
         if agentUnasked { return completionHandler(true) }
+        // Quitting, or its window closing: one question for all the pages (Leaving).
+        if Leaving.refused(self) { return completionHandler(false) }
         if leaveAsked != nil { leaveAsked = .asking }
         let alert = NSAlert()
         alert.messageText = "Leave this page?"
@@ -353,10 +355,19 @@ extension Tab: WKUIDelegate {
     /// redirects (Sign in with Apple) left exactly that, so the site's thank-you page closed the person's own tab,
     /// signed in to nothing (after Search, 1.0.x).
     func webViewDidClose(_ webView: WKWebView) {
+        if Leaving.agreed(self) { return }
         // Closed by hand and its page said it may go (BrowserWindow.closeAsking).
-        if leaveAsked != nil {
+        if leaveAsked == .asking {
             leaveAsked = nil
             host?.close(self)
+            return
+        }
+        if leaveAsked == .waiting {
+            Leaving.heardOut(self) { [weak self] in
+                guard let self, self.leaveAsked == .waiting else { return }
+                self.leaveAsked = nil
+                self.host?.close(self)
+            }
             return
         }
         // An extension's own page (its pop-out, a tab it opened) closes itself as in Chrome.

@@ -134,6 +134,13 @@ extension Timer {
         if Thread.isMainThread { MainActor.assumeIsolated { _ = Hooks.keep(timer) } }
         return timer
     }
+
+    /// Runs `block` later, also while the app waits to quit. The main queue does not: where the quit was asked for from it
+    /// (an update going in), it stands still until the quit is answered, and a page that hung held that up for as long.
+    @MainActor static func once(after seconds: TimeInterval, _ block: @escaping @MainActor () -> Void) {
+        let timer = Timer(timeInterval: seconds, repeats: false) { _ in MainActor.assumeIsolated(block) }
+        RunLoop.main.add(Hooks.keep(timer), forMode: .common)
+    }
 }
 
 extension NSWindow {

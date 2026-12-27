@@ -1095,7 +1095,8 @@ final class PageFullScreen: NSObject {
     }
 
     /// The page's full screen in place is over everything: when Backlight is left (another app, another desktop),
-    /// the page leaves it, as it would its own desktop being left.
+    /// the page leaves it, as it would its own desktop being left. With another screen, what is used there leaves the page
+    /// as it is: it goes only for an app in front on its own screen, or when that screen shows another desktop.
     private func startWatching() {
         guard observers.isEmpty else { return }
         let leave: @Sendable (Notification) -> Void = { _ in
@@ -1103,6 +1104,7 @@ final class PageFullScreen: NSObject {
                 let shared = PageFullScreen.shared
                 guard let controller = shared.controller, let window = shared.fullWindow else { return }
                 guard !NSApp.isActive || !window.isOnActiveSpace else { return }
+                if NSScreen.screens.count > 1, shared.staysBeside(window) { return }
                 Debug.log("fullscreen", "left Backlight: the page leaves its full screen")
                 controller.perform(NSSelectorFromString("requestExitFullScreen"))
             }
@@ -1123,7 +1125,25 @@ final class PageFullScreen: NSObject {
             NotificationCenter.default.watch(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main, using: rekey),
             NotificationCenter.default.watch(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main, using: leave),
             NSWorkspace.shared.notificationCenter.watch(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: leave),
+            // From one other app to the next, one of them perhaps on the page's screen.
+            NSWorkspace.shared.notificationCenter.watch(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { note in
+                if MainActor.assumeIsolated({ NSScreen.screens.count > 1 }) { leave(note) }
+            },
         ]
+    }
+
+    /// Whether the page's full screen is still what its screen shows, and what is in front is on another one.
+    private func staysBeside(_ window: NSWindow) -> Bool {
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        // Told that Backlight is no longer in front before macOS says which app is: asked again as that one is named.
+        if !NSApp.isActive, front == nil || front == getpid() { return true }
+        guard let number = window.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID,
+              let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
+              all.contains(where: { ($0[kCGWindowNumber as String] as? Int) == window.windowNumber }) else { return false }
+        guard !NSApp.isActive, let front else { return true }
+        let stays = OtherScreen.isElsewhere(app: front, windows: all, screen: CGDisplayBounds(number), pointer: CGEvent(source: nil)?.location ?? .zero)
+        Debug.log("fullscreen", "another app in front, \(stays ? "on another screen: the page stays" : "on the page's screen")")
+        return stays
     }
 
     private func stopWatching() {

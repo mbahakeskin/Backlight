@@ -74,6 +74,7 @@ struct SidebarView: View {
                     }
                 }
             }
+            if let found = Updater.shared.found { UpdateRow(version: found.version) }
         }
         .padding(.horizontal, 8)
         .padding(.bottom, 8)
@@ -197,7 +198,27 @@ struct SidebarView: View {
     }
 }
 
+/// A newer version, at the foot of the sidebar until it is in or skipped (Updater.found).
+struct UpdateRow: View {
+    let version: String
+
+    var body: some View {
+        SidebarRow(symbol: "arrow.down.circle", title: Updater.shared.busy ? "Updating to \(version)…" : "Update to \(version)…",
+                   help: "What is new, and Update") { Updater.shared.offerFound() }
+    }
+}
+
 struct NewTabRow: View {
+    let action: () -> Void
+
+    var body: some View { SidebarRow(symbol: "plus", title: "New Tab", help: "New Tab (⌘T)", action: action) }
+}
+
+/// A button shaped like a tab's row.
+struct SidebarRow: View {
+    let symbol: String
+    let title: String
+    let help: String
     let action: () -> Void
     // `@State` is a macro in the macOS 27 SDK whose plugin ships only with
     // Xcode, so the State it would expand to is stored by hand.
@@ -207,14 +228,19 @@ struct NewTabRow: View {
         nonmutating set { _hovering.wrappedValue = newValue }
     }
 
-    init(action: @escaping () -> Void) { self.action = action }
+    init(symbol: String, title: String, help: String, action: @escaping () -> Void) {
+        self.symbol = symbol
+        self.title = title
+        self.help = help
+        self.action = action
+    }
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "plus")
+            Image(systemName: symbol)
                 .font(.system(size: 12, weight: .medium))
                 .frame(width: 16, height: 16)
-            Text("New Tab").font(.system(size: 13))
+            Text(title).font(.system(size: 13)).lineLimit(1)
             Spacer(minLength: 0)
         }
         .foregroundStyle(.secondary)
@@ -227,7 +253,9 @@ struct NewTabRow: View {
         .contentShape(Rectangle())
         .onTapGesture(perform: action)
         .onHover { hovering = $0 }
-        .help("New Tab (⌘T)")
+        .help(help)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
     }
 }
 

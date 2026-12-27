@@ -542,7 +542,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                 // While a pill with buttons shows, Tab goes to it first; on
                 // the pill its own keys take over (ToastHost).
                 if plainTab {
-                    guard self.shell.toast?.actions.isEmpty == false, self.shell.toastFocus == nil,
+                    guard let toast = self.shell.toast, !toast.actions.isEmpty, !toast.inPassing, self.shell.toastFocus == nil,
                           self.omnibox == nil, self.panelHost == nil, !self.shell.editingAddress, !self.typingInFind
                     else { return false }
                     return self.focusToast(back: back)
@@ -1560,11 +1560,11 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     }
 
     /// `lasting`: up until it is put away or answered (a page that isn't answering, an extension recording).
-    func say(_ message: String, actions: [Toast.Action] = [], lasting: Bool = false) {
+    func say(_ message: String, actions: [Toast.Action] = [], lasting: Bool = false, inPassing: Bool = false) {
         if toastView?.window?.firstResponder === toastView { giveBackKeyboard() }
         shell.toastFocus = nil
         toastHovering = false
-        shell.toast = Toast(text: message, actions: actions)
+        shell.toast = Toast(text: message, actions: actions, inPassing: inPassing)
         if toastView == nil {
             let host = ToastHost(rootView: ToastView(shell: shell, window: self))
             host.sizingOptions = []
@@ -2958,6 +2958,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         rowCover.hide()
     }
 
+    /// ⇧⌘W and the red button: its pages are asked first (Leaving).
+    func windowShouldClose(_ sender: NSWindow) -> Bool { Headless.on || Leaving.mayClose(self) }
+
     func windowWillClose(_ notification: Notification) {
         // Before anything is taken down: its tabs, and where it stood outside full screen.
         Session.keepClosed(self)
@@ -2981,6 +2984,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         shell.parked = [:]
         Windows.closed(self)
         Session.touch()
+        // The tabs going makes SwiftUI draw the bars once more, at the end of this turn, and they read this window. Closed
+        // from a page's answer or a sheet's, nothing else held it that long, and the app went down with it (tried).
+        Timer.once(after: 1) { withExtendedLifetime(self) {} }
     }
 
     // MARK: - an update passing the window on (Handover)

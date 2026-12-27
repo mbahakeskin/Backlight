@@ -43,6 +43,15 @@ Website: https://mbahakeskin.github.io/Backlight/ (built from `site/`, served fr
   below it while it is there. With the notch row in use, full screen still
   gets a desktop of its own (Mission Control, Stage Manager and the swipes
   between desktops see it as one).
+- A page's own full screen (a video's) goes when Backlight is left, except
+  with two screens: work on the other one and the video stays where it is; it
+  goes when the app in front is on its screen.
+- `⌘Q` is held to quit; a quick press only says so (Settings › General turns
+  that off). Quit in the menu and in the Dock quits at once.
+- Quitting, closing a window (`⇧⌘W`, the red button) and closing a group ask
+  the pages first, as closing one tab does: if one says it holds something not
+  saved, a question names it, and Stay takes you to it. A restart or a log out
+  is not held up.
 - A new tab starts as a field over the current page; the tab exists only
   once you enter an address or a search. Asked for with the New Tab row
   above the sidebar's tabs it goes first in the list, with the one below
@@ -162,12 +171,16 @@ Website: https://mbahakeskin.github.io/Backlight/ (built from `site/`, served fr
   Backlight menu › Check for Updates…, and once a day by itself unless
   Settings › General turns that off, it asks github.com for the latest release
   and, if its version number is higher than the running one's (0.6.0 over 0.5.3;
-  the time anything was built plays no part), offers it with its notes. Update
-  and Restart downloads the zip, checks it against the SHA-256 GitHub gives for
+  the time anything was built plays no part), says so on a pill that takes
+  neither the keyboard nor the page, and keeps a row at the foot of the sidebar
+  and in the Backlight menu until it is in or skipped. Either shows the notes and
+  Update, which downloads the zip, checks it against the SHA-256 GitHub gives for
   the file, opens it, checks that the app in it has this app's identifier and
-  the release's version and that its signature holds together, then quits; a
-  script puts the old app in the Trash and the new one in its place, and opens
-  it. Nothing is installed without your say.
+  the release's version and that its signature holds together, puts the old app
+  in the Trash and the new one in its place. It goes in while Backlight runs, or
+  with a restart when the part that stays changed. Nothing is installed without
+  your say. A check that fails is tried again an hour later at the earliest, and
+  two weeks without an answer are told.
 - `⇧⌘C` copies the address without what only tracks you (utm_…, fbclid,
   gclid, a site's share codes such as Instagram's igsh or YouTube's si; a
   video's `t`, a search's `q` and the like are never touched), unless Settings ›

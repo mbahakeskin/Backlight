@@ -43,7 +43,7 @@ enum Menus {
         menu.addItem(item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]))
         menu.addItem(item("Show All", #selector(NSApplication.unhideAllApplications(_:))))
         menu.addItem(.separator())
-        menu.addItem(item("Quit Backlight", #selector(NSApplication.terminate(_:)), "q"))
+        menu.addItem(item("Quit Backlight", #selector(AppDelegate.quit(_:)), "q"))
         return menu
     }
 

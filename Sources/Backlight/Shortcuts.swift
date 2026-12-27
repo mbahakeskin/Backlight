@@ -59,7 +59,7 @@ enum Shortcuts {
     /// browser's own. Full screen is in, under its two keys (glyphs).
     private static let everyApp: Set<String> = [
         "undo:", "redo:", "cut:", "copy:", "paste:", "pasteAsPlainText:", "pasteAndMatchStyle:", "selectAll:", "delete:",
-        "terminate:", "hide:", "hideOtherApplications:", "unhideAllApplications:", "performMiniaturize:", "performZoom:",
+        "quit:", "hide:", "hideOtherApplications:", "unhideAllApplications:", "performMiniaturize:", "performZoom:",
         "orderFrontCharacterPalette:", "startDictation:", "showHelp:", "orderFrontStandardAboutPanel:",
         "showSettings:",
     ]

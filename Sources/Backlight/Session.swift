@@ -200,7 +200,7 @@ enum Session {
                 }
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { finish() }
+        Timer.once(after: 1) { finish() }
     }
 
     // MARK: - reading

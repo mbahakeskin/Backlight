@@ -98,7 +98,8 @@ Website: https://mbahakeskin.github.io/Backlight/ (built from `site/`, served fr
   the app's files that keeps WebKit from compiling its rules anew at every
   launch; the first launch without it asks whether to get it, and with a
   yes it is added as soon as it is there (Settings › Privacy turns that off). Its button in the
-  top bar turns it off for a site; removed, it stays removed.
+  top bar turns it off for a site; "Block ads" in Settings › Privacy stops it
+  everywhere and keeps its settings for later; removed, it stays removed.
 - Tabs off screen are frozen: no script, no timers, nothing lost. After 15
   seconds by default (frozen at once, a page keeps the graphics it drew for the
   screen, about 40 MB a page); Settings › Tabs can freeze right away or wait up
@@ -779,9 +780,12 @@ its text and fields aren't listed.
 
 ## Network traffic
 
-Besides the pages you open: nothing of Backlight's own. uBlock Origin Lite's
-lists come with its app, which the App Store keeps up to date. An extension you
-add from the Chrome Web Store is fetched from Google, once. What an agent reads
+Besides the pages you open and their icons: a daily look at GitHub for a newer
+Backlight (Settings › General turns it off), a daily look at the Chrome Web Store
+for newer versions of the extensions you added from it, the text of a page you
+have translated (to Google), and a crash report if you say yes to sending one.
+All of it goes through the proxy of Settings › Privacy when one is set. uBlock
+Origin Lite's lists come with its app, which the App Store keeps up to date. What an agent reads
 of a page, when you let it, goes to that agent, which is to say whoever runs it (Anthropic for
 Claude, Google for Antigravity), like
 anything else you show it.

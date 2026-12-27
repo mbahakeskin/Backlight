@@ -204,7 +204,16 @@ struct UpdateRow: View {
 
     var body: some View {
         SidebarRow(symbol: "arrow.down.circle", title: Updater.shared.busy ? "Updating to \(version)…" : "Update to \(version)…",
-                   help: "What is new, and Update") { Updater.shared.offerFound() }
+                   help: "What is new, and Update", skip: Updater.shared.busy ? nil : { Updater.shared.skipFound() }) { Updater.shared.offerFound() }
+            .contextMenu {
+                Button("Update to \(version)…") { Updater.shared.offerFound() }
+                Button("Skip This Version") { Updater.shared.skipFound() }
+                Divider()
+                Button("Stop Looking for Updates") {
+                    Updater.shared.automatic = false
+                    Windows.front?.say("Settings › General looks for them again")
+                }
+            }
     }
 }
 
@@ -219,6 +228,8 @@ struct SidebarRow: View {
     let symbol: String
     let title: String
     let help: String
+    /// A cross at the end while the pointer is on the row, as a tab has.
+    let skip: (() -> Void)?
     let action: () -> Void
     // `@State` is a macro in the macOS 27 SDK whose plugin ships only with
     // Xcode, so the State it would expand to is stored by hand.
@@ -228,10 +239,11 @@ struct SidebarRow: View {
         nonmutating set { _hovering.wrappedValue = newValue }
     }
 
-    init(symbol: String, title: String, help: String, action: @escaping () -> Void) {
+    init(symbol: String, title: String, help: String, skip: (() -> Void)? = nil, action: @escaping () -> Void) {
         self.symbol = symbol
         self.title = title
         self.help = help
+        self.skip = skip
         self.action = action
     }
 
@@ -242,6 +254,14 @@ struct SidebarRow: View {
                 .frame(width: 16, height: 16)
             Text(title).font(.system(size: 13)).lineLimit(1)
             Spacer(minLength: 0)
+            if let skip, hovering {
+                Button(action: skip) {
+                    Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).frame(width: 18, height: 18).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Skip This Version")
+                .accessibilityLabel("Skip This Version")
+            }
         }
         .foregroundStyle(.secondary)
         .padding(.horizontal, 8)
@@ -256,6 +276,7 @@ struct SidebarRow: View {
         .help(help)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
+        .accessibilityActions { if let skip { Button("Skip This Version", action: skip) } }
     }
 }
 

@@ -173,7 +173,8 @@ Website: https://mbahakeskin.github.io/Backlight/ (built from `site/`, served fr
   and, if its version number is higher than the running one's (0.6.0 over 0.5.3;
   the time anything was built plays no part), says so on a pill that takes
   neither the keyboard nor the page, and keeps a row at the foot of the sidebar
-  and in the Backlight menu until it is in or skipped. Either shows the notes and
+  and in the Backlight menu until it is in or skipped (the row's cross); with the
+  check turned off nothing is said at all. Either shows the notes and
   Update, which downloads the zip, checks it against the SHA-256 GitHub gives for
   the file, opens it, checks that the app in it has this app's identifier and
   the release's version and that its signature holds together, puts the old app

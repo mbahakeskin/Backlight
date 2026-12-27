@@ -24,8 +24,9 @@ final class Updater: NSObject {
     static let installedKey = "update.installed"
     /// The newer version found last, so that the next launch looks at once and says so again.
     static let foundKey = "update.found"
-    /// When the pill was last put up by itself: once a day is enough, the row stays.
+    /// The version the pill was put up for: once for each, the row stays.
     static let toldKey = "update.told"
+    static let failingToldKey = "update.failing.told"
     /// Since when no check has been answered.
     static let failingKey = "update.failing"
     private static let day = 20.0 * 3600
@@ -66,7 +67,11 @@ final class Updater: NSObject {
 
     var automatic: Bool {
         get { UserDefaults.standard.object(forKey: Updater.checkKey) as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: Updater.checkKey) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Updater.checkKey)
+            // Not to be told of updates: not of the one found already either.
+            if !newValue { forgetFound() }
+        }
     }
 
     /// What Settings says under the version.
@@ -147,8 +152,7 @@ final class Updater: NSObject {
             UserDefaults.standard.removeObject(forKey: Updater.failingKey)
             guard let release, Updater.newer(release.version, than: current) else {
                 state = .upToDate
-                found = nil
-                UserDefaults.standard.removeObject(forKey: Updater.foundKey)
+                forgetFound()
                 if manually { Updater.say("Backlight is up to date", "You have \(current), the latest there is.") }
                 return
             }
@@ -221,8 +225,8 @@ final class Updater: NSObject {
     /// up here, in front of whatever was being typed; answered in passing or left behind other windows, that was all that
     /// was heard of the version for a day.
     private func mention(_ release: Release) {
-        guard Updater.since(Updater.toldKey) >= Updater.day, let window = Windows.front else { return }
-        UserDefaults.standard.set(Date(), forKey: Updater.toldKey)
+        guard UserDefaults.standard.string(forKey: Updater.toldKey) != release.version, let window = Windows.front else { return }
+        UserDefaults.standard.set(release.version, forKey: Updater.toldKey)
         window.say("Backlight \(release.version) is available", actions: [
             Toast.Action(title: "Update…", symbol: "arrow.down.circle", help: "What is new, and Update", label: "See the update") { [weak self] in self?.offerFound() },
             Toast.Action(title: "Later", symbol: "clock", help: "It stays at the foot of the sidebar", label: "Later") {}
@@ -235,13 +239,35 @@ final class Updater: NSObject {
         let long = 14.0 * 24 * 3600
         let defaults = UserDefaults.standard
         if defaults.object(forKey: Updater.failingKey) == nil { defaults.set(Date(), forKey: Updater.failingKey) }
-        guard Updater.since(Updater.failingKey) >= long, Updater.since(Updater.toldKey) >= long, let window = Windows.front else { return }
-        defaults.set(Date(), forKey: Updater.toldKey)
+        guard Updater.since(Updater.failingKey) >= long, Updater.since(Updater.failingToldKey) >= long, let window = Windows.front else { return }
+        defaults.set(Date(), forKey: Updater.failingToldKey)
         window.say("Backlight couldn't look for updates for two weeks", actions: [
             Toast.Action(title: "See Releases", symbol: "arrow.up.right.square", help: "The latest version, on GitHub", label: "See the releases") {
                 Windows.front?.open(URL(string: "https://github.com/mbahakeskin/Backlight/releases/latest")!, select: true)
             }
         ], lasting: true, inPassing: true)
+    }
+
+    /// Not wanted: nothing more is said of this version, by itself; the next one is another.
+    private func skip(_ release: Release) {
+        UserDefaults.standard.set(release.version, forKey: Updater.skipKey)
+        forgetFound()
+    }
+
+    /// The cross on the sidebar's row.
+    func skipFound() {
+        guard let found, !busy else { return }
+        skip(found)
+        Windows.front?.say("\(found.version) skipped")
+    }
+
+    private func forgetFound() {
+        // Its pill too: Update on it would have nothing to show.
+        if let found {
+            for window in Windows.all where window.shell.toast?.text == "Backlight \(found.version) is available" { window.dismissToast() }
+        }
+        found = nil
+        UserDefaults.standard.removeObject(forKey: Updater.foundKey)
     }
 
     /// The pill, the sidebar's row and the menu: what is new, and Update.
@@ -264,9 +290,7 @@ final class Updater: NSObject {
         case .alertFirstButtonReturn:
             Task { await install(release) }
         case .alertThirdButtonReturn:
-            UserDefaults.standard.set(release.version, forKey: Updater.skipKey)
-            found = nil
-            UserDefaults.standard.removeObject(forKey: Updater.foundKey)
+            skip(release)
         case NSApplication.ModalResponse(rawValue: NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + 3):
             NSWorkspace.shared.open(release.page)
         default:

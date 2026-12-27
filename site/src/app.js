@@ -589,7 +589,7 @@ win.addEventListener('click', e => {
     case 'cclose': { const t = S.ctx; closeCtx(); closeTab(t); break; }
     case 'cside': { const t = S.ctx; closeCtx(); startSplit(t); break; }
     case 'info': toast('The lock shows the certificate, what the site may do, and what it keeps.', 2600); break;
-    case 'tr': toast('Translate Page: the system\'s own translation, on this Mac.', 2600); break;
+    case 'tr': toast('Translate Page: by Google, or by the Mac\'s own translation.', 2600); break;
     case 'reload': renderPage(true); break;
   }
 });

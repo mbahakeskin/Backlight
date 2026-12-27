@@ -761,9 +761,9 @@ html.twin .stage-sec::before { opacity: 0; }
       <div class="hero-row">
         <p class="hero-sub"><b data-name>Backlight</b> is a small web browser for Mac. Tabs wait at the left edge and the address at the top, and neither takes room until you reach for it. It is written in Swift on the WebKit that ships with macOS, and your AI agent can use it too.</p>
         <div class="cta">
-          <a class="btn" href="https://github.com/mbahakeskin/Backlight/releases/download/v1.2.1/Backlight-1.2.1.dmg">
+          <a class="btn" href="https://github.com/mbahakeskin/Backlight/releases/download/v1.2.2/Backlight-1.2.2.dmg">
             <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg></span>
-            <span class="txt"><b>Download for Mac</b><small>Version 1.2.1 · 3.0 MB</small></span>
+            <span class="txt"><b>Download for Mac</b><small>Version 1.2.2 · 3.1 MB</small></span>
           </a>
           <a class="btn-quiet" href="https://github.com/mbahakeskin/Backlight">View on GitHub <span aria-hidden="true">↗</span></a>
         </div>
@@ -920,7 +920,7 @@ html.twin .stage-sec::before { opacity: 0; }
         <div class="hl"><h3>Picture in picture, downloads</h3><p>A video in its own window. Downloads you can pause, and a button for photos and videos on the sites you list.</p></div>
         <div class="hl"><h3>Private by build</h3><p>No telemetry, no account. Ads and trackers blocked by uBlock Origin Lite, tracking parameters cut from links.</p></div>
         <div class="hl"><h3>Chrome extensions</h3><p>From the Chrome Web Store, a folder or a Safari app. Bitwarden works, Touch ID included.</p></div>
-        <div class="hl"><h3>Translate on this Mac</h3><p>The system's own translation, text by text in the page, and back with one press.</p></div>
+        <div class="hl"><h3>Translate a page</h3><p>By Google, or by the Mac's own translation, which sends nothing. Text by text in the page, and back with one press.</p></div>
         <div class="hl"><h3>Updates without a restart</h3><p>A new version goes in while you read: pages keep playing and what you typed stays. Extensions from the Chrome Web Store are kept current the same way.</p></div>
         <div class="hl"><h3>Sign-ins from Safari</h3><p>Import brings Safari's cookies into the profile you choose, so the sites you were signed in to still know you.</p></div>
         <div class="hl"><h3>For developers</h3><p>Develop and Debug menus as in Safari, any user agent or size, settings kept per site.</p></div>
@@ -994,7 +994,7 @@ html.twin .stage-sec::before { opacity: 0; }
         <details><summary>Why WebKit and not Chromium?</summary><div class="a"><div><p>WebKit already ships with every Mac and macOS keeps it up to date, so the browser can be a few megabytes of Swift. A few pages built only for Chrome will misbehave, as they do in Safari.</p></div></div></details>
         <details><summary>Does it run Chrome extensions?</summary><div class="a"><div><p>Many. WebKit's extension engine loads them from the Chrome Web Store, a folder or a Safari app, and one set serves every profile. An extension that needs Chrome's debugger won't work.</p></div></div></details>
         <details><summary>Does it support passkeys?</summary><div class="a"><div><p>Not yet. Apple grants browsers that entitlement on request, tied to a paid Developer ID. Password managers that work as extensions, such as Bitwarden, do work.</p></div></div></details>
-        <details><summary>What does it send, and to whom?</summary><div class="a"><div><p>Only the pages you open and a daily check for a newer version, which Settings turns off. What an agent reads, when you let it, goes to that agent.</p></div></div></details>
+        <details><summary>What does it send, and to whom?</summary><div class="a"><div><p>Besides the pages you open: a daily check for a newer Backlight, which Settings turns off, and one for the Chrome Web Store extensions you added; the text of a page you have translated, to Google unless you choose the Mac's own translation; and a crash report, if you say yes to it. What an agent reads, when you let it, goes to that agent.</p></div></div></details>
         <details><summary>Why does the download button start with an empty list?</summary><div class="a"><div><p>A button over every picture on every site gets in the way. You add the sites you want it on, in Settings.</p></div></div></details>
         <details><summary>Does it update itself?</summary><div class="a"><div><p>Yes, from Backlight's menu or once a day, and since 1.0.6 without a restart: the new version is loaded beside the running one, which hands it the windows and the pages. Settings › General turns the daily check off. An update is checked against the checksum GitHub gives and against Apple's signature before it goes in.</p></div></div></details>
         <details><summary>Can I install it from the Terminal?</summary><div class="a"><div><p>If you prefer to: curl -s https://api.github.com/repos/mbahakeskin/Backlight/releases/latest | grep -o 'https://[^"]*\.zip' | xargs curl -sL -o /tmp/Backlight.zip &amp;&amp; unzip -q -o /tmp/Backlight.zip -d /Applications. The disk image above does the same by dragging.</p></div></div></details>
@@ -1007,14 +1007,14 @@ html.twin .stage-sec::before { opacity: 0; }
     <div class="wrap">
       <h2 id="ch">Give the page <span class="w">all</span> of it.</h2>
       <div class="cta">
-        <a class="btn" href="https://github.com/mbahakeskin/Backlight/releases/download/v1.2.1/Backlight-1.2.1.dmg">
+        <a class="btn" href="https://github.com/mbahakeskin/Backlight/releases/download/v1.2.2/Backlight-1.2.2.dmg">
           <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg></span>
-          <span class="txt"><b>Download for Mac</b><small>Version 1.2.1 · 3.0 MB · macOS 27</small></span>
+          <span class="txt"><b>Download for Mac</b><small>Version 1.2.2 · 3.1 MB · macOS 27</small></span>
         </a>
         <a class="btn-quiet" href="https://github.com/mbahakeskin/Backlight">Read the source <span aria-hidden="true">↗</span></a>
       </div>
       <footer class="foot">
-        <span><b data-name style="color:var(--ink)">Backlight</b> 1.2.1, MIT licence. Parts of its page script and colour engine are adapted from <a href="https://github.com/driceroland/Search">Search</a> by Office Commun, also MIT.</span>
+        <span><b data-name style="color:var(--ink)">Backlight</b> 1.2.2, MIT licence. Parts of its page script and colour engine are adapted from <a href="https://github.com/driceroland/Search">Search</a> by Office Commun, also MIT.</span>
         <span class="foot-links"><a href="https://github.com/mbahakeskin/Backlight">GitHub</a><a href="https://github.com/mbahakeskin/Backlight/releases">Releases</a><a href="https://github.com/mbahakeskin/Backlight/blob/main/LICENSE">Licence</a><a href="#top">Back to top</a></span>
       </footer>
     </div>
@@ -1614,7 +1614,7 @@ win.addEventListener('click', e => {
     case 'cclose': { const t = S.ctx; closeCtx(); closeTab(t); break; }
     case 'cside': { const t = S.ctx; closeCtx(); startSplit(t); break; }
     case 'info': toast('The lock shows the certificate, what the site may do, and what it keeps.', 2600); break;
-    case 'tr': toast('Translate Page: the system\'s own translation, on this Mac.', 2600); break;
+    case 'tr': toast('Translate Page: by Google, or by the Mac\'s own translation.', 2600); break;
     case 'reload': renderPage(true); break;
   }
 });

@@ -12,8 +12,8 @@ import base64, html, os, re, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "src")
 NAME = "Backlight"   # one place to change the name
-VERSION = "1.2.1"
-SIZE = "3.0 MB"      # the release disk image
+VERSION = "1.2.2"
+SIZE = "3.1 MB"      # the release disk image
 
 def esc(s): return html.escape(s, quote=False)
 
@@ -25,7 +25,7 @@ HIGHLIGHTS = [
  ("Picture in picture, downloads", "A video in its own window. Downloads you can pause, and a button for photos and videos on the sites you list."),
  ("Private by build", "No telemetry, no account. Ads and trackers blocked by uBlock Origin Lite, tracking parameters cut from links."),
  ("Chrome extensions", "From the Chrome Web Store, a folder or a Safari app. Bitwarden works, Touch ID included."),
- ("Translate on this Mac", "The system's own translation, text by text in the page, and back with one press."),
+ ("Translate a page", "By Google, or by the Mac's own translation, which sends nothing. Text by text in the page, and back with one press."),
  ("Updates without a restart", "A new version goes in while you read: pages keep playing and what you typed stays. Extensions from the Chrome Web Store are kept current the same way."),
  ("Sign-ins from Safari", "Import brings Safari's cookies into the profile you choose, so the sites you were signed in to still know you."),
  ("For developers", "Develop and Debug menus as in Safari, any user agent or size, settings kept per site."),
@@ -39,7 +39,7 @@ FAQ = [
  ("Why WebKit and not Chromium?", "WebKit already ships with every Mac and macOS keeps it up to date, so the browser can be a few megabytes of Swift. A few pages built only for Chrome will misbehave, as they do in Safari."),
  ("Does it run Chrome extensions?", "Many. WebKit's extension engine loads them from the Chrome Web Store, a folder or a Safari app, and one set serves every profile. An extension that needs Chrome's debugger won't work."),
  ("Does it support passkeys?", "Not yet. Apple grants browsers that entitlement on request, tied to a paid Developer ID. Password managers that work as extensions, such as Bitwarden, do work."),
- ("What does it send, and to whom?", "Only the pages you open and a daily check for a newer version, which Settings turns off. What an agent reads, when you let it, goes to that agent."),
+ ("What does it send, and to whom?", "Besides the pages you open: a daily check for a newer Backlight, which Settings turns off, and one for the Chrome Web Store extensions you added; the text of a page you have translated, to Google unless you choose the Mac's own translation; and a crash report, if you say yes to it. What an agent reads, when you let it, goes to that agent."),
  ("Why does the download button start with an empty list?", "A button over every picture on every site gets in the way. You add the sites you want it on, in Settings."),
  ("Does it update itself?", "Yes, from Backlight's menu or once a day, and since 1.0.6 without a restart: the new version is loaded beside the running one, which hands it the windows and the pages. Settings › General turns the daily check off. An update is checked against the checksum GitHub gives and against Apple's signature before it goes in."),
  ("Can I install it from the Terminal?", "If you prefer to: curl -s https://api.github.com/repos/mbahakeskin/BasicShell/releases/latest | grep -o 'https://[^\"]*\\.zip' | xargs curl -sL -o /tmp/Backlight.zip && unzip -q -o /tmp/Backlight.zip -d /Applications. The disk image above does the same by dragging."),

@@ -325,6 +325,8 @@ final class Extensions: NSObject, WKWebExtensionControllerDelegate {
                 // Turned off before, and on again.
                 do { try await load(found.id) } catch { return Debug.log("extension", "uBlock Origin Lite not started: \(error.localizedDescription)") }
             }
+            // Turned off again while it was starting.
+            if defaults.object(forKey: Extensions.blockerWanted) as? Bool == false { return stopBlocker() }
             defaults.set(true, forKey: Extensions.blockerWanted)
             forgetFormerBlockers()
         } else if wanted == nil, asking {

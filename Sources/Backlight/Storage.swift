@@ -110,7 +110,8 @@ enum DiskUse {
     private static let sparedKey = "extensions.spared"
 
     static func spareExtensions() {
-        let there = (try? FileManager.default.contentsOfDirectory(atPath: extensionsFolder.path)) ?? []
+        // Those WebKit has a folder for, and those whose code is here: one may have only its pages' own storage.
+        let there = [extensionsFolder, Extensions.folder].flatMap { (try? FileManager.default.contentsOfDirectory(atPath: $0.path)) ?? [] }
         let spared = Set(UserDefaults.standard.stringArray(forKey: sparedKey) ?? []).union(there.filter { !$0.hasPrefix(".") })
         UserDefaults.standard.set(spared.sorted(), forKey: sparedKey)
         Debug.log("storage", "the list of extensions didn't read whole: the data of \(spared.count) is kept whatever it says")

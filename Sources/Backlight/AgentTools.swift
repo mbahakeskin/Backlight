@@ -2416,8 +2416,9 @@ private struct Call {
             files.append(URL(fileURLWithPath: path))
         }
         // What is clicked to open the chooser may be any button.
+        let from = AgentAccess.site(tab.url), site = from ?? "this page"
         let place = try await pressing(in: tab, web)
-        let site = AgentAccess.site(tab.url) ?? "this page"
+        try stillOn(tab, from)
         // Asked every time, unless nothing is: a file leaves the Mac for the site.
         if !AgentAccess.bypass {
             let alert = NSAlert()
@@ -2428,12 +2429,16 @@ private struct Call {
             guard await AgentAccess.show(alert, over: askWindow(web)) == .alertFirstButtonReturn else {
                 throw Refusal(message: "The person didn't let those files go to \(site). Don't try another way.")
             }
+            // The files were for that site, not for one the tab went to while it was asked.
+            try stillOn(tab, from)
         }
         tab.offered = (files, Date().addingTimeInterval(6))
         if place.file || place.point == .zero {
             // A file field out of sight: opened by script, which WebKit
             // counts as the person's doing when Backlight runs it.
-            _ = try await script("const e = __agent.byRef(ref); if (e) e.click(); return true;", ["ref": integer("ref") ?? 0], in: web)
+            // Named by a label or a selector as well as by its ref.
+            let ref = try await meant(in: web)?.ref ?? 0
+            _ = try await script("const e = __agent.byRef(ref); if (e) e.click(); return true;", ["ref": ref], in: web)
         } else {
             AgentInput.click(web, at: place.point, right: false, count: 1, modifiers: [])
         }
@@ -3009,7 +3014,7 @@ private struct Call {
             if let pattern, !entry.text.lowercased().contains(pattern) { return false }
             return true
         }
-        if flag("clear") { tab.logged.removeAll { ($0.kind == "network") == network } }
+        if flag("clear") { tab.logged.removeAll { ($0.kind == "network") == network && $0.site == here } }
         guard !lines.isEmpty else {
             return .text(network ? "No requests noted (a tab is watched from when you first work in it; reload it to see what the page loads as it opens)."
                 : "Nothing in the console (a tab is watched from when you first work in it; reload it to see what the page logs as it opens).")

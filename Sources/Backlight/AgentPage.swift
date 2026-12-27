@@ -790,7 +790,9 @@ enum AgentPage {
         const tag = e.tagName;
         if (tag === "SELECT") {
           const want = low(value);
-          const option = [...e.options].find((o) => o.value === String(value)) || [...e.options].find((o) => low(clean(o.textContent)) === want)
+          const option = [...e.options].find((o) => o.value === String(value))
+            // As written first: a list may have both Kıl and Kil.
+            || [...e.options].find((o) => clean(o.textContent) === clean(value)) || [...e.options].find((o) => low(clean(o.textContent)) === want)
             || [...e.options].find((o) => low(clean(o.textContent)).includes(want));
           if (!option) return "It has no such choice. It has: " + [...e.options].slice(0, 30).map((o) => clean(o.textContent, 40)).join(" | ");
           e.value = option.value; events(e);

@@ -536,12 +536,13 @@ extension Tab {
     func askTyped(_ done: @escaping (Bool) -> Void) {
         guard let web = webView, !isFrozen else { return done(hasTypedInput) }
         let frames: [WKFrameInfo?] = [nil] + typedFrames
-        var left = frames.count, typed = false, over = false
+        var left = frames.count, silent = typedFrames.count, typed = false, over = false
         for frame in frames {
             web.evaluateJavaScript("typeof typedAndNotSent === 'function' && typedAndNotSent()", in: frame, in: .defaultClient) { [weak self] result in
                 MainActor.assumeIsolated {
                     guard !over else { return }
                     if case .success(let value) = result, value as? Bool == true { typed = true }
+                    if frame != nil { silent -= 1 }
                     left -= 1
                     guard left == 0 || typed else { return }
                     over = true
@@ -553,7 +554,8 @@ extension Tab {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
             guard !over else { return }
             over = true
-            done(self?.hasTypedInput ?? false)
+            // A frame that said something was typed in it and is too busy to say whether it still is: taken to be.
+            done(self?.hasTypedInput ?? false || silent > 0)
         }
     }
 

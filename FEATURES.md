@@ -4,8 +4,9 @@ The short version, with screenshots, is the [README](README.md). This is the lon
 
 A small, quiet web browser for macOS 27, written in Swift on the WebKit that
 ships with the Mac. No dependencies, no telemetry, nothing sent anywhere but
-the pages you open (and, in a release build, a once-a-day look at GitHub for a
-newer version, which Settings turns off; and, after a crash, an anonymous report
+the pages you open (and what "Network traffic" below lists: a once-a-day look
+for newer versions, which Settings turns off, and a page's text when you have it
+translated by Google; and, after a crash, an anonymous report
 only if you say yes to the question that shows all of it first, or turn on
 Settings › General › Send crash reports without asking).
 
@@ -66,9 +67,10 @@ Website: https://mbahakeskin.github.io/Backlight/ (built from `site/`, served fr
   share the window with a divider to drag; the one with the frame has the
   keyboard, and the address, Find, zoom and Picture in Picture follow it.
   Going to any other tab ends it.
-- Translate Page, from the address field or a page's menu: the system's own
-  translation, on this Mac, text by text in the page, and back with one more
-  press. A language not downloaded yet is pointed to in System Settings. The
+- Translate Page, from the address field or a page's menu: by Google, which
+  is sent the page's text, or by the system's own translation on this Mac, as
+  chosen in Settings; text by text in the page, and back with one more press.
+  On this Mac, a language not downloaded yet is pointed to in System Settings. The
   agent always reads the page's own words.
 - ⌘ held over a link for a moment shows the page it goes to, small, beside
   the link (`defaults write … preview.links -bool false` turns it off); ⌘-click
